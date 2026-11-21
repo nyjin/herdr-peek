@@ -225,3 +225,16 @@ fn execute_runs_effects_in_order_and_posts_what_comes_back() {
     assert_eq!(SEEN.with(|seen| seen.take()), expected);
     assert_eq!(web.evals.borrow().as_slice(), ["find()"]);
 }
+
+#[test]
+fn a_copy_comes_back_with_its_result() {
+    // the fake clipboard refuses with "unused": the cause reaches the core, which puts it in the toast
+    let web = fake("null", Err("unused".into()));
+    let effects = vec![Effect::CopyText("two words".into()), Effect::Write("after".into())];
+    driver::execute(&platform(web), effects, |ev| SEEN.with(|seen| seen.borrow_mut().push(Seen::Posted(ev))));
+    let expected = vec![
+        Seen::Posted(Event::Copied { chars: 9, result: Err("unused".into()) }),
+        Seen::Write("after".into()),
+    ];
+    assert_eq!(SEEN.with(|seen| seen.take()), expected);
+}
