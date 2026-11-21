@@ -1,0 +1,198 @@
+//! The layer direction: a file imports only its own layer or lower ones, and an adapter imports only `base` and its
+//! own folder. The layers, lowest first: `base/`, `services/`, `core/`, and the entry points (`main.rs`, `lib.rs`,
+//! `cli/`, `driver/`). The adapters (`mac/`, `unix/`, `portable/`) stand beside them; only the entry points import
+//! them. Imports are read from every `crate::…` and `super::…` path, outside comments.
+use std::path::{Path, PathBuf};
+
+/// Files that count as the entry layer for now, and the task that ends the exception.
+const EXCEPTIONS: &[(&str, &str)] = &[("mac/viewer.rs", "until Task 12"), ("mac/render.rs", "until Task 8")];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layer {
+    /// 1 base, 2 services, 3 core, 4 entry.
+    Ranked(u8),
+    /// An adapter, by its folder.
+    Adapter(&'static str),
+}
+
+/// The layer of a top-level module of the crate.
+fn module_layer(name: &str) -> Option<Layer> {
+    match name {
+        "base" => Some(Layer::Ranked(1)),
+        "services" => Some(Layer::Ranked(2)),
+        "core" => Some(Layer::Ranked(3)),
+        "cli" | "driver" => Some(Layer::Ranked(4)),
+        "mac" => Some(Layer::Adapter("mac")),
+        "unix" => Some(Layer::Adapter("unix")),
+        "portable" => Some(Layer::Adapter("portable")),
+        _ => None,
+    }
+}
+
+/// The layer of a file, by its path under `src/` (`services/fetch/mod.rs`).
+fn file_layer(rel: &str) -> Option<Layer> {
+    if EXCEPTIONS.iter().any(|(file, _)| *file == rel) {
+        return Some(Layer::Ranked(4));
+    }
+    match rel.split_once('/') {
+        Some((dir, _)) => module_layer(dir),
+        None if rel == "main.rs" || rel == "lib.rs" => Some(Layer::Ranked(4)),
+        None => module_layer(rel.strip_suffix(".rs")?),
+    }
+}
+
+/// The module path of a file: `services/fetch/github.rs` is `services::fetch::github`, a `mod.rs` is its folder's
+/// module, and `lib.rs` and `main.rs` are the crate root.
+fn module_path(rel: &str) -> Vec<&str> {
+    let rel = rel.strip_suffix(".rs").unwrap_or(rel);
+    let mut parts: Vec<&str> = rel.split('/').collect();
+    if matches!(parts.last(), Some(&"mod") | Some(&"lib") | Some(&"main")) {
+        parts.pop();
+    }
+    parts
+}
+
+fn ident_at(s: &str) -> &str {
+    let end = s.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(s.len());
+    &s[..end]
+}
+
+/// The first names of the paths that follow a `crate::` or `super::` prefix: one name, or each item of a `{...}`
+/// group.
+fn first_names(rest: &str) -> Vec<&str> {
+    let Some(group) = rest.strip_prefix('{') else { return vec![ident_at(rest)] };
+    let mut names = Vec::new();
+    let (mut depth, mut item_start) = (0usize, true);
+    for (i, c) in group.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => break,
+            '}' => depth -= 1,
+            ',' if depth == 0 => item_start = true,
+            c if item_start && !c.is_whitespace() => {
+                names.push(ident_at(&group[i..]));
+                item_start = false;
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// The source without comments: each line cut at `//`. Lines stay where they are, so offsets give line numbers.
+fn strip_comments(source: &str) -> String {
+    source.lines().map(|line| line.split_once("//").map_or(line, |(code, _)| code)).collect::<Vec<_>>().join("\n")
+}
+
+/// Every import in `source` (a file at `rel` under `src/`) that breaks the layer direction, as
+/// `src/<rel>:<line>: <what>`.
+fn violations(rel: &str, source: &str) -> Vec<String> {
+    let Some(from) = file_layer(rel) else { return Vec::new() };
+    let here = module_path(rel);
+    let code = strip_comments(source);
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(found) = code[at..].find(|c| c == 'c' || c == 's').map(|i| at + i) {
+        at = found + 1;
+        let before = code[..found].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':') {
+            continue;
+        }
+        let line = code[..found].matches('\n').count() + 1;
+        let rest = &code[found..];
+        // The top-level module each path lands in.
+        let targets: Vec<String> = if let Some(rest) = rest.strip_prefix("crate::") {
+            first_names(rest).into_iter().map(String::from).collect()
+        } else if rest.starts_with("super::") {
+            let mut rest = rest;
+            let mut base = here.clone();
+            while let Some(r) = rest.strip_prefix("super::") {
+                if base.pop().is_none() {
+                    out.push(format!("src/{rel}:{line}: `super::` above the crate root"));
+                }
+                rest = r;
+            }
+            match base.first() {
+                Some(top) => vec![top.to_string()],
+                None => first_names(rest).into_iter().map(String::from).collect(),
+            }
+        } else {
+            continue;
+        };
+        for target in targets {
+            let allowed = match (from, module_layer(&target)) {
+                (_, None) => false,
+                (Layer::Adapter(own), Some(to)) => to == Layer::Ranked(1) || to == Layer::Adapter(own),
+                (Layer::Ranked(n), Some(Layer::Ranked(m))) => m <= n,
+                (Layer::Ranked(n), Some(Layer::Adapter(_))) => n == 4,
+            };
+            if !allowed {
+                let what = match module_layer(&target) {
+                    None => format!("`{target}` has no layer"),
+                    Some(to) => format!("{from:?} imports `{target}` ({to:?})"),
+                };
+                out.push(format!("src/{rel}:{line}: {what}"));
+            }
+        }
+    }
+    out
+}
+
+/// Every `.rs` file under `dir`, as paths relative to `root` with `/` between folders.
+fn sources(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            sources(root, &path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let rel = path.strip_prefix(root).unwrap();
+            out.push(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
+        }
+    }
+}
+
+fn src() -> (PathBuf, Vec<String>) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&root, &root, &mut files);
+    (root, files)
+}
+
+#[test]
+fn layers_only_import_downwards() {
+    let (root, files) = src();
+    let found: Vec<String> =
+        files.iter().flat_map(|rel| violations(rel, &std::fs::read_to_string(root.join(rel)).unwrap())).collect();
+    assert!(found.is_empty(), "imports against the layer direction:\n{}", found.join("\n"));
+}
+
+#[test]
+fn layer_map_covers_every_source_file() {
+    let (root, files) = src();
+    let unmapped: Vec<&String> = files.iter().filter(|rel| file_layer(rel).is_none()).collect();
+    assert!(unmapped.is_empty(), "source files without a layer: {unmapped:?}");
+    for (file, until) in EXCEPTIONS {
+        assert!(root.join(file).is_file(), "the exception for {file} ({until}) names no file");
+    }
+}
+
+#[test]
+fn a_planted_upward_import_is_caught() {
+    let found = violations("base/sample.rs", "use std::fmt;\n\nuse crate::services::page;\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("src/base/sample.rs:3: "), "{found:?}");
+    // in a group, through `super::`, and from an adapter
+    assert_eq!(violations("services/sample.rs", "use crate::{base::text, cli::link};").len(), 1);
+    assert_eq!(violations("services/fetch/sample.rs", "use super::super::super::cli::link;").len(), 1);
+    assert_eq!(violations("unix/sample.rs", "fn f() { crate::services::state::zoom(); }").len(), 1);
+    // what the direction allows: lower layers, the same layer, `super::` inside it, and a comment
+    let fine = concat!(
+        "use crate::base::text;\n",
+        "use crate::services::theme;\n",
+        "use super::{Client, FetchError};\n",
+        "// crate::cli::link\n",
+    );
+    assert_eq!(violations("services/fetch/sample.rs", fine), Vec::<String>::new());
+    assert_eq!(violations("cli/sample.rs", "use crate::unix::tty::read_secret;"), Vec::<String>::new());
+}
