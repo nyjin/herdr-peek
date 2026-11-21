@@ -458,6 +458,20 @@ fn choice_list_blocks_draws_and_digits_open() {
 }
 
 #[test]
+fn a_zoom_under_the_list_does_nothing() {
+    // as on main: the list stands in the page's place, and `+`, `=`, `-` and `0` change neither the zoom, its
+    // preference, nor the lock
+    let e = env();
+    for key in ['+', '=', '-', '0'] {
+        let mut v = shown(&e);
+        v.vp.zoom = 120;
+        v.on_state(listed(&e), false, 1.0);
+        assert_eq!(v.on_key(Key::Char(key), 2.0, 2.0), vec![], "{key}");
+        assert_eq!((v.vp.zoom, v.gate.lock, v.gate.relayout), (120, Lock::Free, None), "{key}");
+    }
+}
+
+#[test]
 fn reload_toggle_and_back_under_the_list_do_what_they_did() {
     // Review Focus 5: under the list `r` reloads the page it covers, `v` shows that page in the other view, `h`
     // goes back; each ends the list once its page opens

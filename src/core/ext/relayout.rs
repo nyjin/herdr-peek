@@ -47,12 +47,11 @@ impl Viewer {
 
     /// Change the page zoom by a zoom-row action: keep the element at the top of the screen at the top (a relayout),
     /// and keep the zoom for the next viewer. A press steps from the zoom asked for last, which a relayout may not
-    /// have applied yet. Under the choice list it is a relayout too: it merges with one already asked for, and
-    /// `start_relayout` only applies the zoom, for the next page.
+    /// have applied yet. Nothing while no page is loaded, the choice list's time included, as on main.
     pub(super) fn zoom(&mut self, action: Action, now_ms: f64) -> Vec<Effect> {
         let old = self.gate.zoom_asked().unwrap_or(self.vp.zoom);
         let new = row1::zoom_for(action, old).unwrap_or(old);
-        if old == new || !(self.doc.loaded || self.choices.standing()) {
+        if old == new || !self.doc.loaded {
             return Vec::new();
         }
         let mut fx = vec![Effect::SaveZoom(new)];

@@ -543,9 +543,10 @@ fn a_later_open_or_the_list_makes_a_pending_open_stale() {
 
 #[test]
 fn a_zoom_under_the_list_merges_with_the_relayout_still_waiting() {
-    // fix round 1: `+` during a capture leaves a relayout to 110 % waiting; the list shows; `+` under it steps from the
-    // zoom asked for (120 %) and goes through the gate as well, so the waiting relayout applies 120 %, the zoom the
-    // preference holds. Applied outside the gate, it was overwritten by the waiting 110 %.
+    // the gate's merge, which a relayout already waiting when the list shows relies on (decision 8's second rule): a
+    // relayout to 110 % waits behind a capture; a second zoom request steps from the zoom asked for (120 %) and merges,
+    // so the one relayout applies 120 %, the zoom the preference holds. (Since the final review, `+` under the list
+    // itself does nothing, as on main: `a_zoom_under_the_list_does_nothing`.)
     let mut gate = Gate::default();
     let mut vp = viewport(5000.0, 10);
     assert!(gate.try_take(Lock::Capture(0)));

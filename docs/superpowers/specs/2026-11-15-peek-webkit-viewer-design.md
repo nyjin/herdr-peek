@@ -121,20 +121,20 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
      whose tail matches.
    - A string that starts with `…/` is used only for tail matching.
 3. Remove duplicates by real file (realpath). One candidate opens; several show a selection list in the viewer (as
-   terminal text, the most recent in the transcript first); none gives a herdr notification "file not found". The
-   list takes the shown page's place, as loading does: nothing draws, scrolls or follows that file's changes until
-   another page opens: a number, or `r`, `v` or `h`, which do what they would have done without the list. Nothing
-   the pointer did on the page stands: its waiting scripts, the status row and the selection (the selection since
-   2026-11-21, behaviour decision 7 of the layered-core design). Showing the list ends what was under way for the old
-   page: a fetch, a load, a start-up retry or a relayout that finishes later leaves the list alone, and no relayout
-   starts while it stands (a zoom only changes the zoom, for the next page). Since 2026-11-21 (decision 8); before, any
-   of them could draw the old page over the list. Of two opens still waiting (for the cell size or the terminal's
-   colours, each for its fetch, or a reload for the colours), the one asked for last wins. A relayout that a page load
-   overtakes is dropped, as the load lays the page out again; the size and zoom it applied stay. A ready poll or a
-   late-image watch for a page that went stops (since 2026-11-22; before, a poll for a page replaced could write
-   its "did not finish loading" over the newer page). Every way a page opens
-   ends the list, `r` on a link page included (decision 9; before, that reload left the list's digits active and the
-   page's pointer scripts blocked).
+   terminal text, the most recent in the transcript first); none gives a herdr notification "file not found". The list
+   takes the shown page's place, as loading does: nothing draws, scrolls or follows that file's changes until another
+   page opens: a number, or `r`, `v` or `h`, which do what they would have done without the list. Nothing the pointer
+   did on the page stands: its waiting scripts, the status row and the selection (the selection since 2026-11-21,
+   behaviour decision 7 of the layered-core design). Showing the list ends what was under way for the old page: a fetch,
+   a load, a start-up retry or a relayout that finishes later leaves the list alone, and no relayout starts while it
+   stands: one that was waiting applies only its size and zoom, for the next page, and `+`, `-` and `0` under the list
+   do nothing, as on main. Since 2026-11-21 (decision 8); before, any of them could draw the old page over the list. Of
+   two opens still waiting (for the cell size or the terminal's colours, each for its fetch, or a reload for the
+   colours), the one asked for last wins. A relayout that a page load overtakes is dropped, as the load lays the page
+   out again; the size and zoom it applied stay. A ready poll or a late-image watch for a page that went stops (since
+   2026-11-22; before, a poll for a page replaced could write its "did not finish loading" over the newer page). Every
+   way a page opens ends the list, `r` on a link page included (decision 9; before, that reload left the list's digits
+   active and the page's pointer scripts blocked).
 
 ## The page
 
