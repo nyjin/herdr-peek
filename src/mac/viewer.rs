@@ -646,11 +646,7 @@ fn start_relayout(req: RelayoutReq) {
         if req.resize {
             apply_geometry();
         }
-        with(|v| {
-            if let Some(z) = req.apply_zoom(&mut v.vp) {
-                v.r.set_zoom(z);
-            }
-        });
+        with(|v| apply_zoom(v, req));
         draw_bar();
         release();
         return next_job();
@@ -670,11 +666,8 @@ fn start_relayout(req: RelayoutReq) {
             apply_geometry();
         }
         let (r, inner) = with(|v| {
-            // the new zoom takes effect in the viewport and the web view together (decision 3): until now every
-            // conversion used the zoom the page still had
-            if let Some(z) = req.apply_zoom(&mut v.vp) {
-                v.r.set_zoom(z);
-            }
+            // until now every conversion used the zoom the page still had
+            apply_zoom(v, req);
             // with page zoom the page's own width is the frame width divided by the zoom
             (v.r.clone(), v.vp.inner_width())
         });
@@ -686,6 +679,14 @@ fn start_relayout(req: RelayoutReq) {
             relayout(anchor, fallback, marker, t0);
         });
     });
+}
+
+/// A relayout's zoom takes effect in the viewport and the web view together (decision 3), in the lock's order: the
+/// only place either changes after start-up.
+fn apply_zoom(v: &mut Viewer, req: RelayoutReq) {
+    if let Some(z) = req.apply_zoom(&mut v.vp) {
+        v.r.set_zoom(z);
+    }
 }
 
 /// A relayout begun for page epoch `marker` finds the list or another page in its place (decision 8): it leaves the
@@ -818,7 +819,8 @@ fn close_find() {
 }
 
 /// Change the page zoom, keep the element at the top of the screen at the top (a relayout), remember the zoom. A press
-/// steps from the zoom asked for last, which a relayout may not have applied yet.
+/// steps from the zoom asked for last, which a relayout may not have applied yet. Under the choice list it is a
+/// relayout too: it merges with one already asked for, and `start_relayout` only applies the zoom, for the next page.
 fn zoom(f: impl FnOnce(u32) -> u32) {
     let (old, loaded, listed) =
         with(|v| (v.gate.zoom_asked().unwrap_or(v.vp.zoom), v.doc.loaded, v.choices.standing()));
@@ -827,15 +829,6 @@ fn zoom(f: impl FnOnce(u32) -> u32) {
         return;
     }
     let _ = state::set_zoom(new);
-    if listed {
-        // no relayout under the list (decision 8): the zoom applies now, and the next page is laid out with it
-        with(|v| {
-            if let Some(z) = (RelayoutReq { zoom: Some(new), resize: false }).apply_zoom(&mut v.vp) {
-                v.r.set_zoom(z);
-            }
-        });
-        return draw_bar();
-    }
     request_relayout(RelayoutReq { zoom: Some(new), resize: false });
 }
 

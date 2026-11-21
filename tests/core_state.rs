@@ -548,3 +548,21 @@ fn a_later_open_or_the_list_makes_a_pending_open_stale() {
     choices::show(items, &mut choices, &mut doc, &mut tiles, &mut pointer, &mut last, &mut sel);
     assert_ne!(doc.asked, second, "the list ends the open still pending");
 }
+
+#[test]
+fn a_zoom_under_the_list_merges_with_the_relayout_still_waiting() {
+    // fix round 1: `+` during a capture leaves a relayout to 110 % waiting; the list shows; `+` under it steps from the
+    // zoom asked for (120 %) and goes through the gate as well, so the waiting relayout applies 120 %, the zoom the
+    // preference holds. Applied outside the gate, it was overwritten by the waiting 110 %.
+    let mut gate = Gate::default();
+    let mut vp = viewport(5000.0, 10);
+    assert!(gate.try_take(Lock::Capture(0)));
+    gate.request_relayout(RelayoutReq { zoom: Some(110), resize: false });
+    let under_the_list = gate.zoom_asked().unwrap_or(vp.zoom) + 10;
+    assert_eq!(under_the_list, 120);
+    gate.request_relayout(RelayoutReq { zoom: Some(under_the_list), resize: false });
+    let Some(Next::Relayout(req)) = gate.release() else { panic!("the capture's release starts the relayout") };
+    assert_eq!(req.apply_zoom(&mut vp), Some(120), "one relayout, the latest zoom");
+    assert_eq!(vp.zoom, 120);
+    assert_eq!(gate.release(), None);
+}
