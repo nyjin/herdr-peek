@@ -105,13 +105,9 @@ fn read_text(path: &Path) -> io::Result<String> {
 /// (`base`: its folder or its web address). The viewer's page lies in the pages folder: its references stay as written
 /// and a `<base>` leads them to `base`, unless the document brings its own (`own_base`). The browser copy gets no
 /// `<base>`, which would send the page's own `#...` links to `base`: `body` is handed `base` to make every reference
-/// absolute against. Returns the `<base>` for the head (or nothing) and the body.
-fn references(
-    absolute: bool,
-    base: &str,
-    own_base: bool,
-    body: impl FnOnce(Option<&str>) -> String,
-) -> (String, String) {
+/// absolute against, and makes what only the viewer's page has when it is handed none. Returns the `<base>` for the
+/// head (or nothing) and what `body` made.
+fn references<T>(absolute: bool, base: &str, own_base: bool, body: impl FnOnce(Option<&str>) -> T) -> (String, T) {
     if absolute {
         return (String::new(), body(Some(base)));
     }
@@ -308,16 +304,14 @@ fn html_file_page(text: &str, folder: &str, opts: &PageOptions, absolute: bool) 
     static HEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<head(\s[^>]*)?>").unwrap());
     static HTML: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<html(\s[^>]*)?>").unwrap());
     static DOCTYPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*<!doctype[^>]*>").unwrap());
-    let (base, text) = references(absolute, folder, HAS_BASE.is_match(text), |base| match base {
-        Some(base) => rebase_attrs(text, base),
-        None => text.to_string(),
+    // The find styles are the viewer's: the browser copy stays as the file is.
+    let (base, (text, find)) = references(absolute, folder, HAS_BASE.is_match(text), |base| match base {
+        Some(base) => (rebase_attrs(text, base), String::new()),
+        None => (text.to_string(), format!("<style>\n{}</style>", find_css(&opts.theme))),
     });
     // An HTML file keeps its own stylesheets, images and fonts from anywhere; scripts and plugins never run, also in
     // the copy opened in a browser.
-    let mut add = format!(r#"<meta charset="utf-8">{base}{HTML_FILE_CSP}"#);
-    if !absolute {
-        write!(add, "<style>\n{}</style>", find_css(&opts.theme)).unwrap();
-    }
+    let add = format!(r#"<meta charset="utf-8">{base}{HTML_FILE_CSP}{find}"#);
     // After <head>, else <html>, else the doctype: anything before the doctype puts the page in quirks mode.
     let at = [&*HEAD, &*HTML, &*DOCTYPE].iter().find_map(|re| re.find(&text)).map_or(0, |m| m.end());
     format!("{}{add}{}", &text[..at], &text[at..])
