@@ -252,8 +252,9 @@ pub enum Reply {
     /// A relayout's scroll-and-anchor script: the element at the view's top.
     ScrollAnchor(Relayout),
     /// A relayout's width poll: the page's own width and height, until the width is `inner` (or for 5 s from
-    /// `since`).
-    Width { relayout: Relayout, inner: f64, since: f64 },
+    /// `since`). `last_h` is the height the last answer gave, else the page's before the poll: what a poll that
+    /// stays silent goes on with. Each of its scripts is a step of its own (a new lock hold).
+    Width { relayout: Relayout, inner: f64, since: f64, last_h: f64 },
     /// A relayout's restore script: where the anchored element now is.
     Restore(Relayout),
 }
@@ -282,8 +283,8 @@ pub enum Timer {
     Draw(f64),
     /// Fetch the tiles around the view, as the state then is (no epoch either).
     Prefetch,
-    /// Poll a relayout's page width again.
-    Width { relayout: Relayout, inner: f64, since: f64 },
+    /// Poll a relayout's page width again (`Reply::Width`).
+    Width { relayout: Relayout, inner: f64, since: f64, last_h: f64 },
     /// Colour query `id`'s time is up: the theme is built with what came.
     AskDeadline { id: u64 },
 }

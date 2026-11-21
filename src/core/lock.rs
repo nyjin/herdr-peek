@@ -130,8 +130,9 @@ impl Gate {
     }
 
     /// The holder moves on to its next step: a capture from its scroll probe to its snapshot, a screenshot from its
-    /// line probe to its scroll probe to its snapshot, a relayout from its anchor to its width poll to its restore.
-    /// The new hold, so the step before's late answer, nudges and watchdog change nothing. Only the holder calls this.
+    /// line probe to its scroll probe to its snapshot, a relayout from its anchor to each of its width poll's scripts
+    /// to its restore. The new hold, so the step before's late answer, nudges and watchdog change nothing. Only the
+    /// holder calls this.
     pub fn step(&mut self) -> u64 {
         self.hold += 1;
         self.hold

@@ -147,7 +147,7 @@ impl Viewer {
             Reply::ShotLine { hold, top_css, h_css, doc } => self.shot_line(hold, top_css, h_css, doc, answer),
             Reply::ShotProbe { hold, top_css, h_css, path } => self.shot_probed(hold, top_css, h_css, path, answer),
             Reply::ScrollAnchor(relayout) => self.anchor_read(relayout, answer, now_ms),
-            Reply::Width { relayout, inner, since } => self.width_answered(relayout, inner, since, answer, now_ms),
+            Reply::Width { relayout, inner, since, .. } => self.width_answered(relayout, inner, since, answer, now_ms),
             Reply::Restore(relayout) => self.restored(relayout, answer, now_ms),
             // snapshots answer through `snapshotted`
             Reply::Tile { .. } | Reply::Png { .. } => Vec::new(),
@@ -192,7 +192,7 @@ impl Viewer {
             // a failed relayout step goes on as if it had answered nothing (no anchor: the fallback's place), so the
             // new size and zoom still apply
             Timer::Watchdog(Reply::ScrollAnchor(relayout)) => self.anchor_read(relayout, None, now_ms),
-            Timer::Watchdog(Reply::Width { relayout, .. }) => self.width_failed(relayout, now_ms),
+            Timer::Watchdog(Reply::Width { relayout, last_h, .. }) => self.width_failed(relayout, last_h, now_ms),
             Timer::Watchdog(Reply::Restore(relayout)) => self.restored(relayout, None, now_ms),
             // only steps that hold the lock set a watchdog
             Timer::Watchdog(_) => Vec::new(),
@@ -201,7 +201,7 @@ impl Viewer {
             Timer::Open(ask) => vec![Effect::Measure(super::Measure::Open(ask))],
             Timer::Draw(t_key) => self.draw(t_key, now_ms),
             Timer::Prefetch => self.prefetch(now_ms),
-            Timer::Width { relayout, inner, since } => self.poll_width(relayout, inner, since),
+            Timer::Width { relayout, inner, since, last_h } => self.poll_width(relayout, inner, since, last_h),
             Timer::AskDeadline { id } => self.finish_asking(Some(id)),
         }
     }

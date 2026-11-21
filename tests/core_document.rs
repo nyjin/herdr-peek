@@ -12,7 +12,7 @@ use peek::base::model::{Action, Fetched, Item, Mode, ViewState};
 use peek::base::platform::{LocalTime, Payload, Sink};
 use peek::core::ext::jobs::NUDGE_JS;
 use peek::core::lock::{Lock, RelayoutReq};
-use peek::core::{AfterTile, Call, Effect, Fallback, Measure, OpenAsk, Reading, Reply, Timer, Viewer};
+use peek::core::{AfterTile, Call, Effect, Fallback, Measure, OpenAsk, Reading, Relayout, Reply, Timer, Viewer};
 use peek::services::{page, script};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -319,12 +319,15 @@ fn zoom_keeps_the_anchor_and_merges_repeated_presses() {
     assert_eq!(fx[0], Effect::SetZoom(160));
     let (js, width) = eval_for(&fx, |r| matches!(r, Reply::Width { .. }));
     assert_eq!(js, script::width_probe());
-    let Reply::Width { relayout, inner, since } = width.clone() else { unreachable!() };
-    assert_eq!((inner, since, relayout.anchor.as_deref()), (375.0, 20.0, Some("[12,0.25]")));
-    // not yet at the new width: again 1 ms later
-    let again = Timer::Width { relayout: relayout.clone(), inner, since };
-    assert_eq!(v.replied(width.clone(), Some("[600,4000]".into()), 21.0), vec![Effect::After(1, again.clone())]);
-    assert_eq!(v.timer(again, 22.0), vec![Effect::Eval(script::width_probe(), width.clone())]);
+    let Reply::Width { relayout, inner, since, last_h } = width.clone() else { unreachable!() };
+    assert_eq!((inner, since, last_h, relayout.anchor.as_deref()), (375.0, 20.0, 4000.0, Some("[12,0.25]")));
+    // not yet at the new width: again 1 ms later, with that answer's height, a script of its own (a new lock hold)
+    let fx = v.replied(width, Some("[600,4100]".into()), 21.0);
+    let again = Timer::Width { relayout: Relayout { hold: v.gate.hold, ..relayout }, inner, since, last_h: 4100.0 };
+    assert_eq!(fx, vec![Effect::After(1, again.clone())]);
+    let fx = v.timer(again, 22.0);
+    let width = held(&v, &fx);
+    assert_eq!(fx[0], Effect::Eval(script::width_probe(), width.clone()));
     // at the new width: the page's new height, and the anchored element back at the top
     let fx = v.replied(width, Some("[375,5000]".into()), 23.0);
     assert_eq!(v.vp.doc_h, 5000.0);
@@ -796,8 +799,8 @@ fn a_silent_relayout_step_goes_on_without_its_answer() {
 
 #[test]
 fn a_silent_width_poll_goes_on_at_5_s_with_the_height_it_had() {
-    // the width poll's timeout counts only from an answer: a held one froze the relayout. Its first script is nudged
-    // as any step's, and 5 s of silence ends the poll as its timeout does, with the height the page had
+    // the width poll's timeout is checked only at an answer: a held one froze the relayout. Its script is nudged as
+    // any step's, and 5 s of silence ends the poll as its timeout does, with the height the page had
     let e = env();
     let mut v = shown(&e);
     let fx = v.act(Action::ZoomIn, 1.0);
@@ -813,9 +816,29 @@ fn a_silent_width_poll_goes_on_at_5_s_with_the_height_it_had() {
     assert!(matches!(restore, Reply::Restore(_)));
     // the poll's late answer and a poll still pending change nothing
     assert_eq!(v.replied(width.clone(), Some("[375,9000]".into()), 5100.0), vec![]);
-    let Reply::Width { relayout, inner, since } = width else { unreachable!() };
-    assert_eq!(v.timer(Timer::Width { relayout, inner, since }, 5101.0), vec![]);
+    let Reply::Width { relayout, inner, since, last_h } = width else { unreachable!() };
+    assert_eq!(v.timer(Timer::Width { relayout, inner, since, last_h }, 5101.0), vec![]);
     assert_eq!(v.vp.doc_h, 4000.0);
+    // a poll that answered at the old width, then went silent, goes on with that answer's height: each script is a
+    // step of its own, so the answered one's nudges stop and the silence counts from the script that got no answer
+    let mut v = shown(&e);
+    let fx = v.act(Action::ZoomIn, 1.0);
+    let anchor = held(&v, &fx[1..]);
+    let fx = v.replied(anchor, Some("[1,0]".into()), 2.0);
+    let first = held(&v, &fx[1..]);
+    let first_hold = v.gate.hold;
+    let fx = v.replied(first.clone(), Some("[600,4100]".into()), 50.0);
+    let [Effect::After(1, again)] = fx.as_slice() else { panic!("{fx:?}") };
+    assert_eq!(v.timer(Timer::Nudge { hold: first_hold }, 102.0), vec![]);
+    let fx = v.timer(again.clone(), 51.0);
+    let second = held(&v, &fx);
+    let hold = v.gate.hold;
+    assert_eq!(v.timer(Timer::Nudge { hold }, 151.0), nudge(hold));
+    assert_eq!(v.timer(Timer::Watchdog(first), 5002.0), vec![]);
+    assert!(matches!(v.gate.lock, Lock::Relayout(_)));
+    let fx = v.timer(Timer::Watchdog(second), 5051.0);
+    assert!(matches!(held(&v, &fx), Reply::Restore(_)));
+    assert_eq!(v.vp.doc_h, 4100.0);
 }
 
 #[test]
@@ -871,17 +894,29 @@ fn a_page_not_ready_in_30_s_says_so() {
 
 #[test]
 fn a_width_poll_at_the_wrong_width_goes_on_after_5_s_with_its_last_height() {
+    // a poll that keeps answering at the old width ends by its own 5 s, counted from its start, with the last
+    // answer's height, as on base; the watchdog armed with its first script, due first, does not end it, since that
+    // script answered
     let e = env();
     let mut v = shown(&e);
     let fx = v.act(Action::ZoomIn, 1.0);
     let anchor = held(&v, &fx[1..]);
     let fx = v.replied(anchor, Some("[1,0]".into()), 2.0);
-    let width = held(&v, &fx[1..]);
-    let Reply::Width { since, .. } = width else { unreachable!() };
-    // still the old width at 5 s: asked again; past 5 s: the restore, with the last answer's height
-    let fx = v.replied(width.clone(), Some("[600,4100]".into()), since + 5000.0);
-    assert!(matches!(fx.as_slice(), [Effect::After(1, _)]), "{fx:?}");
-    let fx = v.replied(width, Some("[600,4100]".into()), since + 5001.0);
+    let first = held(&v, &fx[1..]);
+    let Reply::Width { since, .. } = first else { unreachable!() };
+    // answered at the old width up to 5 s: asked again each time
+    let mut width = first.clone();
+    for (n, at) in [10.0, 2500.0, 4999.0, 5000.0].into_iter().enumerate() {
+        let fx = v.replied(width, Some(format!("[600,{}]", 4100 + n)), since + at);
+        let [Effect::After(1, again)] = fx.as_slice() else { panic!("{fx:?}") };
+        let fx = v.timer(again.clone(), since + at + 1.0);
+        width = held(&v, &fx);
+    }
+    // the first script's watchdog changes nothing
+    assert_eq!(v.timer(Timer::Watchdog(first), since + 5000.0), vec![]);
+    assert!(matches!(v.gate.lock, Lock::Relayout(_)));
+    // past 5 s: the restore, with the last answer's height
+    let fx = v.replied(width, Some("[600,4104]".into()), since + 5002.0);
     assert!(matches!(held(&v, &fx), Reply::Restore(_)));
-    assert_eq!(v.vp.doc_h, 4100.0);
+    assert_eq!(v.vp.doc_h, 4104.0);
 }
