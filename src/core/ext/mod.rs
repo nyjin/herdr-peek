@@ -143,7 +143,9 @@ impl Viewer {
             Reply::ShotLine { hold, top_css, h_css, doc } => self.shot_line(hold, top_css, h_css, doc, answer),
             Reply::ShotProbe { hold, top_css, h_css, path } => self.shot_probed(hold, top_css, h_css, path, answer),
             Reply::ScrollAnchor(relayout) => self.anchor_read(relayout, answer, now_ms),
-            Reply::Width { relayout, inner, since, .. } => self.width_answered(relayout, inner, since, answer, now_ms),
+            Reply::Width { relayout, inner, since, last_h } => {
+                self.width_answered(relayout, inner, since, last_h, answer, now_ms)
+            }
             Reply::Restore(relayout) => self.restored(relayout, answer, now_ms),
             // snapshots answer through `snapshotted`
             Reply::Tile { .. } | Reply::Png { .. } => Vec::new(),

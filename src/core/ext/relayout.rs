@@ -142,31 +142,36 @@ impl Viewer {
         held_eval(script::width_probe(), Reply::Width { relayout, inner, since, last_h }, hold)
     }
 
-    /// The width poll's answer: at the new width (or after `WIDTH_MS` from `since`, with this last answer's height)
-    /// the page's height is taken (`width_done`); else asked again `WIDTH_EVERY_MS` later, a new step, so the answered
-    /// script's nudges and watchdog stop and the silence counts from the next one. Dropped once its step has failed.
+    /// The width poll's answer: at the new width (or after `WIDTH_MS` from `since`, with this last answer's height, 0
+    /// for one that gives none, as on base) the page's height is taken (`width_done`); else asked again
+    /// `WIDTH_EVERY_MS` later, a new step, so the answered script's nudges and watchdog stop and the silence counts
+    /// from the next one. The re-poll keeps this answer's height as `last_h`, or the one before when this answer gives
+    /// none (a failed eval). Dropped once its step has failed.
     pub(super) fn width_answered(
         &mut self,
         relayout: Relayout,
         inner: f64,
         since: f64,
+        last_h: f64,
         answer: Option<String>,
         now_ms: f64,
     ) -> Vec<Effect> {
         if !self.gate.holds(relayout.hold) {
             return Vec::new();
         }
-        let (w, doc_h) = script::decode::<WidthReply>(answer).map_or((-1.0, 0.0), |r| (r.0, r.1));
+        let reply = script::decode::<WidthReply>(answer);
+        let (w, doc_h) = reply.map_or((-1.0, 0.0), |r| (r.0, r.1));
         if (w - inner).abs() > 1.0 && now_ms - since <= WIDTH_MS {
             let hold = self.gate.step();
-            let again = Timer::Width { relayout: Relayout { hold, ..relayout }, inner, since, last_h: doc_h };
+            let last_h = reply.map_or(last_h, |r| r.1);
+            let again = Timer::Width { relayout: Relayout { hold, ..relayout }, inner, since, last_h };
             return vec![Effect::After(WIDTH_EVERY_MS, again)];
         }
         self.width_done(relayout, doc_h, now_ms)
     }
 
     /// A width poll script silent for `lock::WATCHDOG_MS` (behaviour decision 11): the poll ends as its own timeout
-    /// does, with the last answer's height (`last_h`), else the page's height as it was.
+    /// does, with the last height an answer gave (`last_h`), else the page's height as it was.
     pub(super) fn width_failed(&mut self, relayout: Relayout, last_h: f64, now_ms: f64) -> Vec<Effect> {
         if !self.gate.holds(relayout.hold) {
             return Vec::new();

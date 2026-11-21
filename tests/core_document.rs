@@ -882,6 +882,24 @@ fn a_silent_width_poll_goes_on_at_5_s_with_the_height_it_had() {
     let fx = v.timer(Timer::Watchdog(second), 5051.0);
     assert!(matches!(held(&v, &fx), Reply::Restore(_)));
     assert_eq!(v.vp.doc_h, 4100.0);
+    // an answer that gives no height (a failed eval) keeps the last one: answered at the old width (4100), then
+    // failed, then silent, the poll goes on with 4100
+    let mut v = shown(&e);
+    let fx = v.act(Action::ZoomIn, 1.0);
+    let anchor = held(&v, &fx[1..]);
+    let fx = v.replied(anchor, Some("[1,0]".into()), 2.0);
+    let first = held(&v, &fx[1..]);
+    let fx = v.replied(first, Some("[600,4100]".into()), 50.0);
+    let [Effect::After(1, again)] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.timer(again.clone(), 51.0);
+    let second = held(&v, &fx);
+    let fx = v.replied(second, None, 60.0);
+    let [Effect::After(1, again @ Timer::Width { last_h: 4100.0, .. })] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.timer(again.clone(), 61.0);
+    let third = held(&v, &fx);
+    let fx = v.timer(Timer::Watchdog(third), 5061.0);
+    assert!(matches!(held(&v, &fx), Reply::Restore(_)));
+    assert_eq!(v.vp.doc_h, 4100.0);
 }
 
 #[test]

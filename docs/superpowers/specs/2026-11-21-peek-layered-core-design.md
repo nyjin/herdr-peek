@@ -337,10 +337,10 @@ Anything else that falls out of the new model and is not listed is a regression.
 
     The load poll keeps its own 30 s. The width poll between a relayout's anchor and its restore is a step per script:
     its own 5 s are checked only at an answer, so a held one froze the relayout; now each of its scripts is nudged while
-    unanswered, and 5 s without an answer ends the poll as its timeout does, with the last answer's height (the page's
-    height as it was if none came). A poll still answering ends by its own 5 s, as on main. Pointer scripts have this
-    since Task 9. Since Task 11 the other holders do too: a capture's scroll probe, a screenshot's line probe and scroll
-    probe, and a relayout's anchor, width poll and restore are nudged and fail at 5 s; a snapshot (a tile's or a
+    unanswered, and 5 s without an answer ends the poll as its timeout does, with the last height an answer gave (the
+    page's height as it was if none did). A poll still answering ends by its own 5 s, as on main. Pointer scripts have
+    this since Task 9. Since Task 11 the other holders do too: a capture's scroll probe, a screenshot's line probe and
+    scroll probe, and a relayout's anchor, width poll and restore are nudged and fail at 5 s; a snapshot (a tile's or a
     screenshot's) is not nudged, as none was seen held, and fails at 5 s. Each step a holder waits on has a hold of its
     own (`Gate::step`), so the step before's late answer, nudges and watchdog change nothing, and a snapshot's pixels
     that come after it failed are freed. A failed capture step gives the capture up (logged; the draw asks for its tile
