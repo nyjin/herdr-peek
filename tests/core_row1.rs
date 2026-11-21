@@ -46,6 +46,11 @@ fn every_row_switch_resets_hover() {
     assert_eq!((r.row.clone(), r.hover), (Row1::Bar, None), "zoom row to bar");
     // set_hover tells whether it changed, so the row is drawn again only then
     assert!(r.set_hover(Some(1)) && !r.set_hover(Some(1)) && r.set_hover(None));
+    // closing a find row that is not open is no switch: the bar keeps the item under the pointer (a page opening
+    // closes the find row, and Reload or Source from the bar opens a page)
+    hovered(&mut r);
+    r.close_find();
+    assert_eq!((r.row.clone(), r.hover), (Row1::Bar, Some(2)));
 }
 
 #[test]

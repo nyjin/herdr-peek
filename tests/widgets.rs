@@ -224,6 +224,47 @@ fn golden_rows() -> String {
 }
 
 #[test]
+fn keys_come_from_the_items() {
+    let key = |c: char| peek::base::input::Key::Char(c);
+    let page: Vec<BarItem> = bar_items(false, true).into_iter().chain(more_items()).collect();
+    let bound = [
+        ('r', Action::Reload),
+        ('v', Action::Toggle),
+        ('/', Action::Find),
+        ('o', Action::Browser),
+        ('h', Action::Back),
+        ('-', Action::ZoomOut),
+        ('+', Action::ZoomIn),
+        ('0', Action::ZoomReset),
+        ('s', Action::Screenshot),
+    ];
+    for (c, action) in bound {
+        assert_eq!(key_action(&page, &key(c)), Some(action), "{c}");
+    }
+    // the page's own keys and the choice list's digits are no item's
+    for c in "qjkbgG 123456789".chars() {
+        assert_eq!(key_action(&page, &key(c)), None, "{c:?}");
+    }
+    use peek::base::input::Key;
+    assert_eq!(key_action(&page, &Key::Enter), None);
+    let find = find_items();
+    let named = [
+        (Key::Alt('c'), Action::Case),
+        (Key::Alt('w'), Action::Word),
+        (Key::Alt('r'), Action::Regex),
+        (Key::Enter, Action::Next),
+        (Key::ShiftEnter, Action::Prev),
+        (Key::Esc, Action::Close),
+    ];
+    for (k, action) in named {
+        assert_eq!(key_action(&find, &k), Some(action), "{k:?}");
+    }
+    // typing goes into the query
+    assert_eq!(key_action(&find, &key('x')), None);
+    assert_eq!(key_action(&find, &Key::Alt('x')), None);
+}
+
+#[test]
 fn golden_rows_stay_the_same() {
     // Written against the row functions before the one row renderer replaced them; the file holds their output.
     let want = include_str!("fixtures/rows.golden");

@@ -59,15 +59,16 @@ impl Row1State {
         self.hover = None;
     }
 
-    /// Close the find row: the row it was opened from shows again.
+    /// Close the find row: the row it was opened from shows again. Without a find row nothing changes, the item under
+    /// the pointer included.
     pub fn close_find(&mut self) {
         if let Row1::Find { back_to, .. } = self.row {
             self.row = match back_to {
                 Back::Bar => Row1::Bar,
                 Back::More => Row1::More,
             };
+            self.hover = None;
         }
-        self.hover = None;
     }
 
     /// Open the zoom row; while the find row shows, it is where the find row goes back to.
