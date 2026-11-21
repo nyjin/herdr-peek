@@ -716,22 +716,24 @@ enum Fallback {
 fn act(action: Action) {
     let place = with(|v| Place::current(&v.doc, &v.vp));
     match action {
-        // Reload reads the terminal's colours and Ghostty's font again first. Its open is asked for at the press: an
-        // open or the list asked for during that wait makes it stale (decision 8).
+        // Reload reads the terminal's colours and Ghostty's font again first, even with nothing shown. Its open is
+        // asked for at the press, when there is a page to reload: an open or the list asked for during that wait
+        // makes it stale (decision 8). With nothing shown it asks for no open, so the start-up open still waiting
+        // stays current.
         Action::Reload => {
-            let token = with(|v| v.doc.begin_open());
+            let token = place.is_some().then(|| with(|v| v.doc.begin_open()));
             ask_terminal(move || {
+                let (Some(place), Some(token)) = (place, token) else { return };
                 if with(|v| v.doc.asked != token) {
                     return;
                 }
                 match place {
-                    Some(Place { item, top, .. }) if item.path.is_none() && item.url.is_some() => {
+                    Place { item, top, .. } if item.path.is_none() && item.url.is_some() => {
                         // fetched again without `open_now`: the list, if it stood, is done as well (decision 9)
                         with(|v| choices::page_opens(&mut v.choices, &mut v.doc, Some(top)));
                         fetch_link(item.url.unwrap(), true)
                     }
-                    Some(p) => open(p.item, p.mode, Some(p.top)),
-                    None => {}
+                    p => open(p.item, p.mode, Some(p.top)),
                 }
             })
         }
