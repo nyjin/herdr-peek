@@ -7,8 +7,10 @@ in the pane beside it with Kitty graphics. One Rust crate; the repository root i
 
 - `src/`: layers, each importing only its own layer or lower ones (`tests/layers.rs` fails otherwise):
   - `base/`: data types, pure helpers, platform traits;
-  - `services/`: pages, themes, page scripts, fetching, path resolution, state files, herdr calls, row-1 widgets;
-  - `core/`: the viewer's platform-neutral state and rules;
+  - `services/`: pages, themes, page scripts, fetching, path resolution, select to open, state files, herdr calls,
+    row-1 widgets, the selection's strips;
+  - `core/`: the viewer's platform-neutral state and rules: `Viewer::handle(Event, now) -> Vec<Effect>`, the
+    handlers by concern in `core/ext/`;
   - entry points: `main.rs` (puts the platform together from the adapters), `cli/` (link, actions, select to open,
     the watcher, auth) and `driver/` (runs the viewer: its loop, its threads and the core's effects, through the
     platform traits; it imports no adapter).

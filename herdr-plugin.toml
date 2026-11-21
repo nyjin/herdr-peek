@@ -13,7 +13,7 @@ placement = "split"
 command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/peek\" viewer"]
 
 # Select to open: a watcher reads the clipboard herdr's copy_on_select writes. It starts detached and returns, so the
-# hook ends at once (src/watcher.rs).
+# hook ends at once (src/cli/watch.rs).
 [[startup]]
 command = ["bin/peek", "watch", "--spawn"]
 
@@ -27,8 +27,8 @@ id = "select-to-open"
 title = "peek: select to open on/off"
 command = ["bin/peek", "action", "select-to-open"]
 
-# One action per viewer command (src/link.rs ACTIONS), so each can be bound to a key; from the viewer pane or its
-# Claude pane.
+# One action per viewer command (Action::ALL in src/base/model.rs, run by src/cli/link.rs), so each can be bound to a
+# key; from the viewer pane or its Claude pane.
 [[actions]]
 id = "toggle-view"
 title = "peek: toggle rendered/source"

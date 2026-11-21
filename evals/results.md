@@ -152,3 +152,47 @@ Not checked:
 - tiles while the pointer moves during prefetch (not tried on purpose);
 - the selection going after a reload;
 - herdr 0.9.4 or later with cell reports.
+
+# Layered layout: Checkpoint A (2026-11-21)
+
+A scripted run after Task 7 of the layered-core plan (the viewer split into sub-states, one lock and one relayout),
+in a herdr 0.9.0 tab of the controller's session: `peek viewer` built from 6b37d13 (release), with a temporary
+`PEEK_STATE_DIR` (the user's zoom preference untouched) and its own `PEEK_LOG`. Keys and SGR cell mouse reports went
+in through `herdr pane send-text` as a terminal sends them, resizes through `herdr pane split` and `pane close`, the
+choice list through the state file. Each check read `viewer.log` and the pane's text (`herdr pane read`). All 21
+passed again on 0e05b45, after Task 7's fix rounds. Later tasks compared each change with the commit before in a pty
+(`peek viewer <file>` with scripted input, `viewer.log` and the screen's bytes); those records are in the tasks'
+reports, outside the repository.
+
+## Rows checked
+
+| Row | Result |
+|---|---|
+| Load: a page loads | pass: 1 `loaded` |
+| Load: row 1 shows the bar with the title | pass: `selection-test.md` |
+| Load: tiles captured | pass: 3 captures |
+| Scroll: `j` draws further down | pass: tops 3, 6, 9 |
+| Scroll: space moves a screen | pass: top 57 |
+| Scroll: `G` then `g` goes to the end and back to the top | pass: `G` top 707, `g` top 0 |
+| Scroll: the wheel scrolls down | pass: top 9 |
+| Zoom: `+++` relays out, merged (three presses, two relayouts), preference 130 | pass: 2 relayouts, zoom file 130 |
+| Zoom: `0` resets | pass: 1 relayout |
+| Find: the find row shows a count | pass: row 1 read `⌕ Paragraph 120:` |
+| Find: the view moved to the match | pass: top 213 |
+| Find: `Esc` closes the find row | pass: the bar shows `long.md` |
+| Hover: the status row shows a link's destination | pass: `sample.rs` (its path in the scratch folder) |
+| Link: a click on a local link opens it | pass: `sample.rs` |
+| Back: `h` returns to the page | pass: `selection-test.md` |
+| Reload: `r` loads the page again | pass |
+| Resize: a split re-measures and relays out | pass: 1 measure, 1 relayout |
+| Resize: closing the split relays out again | pass: 1 relayout |
+| Choices: the list shows | pass |
+| Choices: keys and the wheel draw nothing over the list | pass: 0 draws, 0 captures |
+| Choices: `2` opens the second file | pass: `same.md` |
+
+Not checked (left to Checkpoint B, the user's hand test):
+
+- drag selection, copy on release, a double-clicked word and the copy toast: each writes the user's clipboard;
+- the screenshot: it copies a PNG to the clipboard;
+- what the tiles and strips look like: only herdr's outer terminal shows the images;
+- the browser view (`o`), a GitHub link with a token, a web link (it opens the browser).

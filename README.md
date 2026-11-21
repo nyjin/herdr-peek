@@ -117,7 +117,7 @@ peek lived in [nyjin/herdr-skills](https://github.com/nyjin/herdr-skills) until 
 
 ## Layout
 
-- `src/`: one crate. Platform-neutral modules (`target`, `resolve`, `select`, `watcher`, `state`, `herdr`, `link`, `page`, `script`, `fetch`, `kitty`, `term`) build and test anywhere; `src/mac/` (WebKit renderer, viewer, file watch, Keychain, clipboard) needs macOS.
+- `src/`: one crate in layers, each importing only its own layer or lower ones (`tests/layers.rs` checks it): `base/` (data types, pure helpers, the platform traits), `services/` (pages, themes, page scripts, fetching, path resolution, select to open, state, herdr calls), `core/` (the viewer's state and rules, tested without a platform), and the entry points `main.rs`, `cli/` and `driver/` (the viewer's loop). Adapters implement the platform traits: `unix/` (terminal, shared memory, locks) and `portable/` (file watch, opener) build and test anywhere, `mac/` (WebKit view, main loop, Keychain, clipboard) needs macOS.
 - `bin/peek`: runs the binary built in this checkout.
 - Releases: `.releaserc.json`, `.github/workflows/release.yml` and `scripts/set-version.sh` (`CLAUDE.md`, "Releases").
 - `tests/`: `cargo test`, which also checks that the repository is English outside `*.ko.md` files and tests.

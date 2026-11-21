@@ -67,27 +67,22 @@ zoom-out, zoom-reset, screenshot, browser, back; and select-to-open, the switch)
 github` (token registration); since 0.6.0 `peek watch [--spawn]` (the select-to-open watcher, or start it detached)
 and `peek select <text>` (one selection through select to open, as the watcher would; for tests and by hand).
 
-Modules. Platform-neutral ones build and test on Linux (CI is ubuntu); macOS-only ones sit behind
-`#[cfg(target_os = "macos")]` with their crates under `[target.'cfg(target_os = "macos")'.dependencies]`:
+The crate is in layers, each importing only its own layer or lower ones; `tests/layers.rs` fails on any import
+against that direction (since 2026-11-22: `2026-11-21-peek-layered-core-design.md`). Everything but `mac/` builds and
+tests on Linux; CI runs `cargo test` on Ubuntu and macOS.
 
-| Module | Job | Platform |
+| Layer | Folder | Modules |
 |---|---|---|
-| `resolve` | clicked text → candidates (rules below) | neutral |
-| `select` | select to open: clipboard text → source pane → files ("Select to open") | neutral |
-| `watcher` | the select-to-open watcher: clipboard polling, lock, lifetime; the pasteboard reader is in `mac/clipboard` | neutral loop, macOS pasteboard |
-| `target` | classify: PR, path with `:line` | neutral |
-| `theme` | the terminal's colour answers and Ghostty's font → page colours, source highlighting, code font | neutral |
-| `state` | state files, viewer bookkeeping, zoom preference, `/tmp` layout | neutral |
-| `page` | markdown/source/image/HTML/API content → page HTML (template, theme, CSP) | neutral |
-| `fetch` | GitHub REST calls, link cache | neutral (HTTP client) |
-| `herdr` | calls to the herdr CLI | neutral |
-| `script` | peek's own page scripts (page scripts are off): readiness, find, hit-test, selection, anchors | neutral |
-| `render` | hidden `WKWebView`: load, readiness, capture, screenshot, zoom; runs `script`'s scripts | macOS |
-| `kitty` | tiles, shared memory transmission, placements | neutral encoding, POSIX shared memory |
-| `term` | raw mode, keys, SGR mouse (cells), resize, top bar text | neutral |
-| `viewer` | the event loop tying them together | macOS |
-| `watch` | file change events (FSEvents) | macOS |
-| `keychain` | token store | macOS |
+| 1 base | `base/` | `model` (the state file's items and mode, a clicked string classified as a PR or a path with `:line`, actions, the find query), `geom` (`Viewport`: rows, tiles and CSS px at the page zoom, a cell's centre), `input` (keys, SGR cell mouse reports, Kitty replies and OSC answers parsed; `Gestures`), `text` (terminal widths, cutting, the status row's text), `ansi` (Kitty graphics commands, mouse modes, the caret, the colour query, entering and leaving the terminal), `color`, `fsutil`, `proc`, `platform` (the traits an adapter implements) |
+| 2 services | `services/` | `resolve` (clicked text to candidates, rules below), `select` (select to open), `state` (state files, viewer bookkeeping, the zoom preference, the `/tmp` layout), `herdr` (the herdr CLI), `page` (page HTML: template, theme, CSP), `script` (peek's own page scripts), `theme` (the terminal's colours and Ghostty's font), `fetch` (GitHub REST calls, the link cache), `filekind`, `overlay` (the selection's strips), `widgets` (row 1 and the toast) |
+| 3 core | `core/` | the viewer's state and rules, with no platform call, global or clock: `Viewer` and its one entry `handle(Event, now) -> Vec<Effect>`; the sub-states (`document`, `tiles`, `lock`, `pointer`, `selection`, `last_row`, `row1`, `theme_state`, `history`, `choices`); the handlers by concern in `ext/` (`document`, `draw`, `relayout`, `screenshot`, `theme_ask`, `choices`, `find`, `jobs`, `hover`, `selection`, `links`) |
+| 4 entry | `main.rs`, `cli/`, `driver/` | `main.rs` (the subcommands; on macOS it puts the platform together), `cli/link` (`peek link`, `peek action`, one selection), `cli/watch` (the select-to-open watcher), `cli/auth`, `driver` (`peek viewer`: the main loop, its threads and the core's effects, through the traits only) |
+| adapters | `unix/`, `portable/`, `mac/` | each implements `base::platform`'s traits and imports only `base`. `unix/`: the terminal (`tty`: size, raw mode, resize and signals), shared memory for tiles (`shm`), locks, the herdr socket check. `portable/`: file change events on `notify` (`watch`), the opener (`$PEEK_OPEN`, `open` or `xdg-open`). `mac/` (macOS only): the hidden `WKWebView` (`webview`), the main loop, system values, the pasteboard, the Keychain |
+
+Sections written before 2026-11-22 name the modules as they were then: `target` is now in `base::model`; `kitty` in
+`base::ansi`, `core::tiles` and `unix::shm`; `term` in `base::input`, `unix::tty` and `services::widgets`; `gesture`
+in `base::input`; `render` in `mac::webview` (its loops and band arithmetic in `core`); `viewer` in `core` and `driver`;
+`watch` in `portable::watch`; `watcher` in `cli::watch`; `link` in `cli::link`.
 
 Release download (a `peek-v<version>` tag never marked latest, checksum pinned in the repo) is future work; for now
 the binary is built in the checkout with `cargo build --release`.
@@ -99,6 +94,17 @@ the binary is built in the checkout with `cargo build --release`.
    viewer pane if the source pane has none. Focus stays on Claude.
 3. The viewer sees the state change, shows `Loading <name> ...` as terminal text, builds the page, loads it in the
    hidden WebKit view, captures and shows it. Keys and clicks that arrive before the page is ready wait for it.
+
+Inside the viewer (since 2026-11-22): `driver::run` starts the core (`core::Viewer`) on the platform's main loop. What
+happens is an `Event`: the start, terminal input (with the time it was read), a new pane size, a new state, a file
+change, and every answer the platform gives back. The driver hands each to `Viewer::handle` with the time it handles
+it, and runs the `Effect`s that come back in order, through the platform traits: write to the terminal, load a page,
+run a script, snapshot, transmit or free a tile, set a timer, copy, open, fetch, read the fonts, measure the pane,
+write a log line, follow a file, quit. A script's or snapshot's answer and a timer come back carrying the `Reply` or
+`Timer` the effect named, with the epoch it belongs to (the page load, the tile layout, the lock hold, the toast, the
+open, the colour query), and the core drops what is stale. Only the input thread, the state thread (the state file
+every 30 ms), the fetch and font threads, the opener and the file watch run off the main loop, and they only post
+events to it (the opener posts nothing).
 
 ### Path resolution (on a link click; unchanged from the 2026-11-13 design)
 
@@ -123,7 +129,10 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
    page: a fetch, a load, a start-up retry or a relayout that finishes later leaves the list alone, and no relayout
    starts while it stands (a zoom only changes the zoom, for the next page). Since 2026-11-21 (decision 8); before, any
    of them could draw the old page over the list. Of two opens still waiting (for the cell size or the terminal's
-   colours, each for its fetch, or a reload for the colours), the one asked for last wins. Every way a page opens
+   colours, each for its fetch, or a reload for the colours), the one asked for last wins. A relayout that a page load
+   overtakes is dropped, as the load lays the page out again; the size and zoom it applied stay. A ready poll or a
+   late-image watch for a page that went stops (since 2026-11-22; before, a poll for a page replaced could write
+   its "did not finish loading" over the newer page). Every way a page opens
    ends the list, `r` on a link page included (decision 9; before, that reload left the list's digits active and the
    page's pointer scripts blocked).
 
@@ -157,6 +166,10 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
   are captured ahead while idle; tiles far away are deleted (`a=d`).
 - Resize: re-measure (cells and pixels from `TIOCGWINSZ`), re-lay out, keep the reading position by the element at
   the top of the screen, drop and rebuild the tiles.
+- A document position becomes a row by one of two rules: bringing something into view (the clicked line, a find
+  match, an anchor) takes the row it falls in (floor); putting a position back after a relayout takes the nearest row
+  (round). Behaviour decision 1 of the layered-core design named the two rules (2026-11-21); what each place does did
+  not change.
 - The top row is terminal text (the top bar); images start on the second row.
 
 ## Input
@@ -164,10 +177,10 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
 Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text-selection-and-link-hover-design.md`).
 
 - Raw mode. Mouse reports in SGR cells: `?1000h ?1003h ?1006h` (presses, releases, drags and moves, wheel); a
-  report's cell stands for the pixel at its centre (`term::cell_center`), so the pointer moves in steps of a cell.
+  report's cell stands for the pixel at its centre (`geom::cell_center`), so the pointer moves in steps of a cell.
   Until 2026-11-20 peek asked for pixels (`?1016h`), but herdr before 0.9.4 answers that with cell numbers, which
   cannot be told apart from pixels (found in the hand test); herdr 0.9.4 and later take a cell's centre the same way.
-  `gesture` tells a click, a drag, a double-click (the system's double-click interval) and hover apart.
+  `input::Gestures` tells a click, a drag, a double-click (the system's double-click interval) and hover apart.
 - Wheel scrolls.
 - A click (press and release in one cell) follows a link on release, so a drag that starts on a link does not open
   it. The pixel becomes a document point (CSS px: device px / (device pixel ratio × page zoom), plus the view's top);
@@ -207,12 +220,15 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
   viewer). The other holders' scripts are nudged the same way (a capture's scroll probe, a screenshot's line and
   scroll probes, a relayout's anchor, width poll and restore) and fail after 5 s, as their snapshots do: a failed
   capture is logged and its tile asked for again, a failed screenshot says so in a toast, and a failed relayout step
-  goes on without its answer, so the new size and zoom still apply (since 2026-11-22).
+  goes on without its answer, so the new size and zoom still apply (since 2026-11-22). Each script of a relayout's
+  width poll is a step of its own: a poll that goes silent goes on with the last height an answer gave, and one still
+  answering at the old width ends after 5 s, as before.
 - Default keys: `j`/`k`/↑/↓ a few lines, `space`/`b`/PgDn/PgUp a screen, `g`/`G` top/bottom, `/` find (keys on the
   find row: "Top bar"), `r` reload, `v` rendered/source (was `t` until 2026-11-17), `+`/`-`/`0` zoom in/out/reset,
   `s` screenshot, `o` open in browser, `h`/Backspace back, `q` close.
 - SIGINT, SIGTERM and SIGHUP quit as `q` does; if the viewer is stuck, it restores the terminal and exits 500 ms
-  later with 128 + the signal number (since 2026-11-22).
+  later with 128 + the signal number (since 2026-11-21; before, a signal ended the viewer with the terminal left in
+  raw mode with mouse reporting on). A panic on the main loop also leaves the terminal as `q` does.
 - The same commands exist as herdr actions, so they work from the Claude pane too.
 
 ## Top bar
@@ -234,7 +250,8 @@ field. While the row is open, keys go to the field as in an editor's focused fin
 next match, `Shift-Enter` (`CSI 13;2u` or `CSI 27;2;13~`) and Up to the previous one, Backspace edits, `Esc` closes;
 PgUp, PgDn, Home, End and the wheel scroll the page. Placing tiles moves the cursor, so every draw puts it back.
 Every switch between the bar, the zoom row and the find row forgets the hovered item: a page that opens while the find
-row shows closes it, and no item is hovered until the pointer moves.
+row shows closes it, and no item is hovered until the pointer moves (behaviour decision 10 of the layered-core design,
+2026-11-21: before, a bar item the pointer was not on could show as hovered after the find row closed).
 
 ## Find
 
@@ -244,7 +261,7 @@ expression (JavaScript syntax). Whole word and regular expression exclude each o
 find (a pattern sets its own word bounds); match case goes with either (`FindQuery::toggle`). Measured 11-23 ms for a search, about 2 ms to step.
 Find and selection pass over the same elements (`script::SKIP`): those never shown (`script`, `style`, `noscript`,
 `template`), the source view's line numbers, and its note row past the highlighting limit, which is no line of the
-file.
+file (since 2026-11-21, behaviour decision 2 of the layered-core design: before, find matched that note).
 
 ## Zoom
 
@@ -286,8 +303,9 @@ open the original URL.
 
 ## File changes
 
-Subscribe to file change events (FSEvents) for the shown file's folder; react to the file (writes, atomic renames).
-Debounce 300 ms; reload and keep the reading position.
+Subscribe to file change events (`notify`: FSEvents on macOS, inotify on Linux; FSEvents directly until 2026-11-21)
+for the shown file's folder; react to the file (writes, atomic renames). Debounce 300 ms; reload and keep the reading
+position.
 
 ## GitHub PR
 
@@ -306,10 +324,17 @@ Debounce 300 ms; reload and keep the reading position.
 - `cargo test` covers the platform-neutral modules: resolution (the old Python cases ported), classification, page
   building, find query building, tile and placement arithmetic, Kitty command encoding, REST requests against a local
   fake server, state and `/tmp` layout.
-- `cargo test` runs everything, the language rule included (`tests/language.rs`); CI on ubuntu
-  builds the neutral modules only.
-- The viewer is checked by hand and with the spike's harness in a herdr 0.9.5 session (key-to-screen, two viewers,
-  resize, mouse); results go to `evals/`.
+- Since 2026-11-22 the viewer's rules are tested too: the core takes events and returns effects, so `tests/core_*.rs`
+  feed it keys, mouse reports, answers and timers and check the effects and the state (row 1, toasts and find; the
+  pointer, selection, hover and links; the document, tiles, relayout, screenshot, colour query and choice list; stale
+  answers, the lock, page zoom 150 %); `tests/driver.rs` runs effects through fake adapters; `tests/layers.rs` checks
+  the layer direction.
+- `cargo test` runs everything, the language rule included (`tests/language.rs`). CI runs it on Ubuntu and macOS;
+  `tests/mac_webview.rs` (the web view's script answers) and `tests/watcher.rs` (the watcher, which reads the
+  pasteboard) run on macOS only.
+- The viewer in WebKit is checked by hand and with the spike's harness in a herdr 0.9.5 session (key-to-screen, two
+  viewers, resize, mouse); results go to `evals/`. While the layers were built, each change to the viewer's wiring was
+  also run in a pty against the commit before (`peek viewer <file>` with scripted input, `viewer.log` compared).
 
 ## Left to the implementer
 
@@ -518,3 +543,24 @@ Differences from that design, and what building it found:
   alone); fixed as described in "Zoom".
 - The status row never moves the page: the scroll limit counts the bar and a toast, not the status row.
 - `prefetch` waits while the button is held and starts again after any release.
+
+## Layered layout (2026-11-22)
+
+Design: `2026-11-21-peek-layered-core-design.md`; plan: `docs/superpowers/plans/2026-11-21-peek-layered-core.md`.
+The viewer had grown into one macOS file (`src/mac/viewer.rs`, about 1,500 lines) whose logic was almost all
+platform-neutral and none of it reachable from a test. The crate is now in layers ("Binary and plugin layout"), the
+viewer a core that takes events and returns effects and a neutral driver that runs it ("Flow"), and the platform
+adapters behind traits.
+
+- What a user sees stayed as it was, but for the design's behaviour decisions, each described where it applies above:
+  1 (two row rules, "Showing it in the pane"), 2 (one skip list, "Find"), 3 (the zoom changes with the web view's,
+  "Zoom"), 4 (`$PEEK_OPEN` in the viewer too, "Input"), 5 (one lock that queues, "Input"), 6 (an explicit "has a
+  selection", "Input"), 7-9 (the choice list, "Path resolution"), 10 (row-1 switches forget the hovered item, "Top
+  bar") and 11 (a held page-script answer is nudged, 5 s of silence fails the step, "Input"). Each came as its own
+  `fix:` commit with a test. Outside that list, signals now quit as `q` does ("Input"), ruled while it was built.
+- The core has no platform call, global or clock, so the viewer's rules have unit tests ("Tests"). Each change to the
+  viewer's wiring was also run in a pty against the commit before; Checkpoint A, a scripted run in a herdr tab, is in
+  `evals/results.md`.
+- Everything but `mac/` builds and tests on Linux (`scripts/test-linux.sh`). On Linux `peek viewer`, `peek watch` and
+  `peek auth` still say they need macOS: a Linux viewer needs a web view, a main loop, system values, a clipboard and
+  a token store behind the same traits, and `main.rs` putting them together with the Unix and portable adapters.
