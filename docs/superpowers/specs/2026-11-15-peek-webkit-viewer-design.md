@@ -117,7 +117,9 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
 3. Remove duplicates by real file (realpath). One candidate opens; several show a selection list in the viewer (as
    terminal text, the most recent in the transcript first); none gives a herdr notification "file not found". The
    list takes the shown page's place, as loading does: nothing draws, scrolls or follows that file's changes until
-   another page opens: a number, or `r`, `v` or `h`, which do what they would have done without the list.
+   another page opens: a number, or `r`, `v` or `h`, which do what they would have done without the list. Nothing
+   the pointer did on the page stands: its waiting scripts, the status row and the selection (the selection since
+   2026-11-21, behaviour decision 7 of the layered-core design).
 
 ## The page
 

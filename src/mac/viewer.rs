@@ -6,7 +6,7 @@ use crate::base::geom::{self, Viewport};
 use crate::base::input::{self, Gesture, Input, Key, Mouse, MouseKind};
 use crate::base::model::{self, Action, Item, Mode, SelOp, ViewState};
 use crate::base::{ansi, text};
-use crate::core::choices::Choices;
+use crate::core::choices::{self, Choices};
 use crate::core::document::Document;
 use crate::core::history::{History, Place};
 use crate::core::last_row::{LastRow, Owner};
@@ -1378,14 +1378,8 @@ fn on_state(st: ViewState, first: bool) {
                 lines.push(format!("{}  {}", n + 1, item.label));
             }
             with(|v| {
-                v.choices.items = st.items.clone();
-                v.doc.title = "Choose a file".into();
-                // the list covers the page: nothing the pointer did on it stands
-                v.pointer.jobs.clear();
-                v.last.status = None;
-                // and takes its place, as a page loading does: nothing draws, captures or follows the old file until
-                // another page opens
-                v.doc.loaded = false;
+                // the list covers the page and takes its place (`choices::show`): the old file is not followed either
+                choices::show(st.items.clone(), &mut v.choices, &mut v.doc, &mut v.pointer, &mut v.last, &mut v.sel);
                 v.watcher = None;
             });
             draw_bar();

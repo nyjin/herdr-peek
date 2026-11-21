@@ -2,7 +2,7 @@
 //! `src/mac/viewer.rs` at the base of this task) or one of the spec's behaviour decisions.
 use peek::base::geom::{self, Geometry, Rect, Viewport, TILE_BUDGET};
 use peek::base::model::{Item, Mode, SelOp};
-use peek::core::choices::Choices;
+use peek::core::choices::{self, Choices};
 use peek::core::document::Document;
 use peek::core::history::{History, Place};
 use peek::core::last_row::{LastRow, Owner};
@@ -462,4 +462,25 @@ fn esc_during_refresh_clears_the_selection() {
     // the clear's answer (no rectangles) ends the selection: nothing left to clear
     sel.set_rects(Vec::new());
     assert_eq!(sel.clear_job(), None);
+}
+
+#[test]
+fn choice_list_clears_the_selection() {
+    // decision 7: the list covers the page, so nothing the pointer did on it stands, the selection included (on main
+    // the list dropped the pointer scripts and the status row but kept the selection)
+    let mut choices = Choices::default();
+    let mut doc = Document::new(PathBuf::from("/tmp/session"));
+    let mut pointer = Pointer::new(500.0);
+    let mut last = LastRow::default();
+    let mut sel = Selection::default();
+    doc.loaded = true;
+    pointer.push(Job::Hover { x: 1.0, y: 1.0 });
+    last.status = Some("#top".into());
+    sel.set_rects(vec![Rect { x: 0.0, y: 0.0, w: 10.0, h: 20.0 }]);
+    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
+    choices::show(vec![item("/a.md"), item("/b.md")], &mut choices, &mut doc, &mut pointer, &mut last, &mut sel);
+    assert!(choices.standing());
+    assert_eq!((doc.loaded, doc.title.as_str()), (false, "Choose a file"), "the list takes the page's place");
+    assert!(pointer.jobs.is_empty() && last.status.is_none());
+    assert!(!sel.has && sel.rects.is_empty() && sel.clear_job().is_none());
 }
