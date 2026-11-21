@@ -346,6 +346,32 @@ fn a_pointer_script_holds_the_lock_until_its_answer() {
 }
 
 #[test]
+fn a_waiting_screenshot_starts_before_the_answer_is_handled() {
+    // base's order (review-t10, Minor 1): the lock goes and a screenshot that waited behind a hover script starts,
+    // reading the view as it was, before the answer is handled; so its height is the view's before the status row
+    // comes (39 rows), or before a failed hover takes it away (38 rows)
+    let height = |fx: &[Effect]| {
+        fx.iter()
+            .find_map(|e| match e {
+                Effect::Eval(_, Reply::ShotLine { h_css, .. }) => Some(*h_css),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no screenshot started: {fx:?}"))
+    };
+    let (mut v, reply) = hovering();
+    assert_eq!(v.screenshot(10.0), vec![]);
+    let fx = v.replied(reply, Some("\"https://example.com/a\"".into()), 20.0);
+    assert_eq!(height(&fx), v.vp.rows_to_css(39));
+    assert!(v.status_shown());
+    let (mut v, reply) = hovering();
+    v.last.status = Some("https://example.com/a".into());
+    assert_eq!(v.screenshot(10.0), vec![]);
+    let fx = v.timer(Timer::Watchdog(reply), 5000.0);
+    assert_eq!(height(&fx), v.vp.rows_to_css(38));
+    assert!(!v.status_shown());
+}
+
+#[test]
 fn an_answer_about_a_page_that_went_still_releases_the_lock() {
     let (mut v, reply) = hovering();
     peek::core::begin_page(&mut v.doc, &mut v.tiles);

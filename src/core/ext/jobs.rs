@@ -55,8 +55,9 @@ impl Viewer {
     /// A pointer script under lock hold `hold`, for the page of load `marker`, ended: answered, or failed after
     /// `WATCHDOG_MS`. Nothing happens once that hold has let go of the lock (it failed, or its answer came before):
     /// someone else may hold it now. Else the script is done with the view: the lock goes, and a relayout or
-    /// screenshot that waited in it starts. Unless another page has loaded since, `handle` deals with the answer. Then
-    /// what the script held up runs (`pointer_done`), after the effects the answer led to.
+    /// screenshot that waited in it starts, reading the view as it was. Only then, unless another page has loaded
+    /// since, `handle` deals with the answer (the status row it shows or hides would change a screenshot's height).
+    /// Then what the script held up runs (`pointer_done`), after the effects the answer led to.
     pub(super) fn pointer_ended(
         &mut self,
         hold: u64,
@@ -67,10 +68,10 @@ impl Viewer {
         if !self.gate.holds(hold) {
             return Vec::new();
         }
-        let next = self.gate.release();
-        let handled = if marker == self.doc.marker { handle(self, now_ms) } else { Vec::new() };
-        let mut fx = next.map_or_else(Vec::new, |next| self.start_next(next, now_ms));
-        fx.extend(handled);
+        let mut fx = self.release(now_ms);
+        if marker == self.doc.marker {
+            fx.extend(handle(self, now_ms));
+        }
         fx.push(Effect::Call(Call::PointerDone));
         fx
     }
