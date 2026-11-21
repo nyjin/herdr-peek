@@ -29,8 +29,9 @@ pub fn page_opens(choices: &mut Choices, doc: &mut Document, keep_top: Option<u6
 /// The list shows (several files matched). It covers the page and takes its place, as a page loading does: the page
 /// is unloaded, so nothing draws, captures or runs pointer scripts until another page opens; and nothing the pointer
 /// did on it stands: its waiting scripts, the status row and the selection (decision 7). It starts a new page epoch
-/// (`core::begin_page`), so nothing begun for the old page (a fetch, a load, a start-up retry, a relayout) replaces it
-/// when it finishes late (decision 8). The caller drops the file watcher and writes the list.
+/// (`core::begin_page`) and moves the open token on (`Document::begin_open`), so nothing begun before it (a fetch, a
+/// load, a start-up retry, a relayout) replaces it when it finishes late (decision 8). The caller drops the file watcher
+/// and writes the list.
 pub fn show(
     items: Vec<Item>,
     choices: &mut Choices,
@@ -47,4 +48,5 @@ pub fn show(
     last.status = None;
     sel.clear();
     crate::core::begin_page(doc, tiles);
+    doc.begin_open();
 }

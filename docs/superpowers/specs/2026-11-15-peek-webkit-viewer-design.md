@@ -122,7 +122,8 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
    2026-11-21, behaviour decision 7 of the layered-core design). Showing the list ends what was under way for the old
    page: a fetch, a load, a start-up retry or a relayout that finishes later leaves the list alone, and no relayout
    starts while it stands (a zoom only changes the zoom, for the next page). Since 2026-11-21 (decision 8); before, any
-   of them could draw the old page over the list. Every way a page opens ends the list, `r` on a link page included
+   of them could draw the old page over the list. Of two opens still waiting (for the cell size, or each for its
+   fetch), the one asked for last wins. Every way a page opens ends the list, `r` on a link page included
    (decision 9; before, that reload left the list's digits active and the page's pointer scripts blocked).
 
 ## The page

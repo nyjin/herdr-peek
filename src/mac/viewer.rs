@@ -288,19 +288,19 @@ fn message(lines: &[String]) {
 /// Show `item`: build its page (fetching a link first), load it, draw it. `keep_top` puts the view back where it
 /// was (reload, back, file changes).
 fn open(item: Item, mode: Mode, keep_top: Option<u64>) {
-    let marker = with(|v| v.doc.marker);
-    open_when_measured(item, mode, keep_top, marker, 0);
+    let token = with(|v| v.doc.begin_open());
+    open_when_measured(item, mode, keep_top, token, 0);
 }
 
 /// The page's font size comes from the cell size, which herdr reports a moment after the pane starts: wait for
 /// it (up to a second) before the first page is built.
-/// `marker` is the page epoch the open was asked in: a list or a page shown while it waits makes it stale.
-fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, marker: u64, tries: u32) {
-    if with(|v| v.doc.marker != marker) {
+/// `token` is the open's (`Document::begin_open`): a later open or the list, asked for while it waits, makes it stale.
+fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, token: u64, tries: u32) {
+    if with(|v| v.doc.asked != token) {
         return;
     }
     if (!tty::pixel_size_known() || with(|v| v.theme.asker.query.in_flight())) && tries < 20 {
-        return after(50, move || open_when_measured(item, mode, keep_top, marker, tries + 1));
+        return after(50, move || open_when_measured(item, mode, keep_top, token, tries + 1));
     }
     // The size may have arrived since the viewer measured at start: measure again before building the page.
     if with(|v| v.vp.g) != tty::geometry() {
@@ -347,8 +347,8 @@ fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
 /// folder, private, when it stores a page.
 fn fetch_link(url: String, fresh: bool) {
     let cache = fetch::cache::links_dir();
-    // the page epoch the fetch is for: a list or a page shown before it is done makes it stale
-    let marker = with(|v| v.doc.marker);
+    // the open the fetch is for: a later open or the list, asked for before it is done, makes it stale
+    let token = with(|v| v.doc.asked);
     std::thread::spawn(move || {
         let t = model::classify(&url);
         let fetched = match fetch::fetch(&t, &super::keychain::Keychain, &cache, fresh, &Endpoints::default()) {
@@ -356,7 +356,7 @@ fn fetch_link(url: String, fresh: bool) {
             Err(e) => fetch::error_page(&e, &t),
         };
         DispatchQueue::main().exec_async(move || {
-            if with(|v| v.doc.marker != marker) {
+            if with(|v| v.doc.asked != token) {
                 return;
             }
             // the bar names the issue, page or PR rather than the last part of its address
@@ -689,12 +689,15 @@ fn start_relayout(req: RelayoutReq) {
 }
 
 /// A relayout begun for page epoch `marker` finds the list or another page in its place (decision 8): it leaves the
-/// view, the screen and the list's text alone and only lets go of the lock. True then.
+/// view, the screen and the list's text alone, lets go of the lock and runs what is owed. True then.
 fn relayout_stale(marker: u64) -> bool {
     if with(|v| v.doc.marker == marker) {
         return false;
     }
     release();
+    // a page that finished loading meanwhile found the lock held and left its draw owed; under the list this only
+    // marks it owed
+    draw(now_ms());
     next_job();
     true
 }
@@ -716,7 +719,10 @@ fn act(action: Action) {
         Action::Reload => ask_terminal(move || match place {
             Some(Place { item, top, .. }) if item.path.is_none() && item.url.is_some() => {
                 // fetched again without `open_now`: the list, if it stood, is done as well (decision 9)
-                with(|v| choices::page_opens(&mut v.choices, &mut v.doc, Some(top)));
+                with(|v| {
+                    choices::page_opens(&mut v.choices, &mut v.doc, Some(top));
+                    v.doc.begin_open();
+                });
                 fetch_link(item.url.unwrap(), true)
             }
             Some(p) => open(p.item, p.mode, Some(p.top)),

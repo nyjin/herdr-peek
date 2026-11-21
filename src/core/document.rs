@@ -9,6 +9,9 @@ pub struct Document {
     pub title: String,
     /// The number of the latest page load: a reply about an older load is stale.
     pub marker: u64,
+    /// The number of the latest open asked for (or of the choice list shown): an open still waiting for the cell size
+    /// or for its fetch, asked for before it, is stale.
+    pub asked: u64,
     /// The latest load is on screen (and nothing, such as the choice list, stands over it).
     pub loaded: bool,
     /// The page file the latest load wrote under `base`'s `pages/`.
@@ -28,6 +31,7 @@ impl Document {
             mode: Mode::Rendered,
             title: "peek".into(),
             marker: 0,
+            asked: 0,
             loaded: false,
             page_file: None,
             keep_top: None,
@@ -40,6 +44,13 @@ impl Document {
     pub fn begin_load(&mut self) -> u64 {
         self.marker += 1;
         self.marker
+    }
+
+    /// An open is asked for, or the choice list shows: the open token moves on, and the new one is returned for the
+    /// open to carry through its waits (decision 8). Unlike the marker it leaves the shown page's replies current.
+    pub fn begin_open(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
     }
 
     /// The shown item's file name (the last part of its label), or `fallback` without an item or a name.

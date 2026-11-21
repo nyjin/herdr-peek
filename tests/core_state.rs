@@ -524,3 +524,27 @@ fn opening_any_page_clears_the_choice_list() {
     choices::page_opens(&mut choices, &mut doc, None);
     assert!(!choices.standing() && doc.keep_top.is_none());
 }
+
+#[test]
+fn a_later_open_or_the_list_makes_a_pending_open_stale() {
+    // decision 8 rests on this token, not on the load marker: two opens can be pending in one page epoch (each waiting
+    // for the cell size, or each fetching a link). The one asked for last wins, whichever finishes first, and the list
+    // ends both. The marker cannot do it: it moves when a load starts, so the first open to load would drop the later
+    // one, and moving it at the request would stale the shown page's pointer replies during a link's reload.
+    let mut doc = Document::new(PathBuf::from("/tmp/session"));
+    let first = doc.begin_open();
+    let second = doc.begin_open();
+    assert_ne!(first, second);
+    assert_eq!(doc.asked, second, "the earlier open is stale, the later one current");
+    let marker = doc.marker;
+    let mut tiles = Tiles::default();
+    peek::core::begin_page(&mut doc, &mut tiles);
+    assert_eq!(doc.asked, second, "a load starting does not stale the open asked for last");
+    assert_ne!(doc.marker, marker);
+    let (mut choices, mut pointer, mut last, mut sel) =
+        (Choices::default(), Pointer::new(500.0), LastRow::default(), Selection::default());
+    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
+    let items = vec![item("/a.md"), item("/b.md")];
+    choices::show(items, &mut choices, &mut doc, &mut tiles, &mut pointer, &mut last, &mut sel);
+    assert_ne!(doc.asked, second, "the list ends the open still pending");
+}
