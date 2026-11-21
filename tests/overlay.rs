@@ -1,13 +1,11 @@
 //! The selection's colour, and rectangles drawn into one-row strips.
-use peek::base::color::{parse_color, Rgb};
+mod common;
+
+use common::rgb;
 use peek::base::geom::Rect;
 use peek::services::overlay::*;
 
 const C: [u8; 4] = [255, 255, 255, 71];
-
-fn hex(s: &str) -> Rgb {
-    parse_color(s).unwrap()
-}
 
 #[test]
 fn selection_color_is_herdrs() {
@@ -15,25 +13,25 @@ fn selection_color_is_herdrs() {
     let white = [255, 255, 255, 71];
     let black = [0, 0, 0, 71];
     for (base, want) in [
-        ("#1e1e2e", white),
-        ("#303446", white),
-        ("#000000", white),
-        ("#808080", white), // L = 0.216: dark by WCAG, although its weighted-sum brightness is 128
-        ("#c0c0c0", black), // L = 0.527
-        ("#eff1f5", black),
-        ("#ffffff", black),
+        (0x1e1e2e, white),
+        (0x303446, white),
+        (0x000000, white),
+        (0x808080, white), // L = 0.216: dark by WCAG, although its weighted-sum brightness is 128
+        (0xc0c0c0, black), // L = 0.527
+        (0xeff1f5, black),
+        (0xffffff, black),
     ] {
-        assert_eq!(selection_color(hex(base)), want, "{base}");
+        assert_eq!(selection_color(rgb(base)), want, "{base:06x}");
     }
     // over the base, the overlay gives herdr's `b + (t - b) * 0.28`, within 1 per channel
-    for base in ["#1e1e2e", "#303446", "#eff1f5", "#000000", "#ffffff", "#808080", "#c0c0c0"] {
-        let b = hex(base);
+    for base in [0x1e1e2e, 0x303446, 0xeff1f5, 0x000000, 0xffffff, 0x808080, 0xc0c0c0] {
+        let b = rgb(base);
         let c = selection_color(b);
         let target = c[0] as f64;
         for base_ch in [b.0, b.1, b.2] {
             let ours = ((base_ch as u32 * 184 + c[0] as u32 * 71) as f64 / 255.0).round();
             let herdr = (base_ch as f64 + (target - base_ch as f64) * 0.28).round();
-            assert!((ours - herdr).abs() <= 1.0, "{base}: {ours} vs {herdr}");
+            assert!((ours - herdr).abs() <= 1.0, "{base:06x}: {ours} vs {herdr}");
         }
     }
 }
