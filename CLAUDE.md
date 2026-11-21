@@ -9,8 +9,8 @@ in the pane beside it with Kitty graphics. One Rust crate; the repository root i
   - `base/`: data types, pure helpers, platform traits;
   - `services/`: pages, themes, page scripts, fetching, path resolution, state files, herdr calls, row-1 widgets;
   - `core/`: the viewer's platform-neutral state and rules;
-  - entry points: `main.rs`, `cli/` (link, actions, select to open, the watcher, auth) and `driver/` (the neutral
-    loops over the web view: load, width, capture; it imports no adapter).
+  - entry points: `main.rs`, `cli/` (link, actions, select to open, the watcher, auth) and `driver/` (runs the
+    core's effects through the platform traits; it imports no adapter).
   - Adapters implement `base::platform`'s traits and import only `base`: `unix/` (the terminal, shared memory,
     locks, the herdr socket check), `portable/` (file events on `notify`, the opener) and `mac/` (WebKit view, main
     loop, system values, Keychain, pasteboard; macOS only). `tests/layers.rs` lists the temporary exception: the

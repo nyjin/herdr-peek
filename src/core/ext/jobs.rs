@@ -13,12 +13,12 @@ pub const NUDGE_JS: &str = "'0'";
 impl Viewer {
     /// Queue a pointer script for the shown page; none while a page loads (the pointer meant the page that went) or
     /// while the choice list stands over it. A newer hover replaces one still waiting, and a drag's newer point one
-    /// waiting at the back. The next script starts after what comes before it has run (`Call::NextJob`).
+    /// waiting at the back. Then the first waiting script starts, if the lock lets it.
     pub fn job(&mut self, j: Job) -> Vec<Effect> {
         if self.doc.loaded && !self.choices.standing() {
             self.pointer.push(j);
         }
-        vec![Effect::Call(Call::NextJob)]
+        self.next_job()
     }
 
     /// Run the first waiting pointer script (it scrolls the page to its point itself), holding the lock for its eval.
@@ -56,7 +56,7 @@ impl Viewer {
     /// `WATCHDOG_MS`. Nothing happens once that hold has let go of the lock (it failed, or its answer came before):
     /// someone else may hold it now. Else the script is done with the view: the lock goes, and a relayout or
     /// screenshot that waited in it starts. Unless another page has loaded since, `handle` deals with the answer. Then
-    /// what the script held up runs (`pointer_done`), after the calls the answer led to.
+    /// what the script held up runs (`pointer_done`), after the effects the answer led to.
     pub(super) fn pointer_ended(
         &mut self,
         hold: u64,
@@ -67,13 +67,10 @@ impl Viewer {
         if !self.gate.holds(hold) {
             return Vec::new();
         }
-        let mut fx = Vec::new();
-        if let Some(next) = self.gate.release() {
-            fx.push(Effect::Call(Call::Start(next)));
-        }
-        if marker == self.doc.marker {
-            fx.extend(handle(self, now_ms));
-        }
+        let next = self.gate.release();
+        let handled = if marker == self.doc.marker { handle(self, now_ms) } else { Vec::new() };
+        let mut fx = next.map_or_else(Vec::new, |next| self.start_next(next, now_ms));
+        fx.extend(handled);
         fx.push(Effect::Call(Call::PointerDone));
         fx
     }
@@ -81,7 +78,11 @@ impl Viewer {
     /// After a pointer script's answer: a draw whose missing tile waited for the script runs now, else the tiles
     /// around the view are fetched; then the next script.
     pub fn pointer_done(&mut self, now_ms: f64) -> Vec<Effect> {
-        let first = if std::mem::take(&mut self.tiles.dirty) { Call::Draw(now_ms) } else { Call::PrefetchIn(40) };
-        vec![Effect::Call(first), Effect::Call(Call::NextJob)]
+        let mut fx = match std::mem::take(&mut self.tiles.dirty) {
+            true => self.draw(now_ms, now_ms),
+            false => vec![Effect::After(40, Timer::Prefetch)],
+        };
+        fx.extend(self.next_job());
+        fx
     }
 }

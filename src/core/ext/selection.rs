@@ -2,7 +2,7 @@
 //! its rectangles asked for again after a relayout, and "has a selection" kept when a step fails (decisions 6, 11).
 use crate::base::model::SelOp;
 use crate::core::pointer::Job;
-use crate::core::{Call, Effect, Viewer};
+use crate::core::{Effect, Viewer};
 use crate::services::{overlay, script};
 
 impl Viewer {
@@ -14,7 +14,7 @@ impl Viewer {
             SelOp::Word { .. } | SelOp::Extend { .. } | SelOp::Rects | SelOp::Clear => {
                 let css = script::decode::<Vec<[f64; 4]>>(answer).unwrap_or_default();
                 self.sel.set_rects(overlay::rects_from_css(&css, self.vp.css_scale()));
-                vec![Effect::Call(Call::Draw(now_ms))]
+                self.draw(now_ms, now_ms)
             }
             SelOp::Text => {
                 // null without a selection, "" for an empty one: nothing to copy then

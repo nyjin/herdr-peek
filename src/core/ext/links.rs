@@ -3,7 +3,7 @@
 use crate::base::model::{Item, Mode};
 use crate::base::text;
 use crate::core::history::Place;
-use crate::core::{Call, Effect, Reply, Viewer};
+use crate::core::{Effect, Reply, Viewer};
 use crate::services::page::{self, Doc};
 use crate::services::script;
 use std::path::PathBuf;
@@ -40,7 +40,7 @@ impl Viewer {
             fx.extend(self.history_changed());
         }
         let item = Item { label: path.display().to_string(), path: Some(path), url: None, line: None };
-        fx.push(Effect::Call(Call::Open { item, mode: Mode::Rendered, keep_top: None }));
+        fx.extend(self.open(item, Mode::Rendered, None));
         fx
     }
 
@@ -59,7 +59,7 @@ impl Viewer {
         match script::decode::<f64>(answer).filter(|y| *y >= 0.0) {
             Some(y) => {
                 self.vp.view_top = self.vp.row_at(y);
-                vec![Effect::Call(Call::Draw(now_ms))]
+                self.draw(now_ms, now_ms)
             }
             None => Vec::new(),
         }

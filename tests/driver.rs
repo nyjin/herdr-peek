@@ -1,13 +1,13 @@
-//! The driver over fake adapters. `driver::web`: failures reach the caller with their cause (Task 8 ruling B), and
-//! the band a capture asks for comes from the view's frame and zoom at the scroll reply. `driver::execute`: effects
-//! run in order, and what comes back is posted as events.
+//! The driver over fake adapters: `driver::execute` runs effects in order, and what comes back is posted as events;
+//! failures reach the core with their cause (Task 8 ruling B).
+use peek::base::ansi;
 use peek::base::geom::{self, Geometry};
 use peek::base::platform::{
     Clipboard, FileWatch, ImageTransport, LocalTime, MainLoop, Opener, Payload, Platform, Poster, Sink, System,
     SystemValues, TokenStore, Tty, WebView,
 };
-use peek::core::{Call, Effect, Event, Reply, Timer};
-use peek::driver::{self, web};
+use peek::core::{AfterTile, Call, Effect, Event, Measure, Reading, Reply, Timer};
+use peek::driver;
 use std::any::Any;
 use std::cell::RefCell;
 use std::path::Path;
@@ -23,6 +23,7 @@ struct FakeWeb {
     snapshot: Result<Payload, String>,
     evals: RefCell<Vec<String>>,
     rects: RefCell<Vec<[f64; 4]>>,
+    sizes: RefCell<Vec<(f64, f64, u32)>>,
 }
 
 impl WebView for FakeWeb {
@@ -33,8 +34,12 @@ impl WebView for FakeWeb {
         self.evals.borrow_mut().push(js.to_string());
         done(Some(self.reply.clone()))
     }
-    fn set_frame(&self, _: f64, _: f64) {}
-    fn set_zoom(&self, _: u32) {}
+    fn set_frame(&self, w: f64, h: f64) {
+        self.sizes.borrow_mut().push((w, h, 0));
+    }
+    fn set_zoom(&self, pct: u32) {
+        self.sizes.borrow_mut().push((0.0, 0.0, pct));
+    }
     fn frame(&self) -> (f64, f64) {
         self.frame
     }
@@ -68,6 +73,7 @@ impl MainLoop for Loop {
 enum Seen {
     Write(String),
     Posted(Event),
+    Discarded(Payload),
 }
 
 thread_local! { static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) }; }
@@ -144,7 +150,9 @@ impl ImageTransport for Unused {
     fn stash(&self, _: u32, _: u32, _: &mut dyn FnMut(&mut [u8])) -> Result<Payload, String> {
         Err("unused".into())
     }
-    fn discard(&self, _: &Payload) {}
+    fn discard(&self, payload: &Payload) {
+        SEEN.with(|seen| seen.borrow_mut().push(Seen::Discarded(payload.clone())));
+    }
 }
 
 fn platform(web: Rc<FakeWeb>) -> Platform {
@@ -169,38 +177,79 @@ fn fake(reply: &str, snapshot: Result<Payload, String>) -> Rc<FakeWeb> {
         snapshot,
         evals: RefCell::new(Vec::new()),
         rects: RefCell::new(Vec::new()),
+        sizes: RefCell::new(Vec::new()),
     })
 }
 
-#[test]
-fn a_malformed_page_url_fails_at_once() {
-    let web = fake("null", Ok(Payload::Png("/x.png".into())));
-    let got: Rc<RefCell<Option<Result<f64, String>>>> = Rc::new(RefCell::new(None));
-    let g = got.clone();
-    web::load_and_wait(&platform(web.clone()), "not a url", 7, move |r| *g.borrow_mut() = Some(r.map(|i| i.doc_h)));
-    assert_eq!(*got.borrow(), Some(Err("bad page URL not a url".to_string())));
-    assert!(web.evals.borrow().is_empty(), "no readiness poll for a page that never loads");
+/// Run `effects` through the fakes; what the terminal and the image transport got and what was posted, in order.
+fn run(web: Rc<FakeWeb>, effects: Vec<Effect>) -> Vec<Seen> {
+    driver::execute(&platform(web), effects, |ev| SEEN.with(|seen| seen.borrow_mut().push(Seen::Posted(ev))));
+    SEEN.with(|seen| seen.take())
 }
 
 #[test]
-fn a_failed_snapshot_says_why_and_the_band_comes_from_the_view() {
-    // asked to scroll to 100 CSS px, the view stopped at 98: the band starts 2 CSS px (3 points at 150 %) down
-    let web = fake("98", Err("snapshot failed".into()));
-    let got: Rc<RefCell<Option<Result<Payload, String>>>> = Rc::new(RefCell::new(None));
-    let g = got.clone();
-    web::capture_band(&platform(web.clone()), 100.0, None, (1200, 1000), [0; 3], Sink::Tile, move |r| {
-        *g.borrow_mut() = Some(r)
-    });
-    assert_eq!(*got.borrow(), Some(Err("snapshot failed".to_string())));
-    let band = geom::band(100.0, 98.0, 1.5, 500.0 + geom::slack(1.5), None);
-    assert_eq!(web.rects.borrow().as_slice(), [[0.0, band.offset_pt, 600.0, band.height_pt]]);
-    assert_eq!(band.offset_pt, 3.0);
-    // a screenshot's height is in CSS px, taken at the zoom of the scroll reply
-    let web = fake("100", Ok(Payload::Png("/shot.png".into())));
-    web::capture_band(&platform(web.clone()), 100.0, Some(200.0), (0, 0), [0; 3], Sink::Png("/shot.png".into()), |r| {
-        assert_eq!(r, Ok(Payload::Png("/shot.png".into())))
-    });
-    assert_eq!(web.rects.borrow()[0][3], 300.0);
+fn a_load_comes_back_at_once_with_whether_it_took() {
+    let web = fake("null", Err("unused".into()));
+    let effects = vec![
+        Effect::Load { url: "not a url".into(), marker: 7 },
+        Effect::Load { url: "file:///p/8.html?peek=8".into(), marker: 8 },
+        Effect::Write("after".into()),
+    ];
+    assert_eq!(run(web.clone(), effects), vec![
+        Seen::Posted(Event::LoadStarted { marker: 7, result: Err("bad page URL not a url".into()) }),
+        Seen::Posted(Event::LoadStarted { marker: 8, result: Ok(()) }),
+        Seen::Write("after".into()),
+    ]);
+    assert!(web.evals.borrow().is_empty(), "the core polls the page, not the driver");
+}
+
+#[test]
+fn a_snapshot_comes_back_with_its_pixels_or_its_cause() {
+    let web = fake("null", Err("snapshot failed".into()));
+    let reply = Reply::Tile { hold: 3, generation: 1, tile: 0, then: AfterTile::Prefetch, t0: 0.0 };
+    let rect = [0.0, 3.0, 600.0, 500.0];
+    let snapshot = Effect::Snapshot { rect, out: (1200, 1000), bg: [0; 3], sink: Sink::Tile, reply: reply.clone() };
+    assert_eq!(run(web.clone(), vec![snapshot]), vec![Seen::Posted(Event::Snapshotted(
+        reply,
+        Err("snapshot failed".into())
+    ))]);
+    assert_eq!(web.rects.borrow().as_slice(), [rect]);
+}
+
+#[test]
+fn tiles_go_to_the_terminal_and_stale_pixels_are_freed() {
+    let shm = Payload::Shm { name: "peek-1".into(), w: 4, h: 2 };
+    let rgba = Payload::Rgba { w: 1, h: 1, bytes: vec![1, 2, 3, 255] };
+    let effects =
+        vec![Effect::Transmit(9, shm.clone()), Effect::Transmit(10, rgba.clone()), Effect::Discard(shm.clone())];
+    assert_eq!(run(fake("null", Err("unused".into())), effects), vec![
+        Seen::Write(ansi::transmit_shm(9, "peek-1", 4, 2)),
+        Seen::Write(ansi::transmit_direct(10, 1, 1, &[1, 2, 3, 255])),
+        Seen::Discarded(shm),
+    ]);
+}
+
+#[test]
+fn a_measure_and_a_png_copy_come_back_at_once() {
+    let web = fake("null", Err("unused".into()));
+    let effects = vec![
+        Effect::SetFrame(600.0, 1310.0),
+        Effect::SetZoom(150),
+        Effect::Measure(Measure::Resize),
+        Effect::CopyPng("/shots/a.png".into()),
+        Effect::Write("after".into()),
+    ];
+    let reading = Reading {
+        size: Geometry { cols: 80, rows: 24, cell_w: 8, cell_h: 18 },
+        pixels_known: true,
+        time: LocalTime { year: 2026, month: 11, day: 22, hour: 0, minute: 0, second: 0 },
+    };
+    assert_eq!(run(web.clone(), effects), vec![
+        Seen::Posted(Event::Measured(Measure::Resize, reading)),
+        Seen::Posted(Event::PngCopied { path: "/shots/a.png".into(), result: Err("unused".into()) }),
+        Seen::Write("after".into()),
+    ]);
+    assert_eq!(web.sizes.borrow().as_slice(), [(600.0, 1310.0, 0), (0.0, 0.0, 150)]);
 }
 
 #[test]

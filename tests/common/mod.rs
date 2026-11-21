@@ -2,6 +2,7 @@
 //! resolution context, colours, and the `peek` binary with a clean environment. Each test file uses what it needs.
 #![allow(dead_code)]
 use peek::base::color::Rgb;
+use peek::core::{Call, Effect, Timer};
 use peek::services::resolve::Context;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -85,4 +86,39 @@ pub fn peek_command() -> Command {
         cmd.env_remove(key);
     }
     cmd
+}
+
+/// What a draw stands for in `fold_draws`: the draw for the key or event at `t`, its tiles placed.
+pub fn drew(t: f64) -> Effect {
+    Effect::Call(Call::Log(serde_json::json!({ "drew": t }), None))
+}
+
+/// `fx` (a core method's effects) with each draw that placed its tiles folded into `drew(t)`: the screen written
+/// (tile placements among it), the draw's log line, timed from the key or event at `t`, then the prefetch 40 ms later
+/// or, when another draw was asked for meanwhile, that draw at once.
+pub fn fold_draws(fx: Vec<Effect>) -> Vec<Effect> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < fx.len() {
+        match draw_at(&fx[i..]) {
+            Some(t) => {
+                out.push(drew(t));
+                i += 3;
+            }
+            None => {
+                out.push(fx[i].clone());
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The key or event time of the draw at the head of `fx`, if a draw that placed its tiles is there.
+fn draw_at(fx: &[Effect]) -> Option<f64> {
+    let [Effect::Write(s), Effect::Call(Call::Log(line, Some((key, t)))), Effect::After(ms, timer), ..] = fx else {
+        return None;
+    };
+    let then = matches!((ms, timer), (40, Timer::Prefetch) | (0, Timer::Draw(_)));
+    (*key == "key_to_written" && line["ev"] == "draw" && s.contains("\x1b_Ga=p") && then).then_some(*t)
 }

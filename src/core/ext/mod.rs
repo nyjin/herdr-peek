@@ -1,19 +1,29 @@
 //! `Viewer`'s methods, by concern: here row 1, the last row's toasts and status row, messages in the page area, keys
-//! and the bar's commands; `find` the find row; `jobs` the pointer scripts; `hover` the mouse and the status row;
-//! `selection` the selection; `links` following links, Back and the browser. Each returns the effects that answer
-//! it, in order.
+//! and the bar's commands, and what answers and timers are handed to; `document` the start, opens, loads and file
+//! changes; `draw` the tiles, their captures and scrolls; `relayout` resizes and zooms (and the lock's release);
+//! `screenshot`; `theme_ask` the colour query; `choices` new states and the choice list; `find` the find row; `jobs`
+//! the pointer scripts; `hover` the mouse and the status row; `selection` the selection; `links` following links,
+//! Back and the browser. Each returns the effects that answer it, in order.
+pub mod choices;
+pub mod document;
+pub mod draw;
 pub mod find;
 pub mod hover;
 pub mod jobs;
 pub mod links;
+pub mod relayout;
+pub mod screenshot;
 pub mod selection;
+pub mod theme_ask;
 
 use super::history::Place;
 use super::row1::Row1;
+use super::theme_state::AfterAsk;
 use super::{Call, Effect, Reply, Timer, Viewer, FIRST_ROW};
 use crate::base::ansi;
 use crate::base::input::Key;
 use crate::base::model::{Action, Mode};
+use crate::base::platform::Payload;
 use crate::core::last_row::Owner;
 use crate::services::page::PageOptions;
 use crate::services::widgets;
@@ -25,6 +35,16 @@ pub const TOAST_MS: u64 = 5000;
 
 fn call(c: Call) -> Effect {
     Effect::Call(c)
+}
+
+/// A line for the viewer log.
+fn log(line: serde_json::Value) -> Effect {
+    call(Call::Log(line, None))
+}
+
+/// A line for the viewer log with `key`: the ms from `t0` to when it is written.
+fn log_since(line: serde_json::Value, key: &'static str, t0: f64) -> Effect {
+    call(Call::Log(line, Some((key, t0))))
 }
 
 impl Viewer {
@@ -74,7 +94,9 @@ impl Viewer {
     /// A toast that stands for `ms`.
     pub fn toast_for(&mut self, text: String, ms: u64, now_ms: f64) -> Vec<Effect> {
         let id = self.last.show_toast(text);
-        vec![call(Call::Draw(now_ms)), Effect::After(ms, Timer::Toast { id })]
+        let mut fx = self.draw(now_ms, now_ms);
+        fx.push(Effect::After(ms, Timer::Toast { id }));
+        fx
     }
 
     /// End the toast (a click on it) and give its row back to the page.
@@ -85,7 +107,9 @@ impl Viewer {
 
     /// Clear the last row a toast stood on and draw the page there again.
     fn row_back_to_page(&mut self, now_ms: f64) -> Vec<Effect> {
-        vec![Effect::Write(ansi::clear_row(self.vp.g.rows)), call(Call::Draw(now_ms))]
+        let mut fx = vec![Effect::Write(ansi::clear_row(self.vp.g.rows))];
+        fx.extend(self.draw(now_ms, now_ms));
+        fx
     }
 
     /// Draw again after the status row came, went or changed (`was_shown`: it showed before); a row the page takes
@@ -95,7 +119,7 @@ impl Viewer {
         if was_shown && !self.status_shown() {
             fx.push(Effect::Write(format!("{}{}", ansi::clear_row(self.vp.g.rows), ansi::caret(self.row1.caret))));
         }
-        fx.push(call(Call::Draw(now_ms)));
+        fx.extend(self.draw(now_ms, now_ms));
         fx
     }
 
@@ -112,6 +136,32 @@ impl Viewer {
             }
             Reply::Anchor { marker } => self.anchored(marker, answer, now_ms),
             Reply::Nudge => Vec::new(),
+            Reply::Ready { marker } => self.ready_answered(marker, answer, now_ms),
+            Reply::Images { marker, tries, had_pending } => {
+                self.images_answered(marker, tries, had_pending, answer, now_ms)
+            }
+            Reply::TileProbe { hold, generation, tile, top_css, then, t0 } => {
+                self.tile_probed(hold, generation, tile, top_css, then, t0, answer)
+            }
+            Reply::ShotLine { hold, top_css, h_css, doc } => self.shot_line(hold, top_css, h_css, doc, answer),
+            Reply::ShotProbe { hold, top_css, h_css, path } => self.shot_probed(hold, top_css, h_css, path, answer),
+            Reply::ScrollAnchor(relayout) => self.anchor_read(relayout, answer, now_ms),
+            Reply::Width { relayout, inner, since } => self.width_answered(relayout, inner, since, answer, now_ms),
+            Reply::Restore(relayout) => self.restored(relayout, answer, now_ms),
+            // snapshots answer through `snapshotted`
+            Reply::Tile { .. } | Reply::Png { .. } => Vec::new(),
+        }
+    }
+
+    /// A snapshot's pixels, or why it failed, handed to what asked for it.
+    pub fn snapshotted(&mut self, reply: Reply, result: Result<Payload, String>, now_ms: f64) -> Vec<Effect> {
+        match reply {
+            Reply::Tile { hold, generation, tile, then, t0 } => {
+                self.tile_snapped(hold, generation, tile, then, t0, result, now_ms)
+            }
+            Reply::Png { hold, path } => self.png_snapped(hold, path, result, now_ms),
+            // only tiles and screenshots are snapshots
+            _ => Vec::new(),
         }
     }
 
@@ -131,12 +181,19 @@ impl Viewer {
             }
             // only steps that hold the lock set a watchdog
             Timer::Watchdog(_) => Vec::new(),
+            Timer::Ready { marker } => self.poll_ready(marker),
+            Timer::Images { marker, tries, had_pending } => self.watch_images(marker, tries, had_pending),
+            Timer::Open(ask) => vec![Effect::Measure(super::Measure::Open(ask))],
+            Timer::Draw(t_key) => self.draw(t_key, now_ms),
+            Timer::Prefetch => self.prefetch(now_ms),
+            Timer::Width { relayout, inner, since } => self.poll_width(relayout, inner, since),
+            Timer::AskDeadline { id } => self.finish_asking(Some(id)),
         }
     }
 
-    /// A key's, an item's or a herdr action's action; a row's own (close, the find options and steps) is `row_act`'s.
-    /// Those that wait for something (a reload, an open, a zoom, a screenshot) are still the viewer's.
-    pub fn act(&mut self, action: Action) -> Vec<Effect> {
+    /// A key's, an item's or a herdr action's action, at `now_ms`; a row's own (close, the find options and steps) is
+    /// `row_act`'s.
+    pub fn act(&mut self, action: Action, now_ms: f64) -> Vec<Effect> {
         let place = Place::current(&self.doc, &self.vp);
         match action {
             // Reload reads the terminal's colours and Ghostty's font again first, even with nothing shown. Its open is
@@ -145,11 +202,11 @@ impl Viewer {
             // stays current.
             Action::Reload => {
                 let token = place.is_some().then(|| self.doc.begin_open());
-                vec![call(Call::Reload { place, token })]
+                self.ask_terminal(Some(AfterAsk::Reload { place, token }))
             }
             Action::Toggle => place.map_or_else(Vec::new, |p| {
                 let mode = if p.mode == Mode::Rendered { Mode::Source } else { Mode::Rendered };
-                vec![call(Call::Open { item: p.item, mode, keep_top: None })]
+                self.open(p.item, mode, None)
             }),
             Action::Find => {
                 self.row1.open_find();
@@ -159,13 +216,13 @@ impl Viewer {
                 self.row1.open_more();
                 self.draw_bar()
             }
-            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => vec![call(Call::Zoom(action))],
-            Action::Screenshot => vec![call(Call::Screenshot)],
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => self.zoom(action, now_ms),
+            Action::Screenshot => self.screenshot(now_ms),
             Action::Browser => self.browser(),
             Action::Back => match self.history.pop() {
                 Some(p) => {
                     let mut fx = self.history_changed();
-                    fx.push(call(Call::Open { item: p.item, mode: p.mode, keep_top: Some(p.top) }));
+                    fx.extend(self.open(p.item, p.mode, Some(p.top)));
                     fx
                 }
                 None => Vec::new(),
@@ -183,7 +240,7 @@ impl Viewer {
             Action::Case | Action::Word | Action::Regex => self.find_option(action, now_ms),
             Action::Prev => self.find_step(-1, now_ms),
             Action::Next => self.find_step(1, now_ms),
-            other => self.act(other),
+            other => self.act(other, now_ms),
         }
     }
 
@@ -214,28 +271,28 @@ impl Viewer {
         let page = (self.view_rows() as i64 - 2).max(1);
         match k {
             Key::Char('q') => vec![call(Call::Quit)],
-            Key::Char('j') | Key::Down => vec![call(Call::Scroll(NOTCH, t))],
-            Key::Char('k') | Key::Up => vec![call(Call::Scroll(-NOTCH, t))],
-            Key::Char(' ') | Key::PageDown => vec![call(Call::Scroll(page, t))],
-            Key::Char('b') | Key::PageUp => vec![call(Call::Scroll(-page, t))],
-            Key::Char('g') | Key::Home => vec![call(Call::Scroll(i64::MIN / 2, t))],
-            Key::Char('G') | Key::End => vec![call(Call::Scroll(i64::MAX / 2, t))],
+            Key::Char('j') | Key::Down => self.scroll(NOTCH, t),
+            Key::Char('k') | Key::Up => self.scroll(-NOTCH, t),
+            Key::Char(' ') | Key::PageDown => self.scroll(page, t),
+            Key::Char('b') | Key::PageUp => self.scroll(-page, t),
+            Key::Char('g') | Key::Home => self.scroll(i64::MIN / 2, t),
+            Key::Char('G') | Key::End => self.scroll(i64::MAX / 2, t),
             Key::Esc => match self.sel.clear_job() {
                 Some(clear) => self.job(clear),
                 None => Vec::new(),
             },
             // `=` is `+` without shift; Backspace goes back as `h` does
-            Key::Char('=') => self.act(Action::ZoomIn),
-            Key::Backspace => self.act(Action::Back),
+            Key::Char('=') => self.act(Action::ZoomIn, t),
+            Key::Backspace => self.act(Action::Back, t),
             k => {
                 // the bar's and the zoom row's keys, as their items name them (in either view, Back included)
                 let items: Vec<_> = widgets::bar_items(false, true).into_iter().chain(widgets::more_items()).collect();
                 if let Some(action) = widgets::key_action(&items, &k) {
-                    return self.act(action);
+                    return self.act(action, t);
                 }
                 let Key::Char(c @ '1'..='9') = k else { return Vec::new() };
                 match self.choices.items.get((c as usize).wrapping_sub('1' as usize)) {
-                    Some(item) => vec![call(Call::Open { item: item.clone(), mode: Mode::Rendered, keep_top: None })],
+                    Some(item) => self.open(item.clone(), Mode::Rendered, None),
                     None => Vec::new(),
                 }
             }

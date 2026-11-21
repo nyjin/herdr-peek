@@ -9,13 +9,11 @@ use peek::core::last_row::{LastRow, Owner};
 use peek::core::lock::{Gate, Lock, Next, RelayoutReq};
 use peek::core::pointer::{Job, Pointer};
 use peek::core::selection::Selection;
-use peek::core::theme_state::ThemeState;
+use peek::core::theme_state::{AfterAsk, ThemeState};
 use peek::core::tiles::Tiles;
 use peek::core::FIRST_ROW;
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::rc::Rc;
 
 const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
 
@@ -288,23 +286,16 @@ fn begin_load_moves_the_marker_on() {
 
 #[test]
 fn theme_waiters_run_once_the_query_is_done() {
-    // today's ask_terminal and finish_asking: a query in flight takes later waiters along; all run once, when the
-    // theme is built
-    let ran = Rc::new(RefCell::new(Vec::new()));
+    // today's ask_terminal and finish_asking: a query in flight takes later waiters along; all come back once, when
+    // the theme is built
     let mut theme = ThemeState::new(true);
-    let waiter = |n: u32| {
-        let ran = ran.clone();
-        Box::new(move || ran.borrow_mut().push(n)) as Box<dyn FnOnce()>
-    };
-    let id = theme.ask(waiter(1)).expect("a new query");
-    assert_eq!(theme.ask(waiter(2)), None, "joins the one in flight");
+    let reload = |token: u64| AfterAsk::Reload { place: None, token: Some(token) };
+    let id = theme.ask(Some(reload(1))).expect("a new query");
+    assert_eq!(theme.ask(Some(reload(2))), None, "joins the one in flight");
     assert!(theme.finish(None).is_none(), "neither fonts nor colours yet");
     let built = theme.finish(Some(id)).expect("the deadline ends it");
     assert_eq!(built.answered, 0);
-    for f in built.waiters {
-        f();
-    }
-    assert_eq!(*ran.borrow(), vec![1, 2]);
+    assert_eq!(built.waiters, vec![reload(1), reload(2)]);
     assert!(theme.theme.dark, "no background answered: the system's appearance decides");
     // late fonts fold into the theme built without them
     theme.fonts(id, vec!["Jetendard".into()]);

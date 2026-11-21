@@ -1,6 +1,6 @@
 //! The hidden `WKWebView` with page scripts off (`WebView`): load, run peek's own scripts, size, zoom, and snapshot a
 //! rectangle into a tile (drawn with CoreGraphics into the `ImageTransport`'s buffer) or a PNG. The loops and the band
-//! arithmetic around these are `driver::web`'s. Main thread only; every answer comes back on the main queue.
+//! arithmetic around these are the core's. Main thread only; every answer comes back on the main queue.
 use crate::base::geom::{self, Band};
 use crate::base::platform::{ImageTransport, Payload, Sink, WebView};
 use block2::RcBlock;

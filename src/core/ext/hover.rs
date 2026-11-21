@@ -5,7 +5,7 @@ use crate::base::geom;
 use crate::base::input::{Gesture, Mouse, MouseKind};
 use crate::base::model::SelOp;
 use crate::core::pointer::Job;
-use crate::core::{Call, Effect, Viewer, FIRST_ROW};
+use crate::core::{Effect, Timer, Viewer, FIRST_ROW};
 use crate::services::script;
 
 /// Row 1's terminal row.
@@ -22,8 +22,8 @@ impl Viewer {
         let on_bar = row == BAR_ROW;
         let item = if on_bar { self.row1.item_at(col) } else { None };
         match m.kind {
-            MouseKind::WheelUp => vec![Effect::Call(Call::Scroll(-NOTCH, t))],
-            MouseKind::WheelDown => vec![Effect::Call(Call::Scroll(NOTCH, t))],
+            MouseKind::WheelUp => self.scroll(-NOTCH, t),
+            MouseKind::WheelDown => self.scroll(NOTCH, t),
             MouseKind::Move => {
                 let mut fx = if self.row1.set_hover(item) { self.draw_bar() } else { Vec::new() };
                 fx.extend(self.pointer(m, (col, row), px, on_bar, t));
@@ -82,7 +82,7 @@ impl Viewer {
         }
         // `prefetch` waits while the button is held: start it again once it is not
         if held && !self.pointer.gestures.held() {
-            fx.push(Effect::Call(Call::PrefetchIn(40)));
+            fx.push(Effect::After(40, Timer::Prefetch));
         }
         fx
     }

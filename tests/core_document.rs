@@ -1,0 +1,644 @@
+//! The document in core (`core::Viewer`): opening and loading a page, drawing and capturing its tiles, scrolling,
+//! the relayout after a zoom or a resize, the screenshot, the colour query and the choice list, as
+//! `src/mac/viewer.rs` did them at the base of Task 11. Each test feeds events (answers, timers, measures) and checks
+//! the effects and the state, at page zoom 150 % in a 120 x 40 pane of 10 x 20 px cells at dpr 2.
+mod common;
+
+use common::Temp;
+use peek::base::ansi;
+use peek::base::geom::{self, Geometry, Viewport};
+use peek::base::input::{Key, Mouse, MouseKind};
+use peek::base::model::{Action, Fetched, Item, Mode, ViewState};
+use peek::base::platform::{LocalTime, Payload, Sink};
+use peek::core::lock::{Lock, RelayoutReq};
+use peek::core::{AfterTile, Call, Effect, Fallback, Measure, OpenAsk, Reading, Reply, Timer, Viewer};
+use peek::services::{page, script};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
+const TIME: LocalTime = LocalTime { year: 2026, month: 11, day: 22, hour: 1, minute: 2, second: 3 };
+
+/// A session folder (`pages/`, `screenshots/`) and a document, `doc.md`, in a temporary folder.
+struct Env {
+    _dir: Temp,
+    base: PathBuf,
+    doc: PathBuf,
+}
+
+fn env() -> Env {
+    let dir = Temp::new();
+    let base = dir.root.join("session");
+    for sub in ["pages", "screenshots"] {
+        std::fs::create_dir_all(base.join(sub)).unwrap();
+    }
+    let doc = common::write_file(&dir.root, "doc.md", "# Doc\n\nsome text\n");
+    Env { _dir: dir, base, doc }
+}
+
+fn item_at(path: &Path) -> Item {
+    Item { label: path.display().to_string(), path: Some(path.to_path_buf()), url: None, line: None }
+}
+
+/// Nothing shown yet.
+fn viewer(e: &Env) -> Viewer {
+    Viewer::new(Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 0.0, view_top: 0 }, e.base.clone(), 500.0, false)
+}
+
+/// `doc.md` shown (page load 1), 4000 CSS px tall (600 rows), at its top, with every tile captured.
+fn shown(e: &Env) -> Viewer {
+    let mut v = viewer(e);
+    v.vp.doc_h = 4000.0;
+    v.doc.item = Some(item_at(&e.doc));
+    v.doc.title = "doc.md".into();
+    peek::core::begin_page(&mut v.doc, &mut v.tiles);
+    v.doc.loaded = true;
+    v.tiles.ready.extend(0..5);
+    v
+}
+
+fn reading(size: Geometry) -> Reading {
+    Reading { size, pixels_known: true, time: TIME }
+}
+
+/// The viewer-log lines among `fx`.
+fn logs(fx: &[Effect]) -> Vec<Value> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Call(Call::Log(line, _)) => Some(line.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The log line for event `ev` among `fx`.
+fn logged(fx: &[Effect], ev: &str) -> Option<Value> {
+    logs(fx).into_iter().find(|l| l["ev"] == ev)
+}
+
+/// `fx` without the log lines.
+fn quiet(fx: Vec<Effect>) -> Vec<Effect> {
+    fx.into_iter().filter(|e| !matches!(e, Effect::Call(Call::Log(..)))).collect()
+}
+
+/// The script among `fx` whose reply matches `want`, with that reply.
+fn eval_for(fx: &[Effect], want: impl Fn(&Reply) -> bool) -> (String, Reply) {
+    fx.iter()
+        .find_map(|e| match e {
+            Effect::Eval(js, r) if want(r) => Some((js.clone(), r.clone())),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no such script in {fx:?}"))
+}
+
+/// The snapshot among `fx`: its rectangle, output size, sink and reply.
+fn snapshot_in(fx: &[Effect]) -> ([f64; 4], (u32, u32), Sink, Reply) {
+    fx.iter()
+        .find_map(|e| match e {
+            Effect::Snapshot { rect, out, sink, reply, .. } => Some((*rect, *out, sink.clone(), reply.clone())),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no snapshot in {fx:?}"))
+}
+
+/// The choice list: `doc.md` and `/b.md`.
+fn listed(e: &Env) -> ViewState {
+    ViewState { seq: 1, items: vec![item_at(&e.doc), item_at(Path::new("/b.md"))], mode: Mode::Rendered, command: None }
+}
+
+/// The colour query `id` asked: the query written, the fonts read, its deadline in 300 ms.
+fn asks(id: u64) -> Vec<Effect> {
+    vec![Effect::Write(ansi::color_query()), Effect::ReadFonts(id), Effect::After(300, Timer::AskDeadline { id })]
+}
+
+/// Open `item` (a file) through the real path, answer the measure and the load at once: the effects of the ready
+/// answer, which says the page is 4000 CSS px tall.
+fn load(v: &mut Viewer, item: Item, keep_top: Option<u64>) -> Vec<Effect> {
+    let fx = v.open(item, Mode::Rendered, keep_top);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(m.clone(), reading(G), 1.0);
+    let Some(Effect::Load { marker, .. }) = fx.last() else { panic!("{fx:?}") };
+    let marker = *marker;
+    assert_eq!(v.load_started(marker, Ok(()), 2.0), vec![Effect::Eval(script::ready(marker), Reply::Ready { marker })]);
+    v.replied(Reply::Ready { marker }, Some("[true,4000,0]".into()), 3.0)
+}
+
+/// Answer the capture `fx` started: the scroll probe where it was sent, then the snapshot with pixels. The effects
+/// of the snapshot's answer.
+fn finish_capture(v: &mut Viewer, fx: &[Effect], now: f64) -> Vec<Effect> {
+    let (_, probe) = eval_for(fx, |r| matches!(r, Reply::TileProbe { .. }));
+    let Reply::TileProbe { top_css, .. } = probe else { unreachable!() };
+    let fx = v.replied(probe, Some(top_css.to_string()), now);
+    let (_, (w, h), _, tile) = snapshot_in(&fx);
+    v.snapshotted(tile, Ok(Payload::Shm { name: "peek-shm".into(), w, h }), now)
+}
+
+#[test]
+fn load_draws_captures_and_transmits() {
+    let e = env();
+    let mut v = viewer(&e);
+    let doc = item_at(&e.doc);
+    // the open waits for the pane's measure, then builds the page, writes its file and loads it
+    let fx = v.open(doc.clone(), Mode::Rendered, None);
+    let ask = OpenAsk { item: doc.clone(), mode: Mode::Rendered, keep_top: None, token: 1, tries: 0 };
+    assert_eq!(fx, vec![Effect::Measure(Measure::Open(ask.clone()))]);
+    let fx = v.measured(Measure::Open(ask), reading(G), 10.0);
+    assert_eq!(fx[0], Effect::Call(Call::Watch(Some(e.doc.clone()))), "the shown file is watched");
+    assert!(fx.iter().any(|x| matches!(x, Effect::Write(s) if s.contains("Loading doc.md ..."))), "{fx:?}");
+    let file = e.base.join("pages").join("1.html");
+    assert_eq!(fx.last(), Some(&Effect::Load { url: page::page_url(&file, 1), marker: 1 }));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("some text"));
+    assert!(!v.doc.loaded);
+    // the web view took the load: the page is polled until it is ready, every 3 ms
+    assert_eq!(v.load_started(1, Ok(()), 11.0), vec![Effect::Eval(script::ready(1), Reply::Ready { marker: 1 })]);
+    assert_eq!(v.replied(Reply::Ready { marker: 1 }, Some("[false,0,0]".into()), 12.0), vec![Effect::After(
+        3,
+        Timer::Ready { marker: 1 }
+    )]);
+    let poll = Effect::Eval(script::ready(1), Reply::Ready { marker: 1 });
+    assert_eq!(v.timer(Timer::Ready { marker: 1 }, 15.0), vec![poll]);
+    // ready: the page is drawn, its first tile missing, so it is captured, holding the lock; late images are watched
+    let fx = v.replied(Reply::Ready { marker: 1 }, Some("[true,4000,0]".into()), 20.0);
+    assert!(v.doc.loaded);
+    assert_eq!((v.vp.doc_h, v.vp.view_top), (4000.0, 0));
+    assert_eq!(logged(&fx, "loaded").unwrap()["doc_h"], 4000.0);
+    let (js, probe) = eval_for(&fx, |r| matches!(r, Reply::TileProbe { .. }));
+    assert_eq!(js, script::scroll_probe(0.0));
+    let Reply::TileProbe { hold, generation, tile: 0, then: AfterTile::Draw(t), t0, .. } = probe.clone() else {
+        panic!("{probe:?}")
+    };
+    assert_eq!((t, t0, v.gate.lock), (20.0, 20.0, Lock::Capture(0)));
+    let images = Reply::Images { marker: 1, tries: 0, had_pending: false };
+    assert_eq!(fx.last(), Some(&Effect::Eval(script::images_pending(), images)));
+    // the probe's answer: a snapshot of the band, a tile tall, at the top of the view
+    let fx = v.replied(probe, Some("0".into()), 25.0);
+    let (w_pt, tile_h_pt) = v.vp.frame_pt();
+    let (rect, out, sink, tile) = snapshot_in(&fx);
+    assert_eq!(rect, [0.0, 0.0, w_pt, tile_h_pt]);
+    assert_eq!(out, (1200, v.vp.tile_rows() * 20));
+    assert_eq!(sink, Sink::Tile);
+    assert_eq!(tile, Reply::Tile { hold, generation, tile: 0, then: AfterTile::Draw(20.0), t0: 20.0 });
+    // the pixels: transmitted under the tile's image id, the lock let go, and the view placed
+    let payload = Payload::Shm { name: "peek-shm".into(), w: out.0, h: out.1 };
+    let fx = v.snapshotted(tile, Ok(payload.clone()), 30.0);
+    assert_eq!(fx[0], Effect::Transmit(geom::image_id(generation, 0), payload));
+    assert_eq!(logged(&fx, "capture").unwrap()["tile"], 0);
+    let draw = logged(&fx, "draw").unwrap();
+    assert_eq!((draw["top"].as_u64(), draw["tiles"].as_u64()), (Some(0), Some(1)));
+    assert_eq!(fx.last(), Some(&Effect::After(40, Timer::Prefetch)));
+    assert!(v.tiles.ready.contains(&0));
+    assert_eq!(v.gate.lock, Lock::Free);
+}
+
+#[test]
+fn a_scroll_that_stops_short_moves_the_band_down() {
+    // tile 1's top is 873.33 CSS px; the view stops at 873: the band starts a third of a CSS px (half a point at
+    // 150 %) below the view's top, and the slack keeps the rest of the tile in view
+    let e = env();
+    let mut v = shown(&e);
+    v.tiles.ready.clear();
+    v.vp.view_top = 140;
+    let fx = v.draw(5.0, 5.0);
+    let (js, probe) = eval_for(&fx, |r| matches!(r, Reply::TileProbe { tile: 1, .. }));
+    let top_css = v.vp.tile_top_css(1);
+    assert_eq!(js, script::scroll_probe(top_css));
+    let fx = v.replied(probe, Some("873".into()), 6.0);
+    let (w_pt, tile_h_pt) = v.vp.frame_pt();
+    let band = geom::band(top_css, 873.0, 1.5, tile_h_pt + geom::slack(1.5), None);
+    assert!((band.offset_pt - 0.5).abs() < 1e-9, "{band:?}");
+    assert_eq!(snapshot_in(&fx).0, [0.0, band.offset_pt, w_pt, band.height_pt]);
+    assert_eq!(band.height_pt, tile_h_pt);
+}
+
+#[test]
+fn stale_tile_payload_is_discarded() {
+    // a new page starts loading while a capture of the old one is in flight (Review Focus 1 and 2): its pixels are
+    // freed, never transmitted, and the lock is let go
+    let e = env();
+    let mut v = viewer(&e);
+    let fx = load(&mut v, item_at(&e.doc), None);
+    let (_, probe) = eval_for(&fx, |r| matches!(r, Reply::TileProbe { .. }));
+    let fx = v.replied(probe, Some("0".into()), 4.0);
+    let (_, (w, h), _, tile) = snapshot_in(&fx);
+    std::fs::write(&e.doc, "# Doc\n\nchanged\n").unwrap();
+    let fx = v.file_changed(&e.doc);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(m.clone(), reading(G), 5.0);
+    assert!(matches!(fx.last(), Some(Effect::Load { marker: 2, .. })), "{fx:?}");
+    let payload = Payload::Shm { name: "peek-shm".into(), w, h };
+    let fx = v.snapshotted(tile, Ok(payload.clone()), 6.0);
+    assert_eq!(fx[0], Effect::Discard(payload));
+    assert!(!fx.iter().any(|x| matches!(x, Effect::Transmit(..) | Effect::Write(_))), "{fx:?}");
+    assert!(v.tiles.ready.is_empty());
+    assert_eq!(v.gate.lock, Lock::Free);
+    // the old page's ready poll and late-image watch are dropped too: nothing writes over the new page
+    assert_eq!(v.replied(Reply::Ready { marker: 1 }, Some("[false,0,0]".into()), 40_000.0), vec![]);
+    let images = Reply::Images { marker: 1, tries: 0, had_pending: true };
+    assert_eq!(v.replied(images, Some("0".into()), 7.0), vec![]);
+}
+
+#[test]
+fn failed_snapshot_releases_the_lock_and_queued_work_runs() {
+    let e = env();
+    let mut v = shown(&e);
+    v.tiles.ready.clear();
+    let fx = v.draw(1.0, 1.0);
+    let (_, probe) = eval_for(&fx, |r| matches!(r, Reply::TileProbe { .. }));
+    // a probe that answers nothing: the band is taken where the view was asked to go
+    let fx = v.replied(probe, None, 2.0);
+    let (rect, _, _, tile) = snapshot_in(&fx);
+    assert_eq!(rect[1], 0.0);
+    // a resize and a screenshot wait in the lock meanwhile
+    assert_eq!(v.resized(3.0), vec![]);
+    assert_eq!(v.screenshot(1.0), vec![]);
+    assert_eq!((v.gate.relayout, v.gate.shots), (Some(RelayoutReq { zoom: None, resize: true }), 1));
+    // the snapshot fails: its cause is logged, the lock goes, and the relayout starts; the screenshot waits for it
+    let fx = v.snapshotted(tile, Err("no image".into()), 4.0);
+    let error = logged(&fx, "error").unwrap();
+    assert_eq!((error["what"].as_str(), error["error"].as_str()), (Some("capture"), Some("no image")));
+    let (js, anchor) = eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
+    assert_eq!(js, script::scroll_anchor(0.0));
+    let Reply::ScrollAnchor(r) = anchor else { unreachable!() };
+    assert_eq!((r.req, r.fallback), (RelayoutReq { zoom: None, resize: true }, Fallback::Scale { top: 0, rows: 600 }));
+    assert_eq!(v.gate.lock, Lock::Relayout(RelayoutReq { zoom: None, resize: true }));
+    assert_eq!(v.gate.shots, 1);
+    assert!(v.tiles.ready.is_empty() && v.tiles.dirty, "the draw waits for the relayout");
+}
+
+#[test]
+fn wheel_stops_at_the_last_row_owner() {
+    // 600 rows, 39 below row 1: the last view top is 561; the status row does not count, a toast's row does
+    let e = env();
+    let mut v = shown(&e);
+    let wheel = |v: &mut Viewer, n: usize| {
+        for _ in 0..n {
+            v.on_mouse(Mouse { kind: MouseKind::WheelDown, button: 65, col: 60, row: 20 }, 1.0);
+        }
+    };
+    wheel(&mut v, 300);
+    assert_eq!(v.vp.view_top, 561);
+    v.last.status = Some("https://example.com".into());
+    wheel(&mut v, 1);
+    assert_eq!(v.vp.view_top, 561);
+    v.toast("\u{25cf} Copied to clipboard".into(), 2.0);
+    wheel(&mut v, 1);
+    assert_eq!(v.vp.view_top, 562);
+    // and back up to the top, a notch at a time
+    let fx = v.on_mouse(Mouse { kind: MouseKind::WheelUp, button: 64, col: 60, row: 20 }, 3.0);
+    assert_eq!(v.vp.view_top, 559);
+    assert_eq!(logged(&fx, "draw").unwrap()["top"], 559);
+}
+
+#[test]
+fn zoom_keeps_the_anchor_and_merges_repeated_presses() {
+    let e = env();
+    let mut v = shown(&e);
+    v.vp.view_top = 30;
+    // the first press starts a relayout at once: the element at the top is read at the old zoom
+    let fx = v.on_key(Key::Char('+'), 10.0);
+    assert_eq!(fx[0], Effect::SaveZoom(160));
+    let (js, anchor) = eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
+    assert_eq!(js, script::scroll_anchor(v.vp.rows_to_css(30)));
+    let Reply::ScrollAnchor(r) = anchor.clone() else { unreachable!() };
+    assert_eq!((r.req, r.fallback, r.marker, r.anchor.clone()), (
+        RelayoutReq { zoom: Some(160), resize: false },
+        Fallback::Keep,
+        1,
+        None
+    ));
+    // two more presses while it runs step from the zoom asked for last and wait as one relayout, the latest zoom
+    assert_eq!(v.on_key(Key::Char('+'), 11.0), vec![Effect::SaveZoom(170)]);
+    assert_eq!(v.on_key(Key::Char('+'), 12.0), vec![Effect::SaveZoom(180)]);
+    assert_eq!(v.gate.relayout, Some(RelayoutReq { zoom: Some(180), resize: false }));
+    // the anchor: the zoom takes effect in the viewport and the web view together, then the page's width is polled
+    let fx = v.replied(anchor, Some("[12,0.25]".into()), 20.0);
+    assert_eq!(v.vp.zoom, 160);
+    assert_eq!(fx[0], Effect::SetZoom(160));
+    let (js, width) = eval_for(&fx, |r| matches!(r, Reply::Width { .. }));
+    assert_eq!(js, script::width_probe());
+    let Reply::Width { relayout, inner, since } = width.clone() else { unreachable!() };
+    assert_eq!((inner, since, relayout.anchor.as_deref()), (375.0, 20.0, Some("[12,0.25]")));
+    // not yet at the new width: again 1 ms later
+    let again = Timer::Width { relayout: relayout.clone(), inner, since };
+    assert_eq!(v.replied(width.clone(), Some("[600,4000]".into()), 21.0), vec![Effect::After(1, again.clone())]);
+    assert_eq!(v.timer(again, 22.0), vec![Effect::Eval(script::width_probe(), width.clone())]);
+    // at the new width: the page's new height, and the anchored element back at the top
+    let fx = v.replied(width, Some("[375,5000]".into()), 23.0);
+    assert_eq!(v.vp.doc_h, 5000.0);
+    let (js, restore) = eval_for(&fx, |r| matches!(r, Reply::Restore(_)));
+    assert_eq!(js, script::restore("[12,0.25]"));
+    let fx = v.replied(restore, Some("800".into()), 30.0);
+    // 800 CSS px at 160 % and dpr 2 is row 128
+    assert_eq!(v.vp.view_top, 128);
+    assert!(logged(&fx, "relayout").is_some());
+    // done with the view: the merged relayout starts, from the new place and zoom
+    let (js, next) = eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
+    assert_eq!(js, script::scroll_anchor(v.vp.rows_to_css(128)));
+    let Reply::ScrollAnchor(next) = next else { unreachable!() };
+    assert_eq!(next.req, RelayoutReq { zoom: Some(180), resize: false });
+    assert_eq!(v.gate.relayout, None);
+    assert!(v.tiles.ready.is_empty() && v.tiles.dirty, "the tiles went; the draw waits for the next relayout");
+}
+
+#[test]
+fn resize_restores_the_anchor_with_the_proportional_fallback() {
+    let e = env();
+    let mut v = shown(&e);
+    v.vp.view_top = 60;
+    let fx = v.resized(10.0);
+    let (js, anchor) = eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
+    assert_eq!(js, script::scroll_anchor(v.vp.rows_to_css(60)));
+    // the anchor read, the pane is measured again, and its size applied to the viewport and the web view's frame
+    let fx = v.replied(anchor, Some("[3,0.5]".into()), 11.0);
+    let [Effect::Measure(m @ Measure::Relayout(r))] = fx.as_slice() else { panic!("{fx:?}") };
+    assert_eq!((r.anchor.as_deref(), r.fallback), (Some("[3,0.5]"), Fallback::Scale { top: 60, rows: 600 }));
+    let wide = Geometry { cols: 140, rows: 50, cell_w: 10, cell_h: 20 };
+    let fx = v.measured(m.clone(), reading(wide), 12.0);
+    assert_eq!(v.vp.g, wide);
+    let (w, h) = v.vp.frame_pt();
+    assert_eq!(fx[0], Effect::SetFrame(w, h));
+    assert_eq!(logged(&fx, "measure").unwrap()["cols"], 140);
+    let (_, width) = eval_for(&fx, |r| matches!(r, Reply::Width { .. }));
+    let Reply::Width { inner, .. } = width.clone() else { unreachable!() };
+    assert_eq!(inner, v.vp.inner_width());
+    // the page is 3500 CSS px at the new width (525 rows); the anchored element is gone: the same share of it
+    let fx = v.replied(width, Some(format!("[{inner},3500]")), 13.0);
+    let (_, restore) = eval_for(&fx, |r| matches!(r, Reply::Restore(_)));
+    v.replied(restore, Some("null".into()), 14.0);
+    assert_eq!(v.vp.view_top, 60 * 525 / 600);
+    // the relayout let go of the lock, and the draw captures the new layout
+    assert_eq!(v.gate.lock, Lock::Capture(v.vp.view_top / v.vp.tile_rows() as u64));
+}
+
+#[test]
+fn a_relayout_that_finds_the_page_gone_applies_the_size_and_lets_go() {
+    // a resize waits behind a capture; the list replaces the page meanwhile: when the capture ends, the relayout
+    // only measures and applies the size (the next page is laid out with it), holding the lock until then
+    let e = env();
+    let mut v = shown(&e);
+    v.tiles.ready.clear();
+    let fx = v.draw(1.0, 1.0);
+    let (_, probe) = eval_for(&fx, |r| matches!(r, Reply::TileProbe { .. }));
+    let fx = v.replied(probe, Some("0".into()), 2.0);
+    let (_, _, _, tile) = snapshot_in(&fx);
+    v.resized(3.0);
+    let list = listed(&e);
+    v.on_state(list, false, 1.0);
+    let fx = v.snapshotted(tile, Ok(Payload::Rgba { w: 1, h: 1, bytes: vec![0; 4] }), 4.0);
+    assert!(matches!(fx[0], Effect::Discard(_)), "{fx:?}");
+    let measure = Measure::Unloaded(RelayoutReq { zoom: None, resize: true });
+    assert!(fx.contains(&Effect::Measure(measure.clone())), "{fx:?}");
+    // what follows the measure only marks the draw owed: nothing is drawn or run under the list
+    let after: Vec<_> = fx.iter().skip_while(|x| **x != Effect::Measure(measure.clone())).skip(1).collect();
+    assert!(after.iter().all(|x| matches!(x, Effect::Call(Call::Log(..)))), "{after:?}");
+    assert!(matches!(v.gate.lock, Lock::Relayout(_)), "the relayout holds the lock until it is measured");
+    let wide = Geometry { cols: 140, rows: 50, cell_w: 10, cell_h: 20 };
+    let fx = v.measured(measure, reading(wide), 5.0);
+    assert_eq!(v.vp.g, wide);
+    assert!(matches!(fx[0], Effect::SetFrame(..)), "{fx:?}");
+    let bar = fx.iter().any(|x| matches!(x, Effect::Write(s) if s.contains("Choose a file")));
+    assert!(bar, "the bar, at its new width: {fx:?}");
+    assert_eq!(v.gate.lock, Lock::Free);
+}
+
+#[test]
+fn choice_list_blocks_draws_and_digits_open() {
+    let e = env();
+    let mut v = shown(&e);
+    let other = item_at(Path::new("/elsewhere/b.md"));
+    let list = ViewState { seq: 1, items: vec![item_at(&e.doc), other.clone()], mode: Mode::Rendered, command: None };
+    let fx = v.on_state(list, false, 1.0);
+    assert_eq!(fx[0], Effect::Call(Call::Watch(None)), "the old file is not followed");
+    assert!(matches!(&fx[1], Effect::Write(s) if s.contains("Choose a file")), "{fx:?}");
+    let text = |s: &str| s.contains("Several files match") && s.contains("2  /elsewhere/b.md");
+    assert!(matches!(&fx[2], Effect::Write(s) if text(s)), "{fx:?}");
+    assert!(!v.doc.loaded && v.choices.standing());
+    // the page under it is inert: no draw, no capture, no pointer script
+    assert_eq!(v.draw(1.0, 1.0), vec![]);
+    assert_eq!(v.on_key(Key::Char('j'), 2.0), vec![]);
+    assert_eq!(v.on_mouse(Mouse { kind: MouseKind::Move, button: 3, col: 30, row: 10 }, 3.0), vec![]);
+    assert!(v.pointer.jobs.is_empty());
+    // a digit opens its file
+    let fx = v.on_key(Key::Char('2'), 4.0);
+    let ask = OpenAsk { item: other, mode: Mode::Rendered, keep_top: None, token: v.doc.asked, tries: 0 };
+    assert_eq!(fx, vec![Effect::Measure(Measure::Open(ask))]);
+}
+
+#[test]
+fn reload_toggle_and_back_under_the_list_do_what_they_did() {
+    // Review Focus 5: under the list `r` reloads the page it covers, `v` shows that page in the other view, `h`
+    // goes back; each ends the list once its page opens
+    let e = env();
+    let list = |v: &mut Viewer| {
+        let items = vec![item_at(&e.doc), item_at(Path::new("/b.md"))];
+        v.on_state(ViewState { seq: 1, items, mode: Mode::Rendered, command: None }, false, 1.0);
+    };
+    let mut v = shown(&e);
+    v.vp.view_top = 9;
+    list(&mut v);
+    let fx = v.on_key(Key::Char('r'), 1.0);
+    assert_eq!(fx, asks(1));
+    let fx = v.timer(Timer::AskDeadline { id: 1 }, 301.0);
+    let Some(Effect::Measure(Measure::Open(ask))) = fx.last() else { panic!("{fx:?}") };
+    assert_eq!((ask.item.path.as_deref(), ask.mode, ask.keep_top), (Some(e.doc.as_path()), Mode::Rendered, Some(9)));
+    let mut v = shown(&e);
+    list(&mut v);
+    let Some(Effect::Measure(Measure::Open(ask))) = v.on_key(Key::Char('v'), 1.0).pop() else { panic!() };
+    assert_eq!((ask.mode, ask.keep_top), (Mode::Source, None));
+    let fx = v.measured(Measure::Open(ask), reading(G), 2.0);
+    assert!(matches!(fx.last(), Some(Effect::Load { .. })), "{fx:?}");
+    assert!(!v.choices.standing());
+    let mut v = shown(&e);
+    v.history.push(peek::core::history::Place { item: item_at(Path::new("/a.md")), mode: Mode::Rendered, top: 4 });
+    list(&mut v);
+    let Some(Effect::Measure(Measure::Open(ask))) = v.on_key(Key::Char('h'), 1.0).pop() else { panic!() };
+    assert_eq!((ask.item.label.as_str(), ask.keep_top), ("/a.md", Some(4)));
+}
+
+#[test]
+fn late_fetch_after_the_choice_list_is_dropped() {
+    let e = env();
+    let mut v = viewer(&e);
+    let url = "https://github.com/o/r/pull/1".to_string();
+    let link = Item { label: url.clone(), path: None, url: Some(url.clone()), line: None };
+    let fx = v.open(link, Mode::Rendered, None);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(m.clone(), reading(G), 1.0);
+    assert_eq!(fx[0], Effect::Call(Call::Watch(None)));
+    assert_eq!(fx.last(), Some(&Effect::Fetch { url: url.clone(), fresh: false, token: 1 }));
+    // the list comes while the fetch runs: the fetch's page never replaces it
+    let list = listed(&e);
+    v.on_state(list, false, 1.0);
+    let (title, html) = ("PR 1".to_string(), "<p>body</p>".to_string());
+    let fetched = Fetched { title, html, url: url.clone(), fetched_at: String::new() };
+    assert_eq!(v.fetched(1, url.clone(), fetched.clone(), 2.0), vec![]);
+    assert_eq!(v.doc.title, "Choose a file");
+    // a fetch for the open asked for last shows its page under its title
+    let fx = v.on_key(Key::Char('1'), 3.0);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    v.measured(m.clone(), reading(G), 4.0);
+    let link = Item { label: url.clone(), path: None, url: Some(url.clone()), line: None };
+    let fx = v.open(link, Mode::Rendered, None);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(m.clone(), reading(G), 5.0);
+    let Some(Effect::Fetch { token, .. }) = fx.last() else { panic!("{fx:?}") };
+    let fx = v.fetched(*token, url, fetched, 6.0);
+    assert_eq!(v.doc.title, "PR 1");
+    assert!(matches!(fx.last(), Some(Effect::Load { .. })), "{fx:?}");
+}
+
+#[test]
+fn reload_queries_the_theme_then_reopens_at_the_same_place() {
+    let e = env();
+    let mut v = viewer(&e);
+    let fx = load(&mut v, item_at(&e.doc), None);
+    finish_capture(&mut v, &fx, 4.0);
+    v.vp.view_top = 12;
+    // r asks the terminal for its colours and reads the fonts
+    let fx = v.on_key(Key::Char('r'), 10.0);
+    assert_eq!(fx, asks(1));
+    // an open meanwhile waits for the answer
+    let fx = v.open(item_at(&e.doc), Mode::Rendered, None);
+    let [Effect::Measure(Measure::Open(ask))] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(Measure::Open(ask.clone()), reading(G), 11.0);
+    assert_eq!(fx, vec![Effect::After(50, Timer::Open(OpenAsk { tries: 1, ..ask.clone() }))]);
+    // the attributes say no colour comes; with the fonts read, the theme is built and the reload's open runs
+    assert_eq!(v.on_attributes(), vec![]);
+    let fx = v.fonts_read(1, vec!["Mono".into()], 3.0);
+    assert_eq!(logged(&fx, "fonts").unwrap()["fonts"][0], "Mono");
+    let theme = logged(&fx, "theme").unwrap();
+    assert_eq!((theme["answered"].as_u64(), theme["fonts"][0].as_str()), (Some(0), Some("Mono")));
+    assert_eq!(v.theme.theme.code_fonts, vec!["Mono".to_string()]);
+    // the open asked for since made the reload's stale: only the later one goes on
+    assert!(!fx.iter().any(|x| matches!(x, Effect::Measure(_))), "{fx:?}");
+    let fx = v.timer(Timer::Open(OpenAsk { tries: 1, ..ask.clone() }), 60.0);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    assert!(matches!(v.measured(m.clone(), reading(G), 61.0).last(), Some(Effect::Load { .. })));
+    // a reload alone reopens at the same place, without the loading message, once the theme is built
+    let mut v = viewer(&e);
+    let fx = load(&mut v, item_at(&e.doc), None);
+    finish_capture(&mut v, &fx, 4.0);
+    v.vp.view_top = 12;
+    v.on_key(Key::Char('r'), 10.0);
+    v.on_attributes();
+    let fx = v.fonts_read(1, vec![], 3.0);
+    let Some(Effect::Measure(m @ Measure::Open(ask))) = fx.last() else { panic!("{fx:?}") };
+    assert_eq!(ask.keep_top, Some(12));
+    let fx = v.measured(m.clone(), reading(G), 20.0);
+    assert!(!fx.iter().any(|x| matches!(x, Effect::Write(s) if s.contains("Loading"))), "{fx:?}");
+    let Some(Effect::Load { marker, .. }) = fx.last() else { panic!("{fx:?}") };
+    let marker = *marker;
+    v.load_started(marker, Ok(()), 21.0);
+    v.replied(Reply::Ready { marker }, Some("[true,4000,0]".into()), 22.0);
+    assert_eq!(v.vp.view_top, 12);
+}
+
+#[test]
+fn file_change_reloads_at_the_same_place() {
+    let e = env();
+    let mut v = shown(&e);
+    v.vp.view_top = 7;
+    let fx = v.file_changed(&e.doc);
+    let [Effect::Measure(Measure::Open(ask))] = fx.as_slice() else { panic!("{fx:?}") };
+    assert_eq!((ask.item.path.as_deref(), ask.mode, ask.keep_top), (Some(e.doc.as_path()), Mode::Rendered, Some(7)));
+    // another file's change is not the shown one's
+    assert_eq!(v.file_changed(Path::new("/elsewhere/doc.md")), vec![]);
+    // a removed file keeps its last picture; the bar says so
+    std::fs::remove_file(&e.doc).unwrap();
+    let fx = v.file_changed(&e.doc);
+    assert_eq!(v.doc.title, "File was removed");
+    assert!(matches!(fx.as_slice(), [Effect::Write(s)] if s.contains("File was removed")), "{fx:?}");
+}
+
+#[test]
+fn late_images_capture_the_tiles_again() {
+    let e = env();
+    let mut v = viewer(&e);
+    let fx = load(&mut v, item_at(&e.doc), None);
+    let fx = finish_capture(&mut v, &fx, 4.0);
+    assert!(v.tiles.ready.contains(&0), "{fx:?}");
+    let images = Reply::Images { marker: 1, tries: 0, had_pending: false };
+    // one image still loading: asked again in 250 ms
+    let again = Timer::Images { marker: 1, tries: 1, had_pending: true };
+    assert_eq!(v.replied(images, Some("1".into()), 5.0), vec![Effect::After(250, again.clone())]);
+    let next = Reply::Images { marker: 1, tries: 1, had_pending: true };
+    assert_eq!(v.timer(again, 255.0), vec![Effect::Eval(script::images_pending(), next.clone())]);
+    // done: the tiles are captured again
+    let generation = v.tiles.generation;
+    let fx = v.replied(next, Some("0".into()), 260.0);
+    assert!(v.tiles.generation > generation);
+    let (_, probe) = eval_for(&fx, |r| matches!(r, Reply::TileProbe { tile: 0, .. }));
+    assert!(matches!(probe, Reply::TileProbe { then: AfterTile::Draw(t), .. } if t == 260.0));
+    // after 40 tries the watch gives up
+    let late = Reply::Images { marker: 1, tries: 40, had_pending: true };
+    let last = Timer::Images { marker: 1, tries: 41, had_pending: true };
+    assert_eq!(v.replied(late, Some("1".into()), 300.0), vec![Effect::After(250, last.clone())]);
+    assert_eq!(v.timer(last, 550.0), vec![]);
+}
+
+#[test]
+fn screenshot_saves_copies_and_toasts() {
+    let e = env();
+    let mut v = shown(&e);
+    let fx = v.on_key(Key::Char('s'), 1.0);
+    let (js, line) = eval_for(&fx, |r| matches!(r, Reply::ShotLine { .. }));
+    assert_eq!(js, script::top_source_line(0.0));
+    assert_eq!(v.gate.lock, Lock::Shot);
+    // the source line names the file, with the local time
+    let fx = v.replied(line, Some("\"12\"".into()), 2.0);
+    let [Effect::Measure(m @ Measure::Shot { .. })] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(m.clone(), reading(G), 3.0);
+    let path = e.base.join("screenshots").join("20261122-010203-doc.md-L12.png");
+    let (js, probe) = eval_for(&fx, |r| matches!(r, Reply::ShotProbe { .. }));
+    assert_eq!(js, script::scroll_probe(0.0));
+    // the band is the view's 39 rows: 260 CSS px, 390 points at 150 %
+    let fx = v.replied(probe, Some("0".into()), 4.0);
+    let (rect, out, sink, png) = snapshot_in(&fx);
+    assert_eq!((rect, out, sink), ([0.0, 0.0, v.vp.frame_pt().0, 390.0], (0, 0), Sink::Png(path.clone())));
+    // saved: the lock goes, the file is copied, the toast says where
+    let fx = v.snapshotted(png.clone(), Ok(Payload::Png(path.clone())), 5.0);
+    assert_eq!(fx, vec![Effect::CopyPng(path.clone())]);
+    assert_eq!(v.gate.lock, Lock::Free);
+    let fx = v.png_copied(path.clone(), Ok(()), 6.0);
+    let toast = &v.last.toast.as_ref().unwrap().text;
+    assert!(toast.starts_with("\u{25cf} Screenshot saved to ") && toast.ends_with(" \u{b7} copied to clipboard"));
+    assert!(logged(&fx, "screenshot").is_some());
+    // a copy that fails leaves the clipboard out of the toast; a snapshot that fails says why
+    v.png_copied(path.clone(), Err("no".into()), 7.0);
+    assert!(!v.last.toast.as_ref().unwrap().text.contains("clipboard"));
+    let mut v = shown(&e);
+    let fx = v.screenshot(1.0);
+    let (_, line) = eval_for(&fx, |r| matches!(r, Reply::ShotLine { .. }));
+    let fx = v.replied(line, Some("null".into()), 2.0);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(m.clone(), reading(G), 3.0);
+    let name = "20261122-010203-doc.md.png";
+    let unnamed = |r: &Reply| matches!(r, Reply::ShotProbe { path, .. } if path.ends_with(name));
+    let (_, probe) = eval_for(&fx, unnamed);
+    let (_, _, _, png) = snapshot_in(&v.replied(probe, Some("0".into()), 4.0));
+    v.snapshotted(png, Err("Permission denied".into()), 5.0);
+    assert_eq!(v.last.toast.as_ref().unwrap().text, "\u{2715} Screenshot failed: Permission denied");
+    assert_eq!(v.gate.lock, Lock::Free);
+}
+
+#[test]
+fn selection_is_asked_for_again_after_a_relayout() {
+    // Review Focus 3, through the relayout itself: 150 % to 160 %; the rectangles go with the old layout and come
+    // back at 3.2 device px per CSS px
+    let e = env();
+    let mut v = shown(&e);
+    v.sel.set_rects(vec![peek::base::geom::Rect { x: 3.0, y: 3.0, w: 30.0, h: 30.0 }]);
+    let fx = v.act(Action::ZoomIn, 0.0);
+    let (_, anchor) = eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
+    let fx = v.replied(anchor, Some("[1,0]".into()), 1.0);
+    let (_, width) = eval_for(&fx, |r| matches!(r, Reply::Width { .. }));
+    let fx = v.replied(width, Some("[375,4000]".into()), 2.0);
+    let (_, restore) = eval_for(&fx, |r| matches!(r, Reply::Restore(_)));
+    let fx = v.replied(restore, Some("0".into()), 3.0);
+    assert!(v.sel.rects.is_empty() && v.sel.has);
+    let (js, rects) = eval_for(&fx, |r| matches!(r, Reply::Sel { .. }));
+    assert_eq!(js, script::selection(peek::base::model::SelOp::Rects));
+    let fx = quiet(v.replied(rects, Some("[[1,1,10,10]]".into()), 4.0));
+    assert_eq!(v.sel.rects, vec![peek::base::geom::Rect { x: 3.2, y: 3.2, w: 32.0, h: 32.0 }]);
+    assert!(fx.contains(&Effect::Call(Call::PointerDone)), "{fx:?}");
+}

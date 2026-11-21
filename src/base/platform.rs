@@ -35,7 +35,7 @@ pub enum Payload {
 /// main loop.
 pub trait WebView {
     /// Load the page at `url` (a `file://` URL); a URL that does not parse fails at once. Readiness is the page's own
-    /// to report (`driver::web` polls it).
+    /// to report (the core polls it).
     fn load(&self, url: &str) -> Result<(), String>;
     /// Run `js`, which evaluates to a string, and hand its result to `done` (`None` on an error).
     fn eval(&self, js: &str, done: Box<dyn FnOnce(Option<String>)>);

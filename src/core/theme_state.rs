@@ -1,15 +1,21 @@
 //! The page theme: built from the terminal's colour answers and Ghostty's fonts, at start and on reload only.
+use crate::core::history::Place;
 use crate::services::theme::{self, PageTheme};
 use std::sync::Arc;
 
-/// What runs once the theme is built.
-pub type Waiter = Box<dyn FnOnce()>;
+/// What waits for the colour query: run once the theme is built.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AfterAsk {
+    /// A reload's open of `place`, with the open `token` taken at the press (none with nothing shown): an open or the
+    /// list asked for meanwhile makes it stale (decision 8).
+    Reload { place: Option<Place>, token: Option<u64> },
+}
 
 /// The colour query and what waits for it.
 #[derive(Default)]
 pub struct Asker {
     pub query: theme::Asker,
-    pub waiters: Vec<Waiter>,
+    pub waiters: Vec<AfterAsk>,
 }
 
 pub struct ThemeState {
@@ -21,7 +27,7 @@ pub struct ThemeState {
 
 /// A query done: the waiters to run, and how many colours the terminal answered.
 pub struct Built {
-    pub waiters: Vec<Waiter>,
+    pub waiters: Vec<AfterAsk>,
     pub answered: usize,
 }
 
@@ -31,10 +37,10 @@ impl ThemeState {
         ThemeState { theme: Arc::new(PageTheme::builtin(system_dark)), system_dark, asker: Asker::default() }
     }
 
-    /// Ask the terminal again, with `then` to run once the theme is built: the new query's id, or `None` while one
-    /// is in flight, which takes `then` along.
-    pub fn ask(&mut self, then: Waiter) -> Option<u64> {
-        self.asker.waiters.push(then);
+    /// Ask the terminal again, with `then` (if any) to run once the theme is built: the new query's id, or `None`
+    /// while one is in flight, which takes `then` along.
+    pub fn ask(&mut self, then: Option<AfterAsk>) -> Option<u64> {
+        self.asker.waiters.extend(then);
         self.asker.query.start()
     }
 

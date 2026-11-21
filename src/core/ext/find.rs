@@ -1,7 +1,7 @@
 //! The find row: its keys, the query run in the page, the match brought into view, and the highlights cleared.
 use crate::base::input::Key;
 use crate::base::model::Action;
-use crate::core::{Call, Effect, Reply, Timer, Viewer};
+use crate::core::{Effect, Reply, Timer, Viewer};
 use crate::services::{script, widgets};
 
 /// How long after a load WebKit may paint find highlights late, in ms.
@@ -86,7 +86,7 @@ impl Viewer {
         }
         self.tiles.invalidate();
         let mut fx = self.draw_bar();
-        fx.push(Effect::Call(Call::Draw(t0)));
+        fx.extend(self.draw(t0, now_ms));
         // WebKit paints highlights set in the first moments after a load only later: capture again then
         let since = now_ms - self.doc.loaded_at;
         if since < LATE_PAINT_MS {
@@ -101,7 +101,7 @@ impl Viewer {
             return Vec::new();
         }
         self.tiles.invalidate();
-        vec![Effect::Call(Call::Draw(now_ms))]
+        self.draw(now_ms, now_ms)
     }
 
     /// Close the find row (back to the row it was opened from) and clear the page's highlights.
@@ -120,7 +120,7 @@ impl Viewer {
         }
         self.tiles.invalidate();
         let mut fx = self.draw_bar();
-        fx.push(Effect::Call(Call::Draw(now_ms)));
+        fx.extend(self.draw(now_ms, now_ms));
         fx
     }
 }

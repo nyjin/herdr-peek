@@ -18,6 +18,8 @@ pub struct Document {
     pub page_file: Option<PathBuf>,
     /// The row to show once the load is done (reload, back, file changes), instead of the page's top hint.
     pub keep_top: Option<u64>,
+    /// When the latest load began (its page file written), in ms since the viewer started: it may take 30 s.
+    pub load_t0: f64,
     /// When the latest load finished, in ms since the viewer started.
     pub loaded_at: f64,
     /// `/tmp/peek-<uid>/<project>/<session>`: pages, browser copies and screenshots live under it.
@@ -35,6 +37,7 @@ impl Document {
             loaded: false,
             page_file: None,
             keep_top: None,
+            load_t0: 0.0,
             loaded_at: 0.0,
             base,
         }
