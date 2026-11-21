@@ -1,10 +1,9 @@
 //! Page colours from the terminal's colour answers, source highlighting in its colours, and code fonts from Ghostty.
+mod common;
+
+use common::rgb;
 use peek::base::color::Rgb;
 use peek::services::theme::*;
-
-fn rgb(hex: u32) -> Rgb {
-    Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
 
 /// The answers herdr gave under Ghostty's Catppuccin Mocha (measured 2026-11-18).
 fn mocha() -> TermColors {

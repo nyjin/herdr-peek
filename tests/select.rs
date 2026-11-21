@@ -3,6 +3,8 @@
 //! Korean appears here on purpose: Korean attaches particles to the word before them without a space, so herdr's
 //! double-click copies a path together with its particle, and Korean folder and file names must still open as
 //! selected. The strings are the sample content those rules are about.
+mod common;
+
 use peek::base::platform::Clipboard;
 use peek::cli::watch::{selected_text, Poll};
 use peek::services::resolve::Context;
@@ -10,39 +12,22 @@ use peek::services::select::{forms, path_shaped, resolve, source_pane, usable, S
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
-struct Repo {
-    _tmp: tempfile::TempDir,
-    root: PathBuf,
-}
+/// A git repository the selections are made in.
+struct Repo(common::Temp);
 
 impl Repo {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        // Real path: on macOS the temp folder sits behind the /var -> /private/var link.
-        let root = fs::canonicalize(tmp.path()).unwrap();
-        let ok = Command::new("git").args(["init", "-q"]).arg(&root).status().unwrap().success();
-        assert!(ok, "git init failed");
-        Repo { _tmp: tmp, root }
+        Repo(common::Temp::repo())
     }
 
     /// Creates the file (and its folders) with `bytes` and returns its real path.
     fn file(&self, rel: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.root.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, bytes).unwrap();
-        fs::canonicalize(path).unwrap()
+        fs::canonicalize(common::write_file(&self.0.root, rel, bytes)).unwrap()
     }
 
     fn ctx(&self) -> Context {
-        Context {
-            cwd: self.root.clone(),
-            session_id: None,
-            home: self.root.join("home"),
-            tmp_root: self.root.join("claude-tmp"),
-            projects_root: self.root.join("projects"),
-        }
+        common::ctx(&self.0.root, &self.0.root, None)
     }
 
     fn open(&self, text: &str) -> Option<(Vec<PathBuf>, Option<u32>)> {

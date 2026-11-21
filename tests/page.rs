@@ -1,10 +1,12 @@
 //! The page the viewer loads: template (theme, font size, CSP, find styles), markdown, source, images, HTML files,
 //! fetched content, URLs. Files are written to temporary folders so every path in an assertion is known.
+mod common;
+
+use common::write_file;
 use peek::base::model::{Fetched, Mode};
 use peek::services::page::{browser_page, build, page_url, Doc, PageOptions};
 use peek::services::theme::{take_answer, PageTheme, TermColors};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 const CSP: &str = "default-src 'none'; img-src * data: file:; style-src 'unsafe-inline'; font-src data: file:";
@@ -15,14 +17,6 @@ fn opts(dark: bool, mode: Mode, line: Option<u32>) -> PageOptions {
 
 fn rendered() -> PageOptions {
     opts(true, Mode::Rendered, None)
-}
-
-/// Writes `name` with `body` into `dir` (created) and returns its path.
-fn write(dir: &Path, name: &str, body: &[u8]) -> PathBuf {
-    fs::create_dir_all(dir).unwrap();
-    let p = dir.join(name);
-    fs::write(&p, body).unwrap();
-    p
 }
 
 fn page_of(path: &Path, o: &PageOptions) -> String {
@@ -44,7 +38,7 @@ fn folder_url(dir: &Path) -> String {
 #[test]
 fn markdown_page_has_csp_and_no_script_tag_of_ours() {
     let t = tempfile::tempdir().unwrap();
-    let page = page_of(&write(t.path(), "doc.md", b"# Title\n\nHello *there*\n"), &rendered());
+    let page = page_of(&write_file(t.path(), "doc.md", b"# Title\n\nHello *there*\n"), &rendered());
     assert!(page.contains(&format!(r#"<meta http-equiv="Content-Security-Policy" content="{CSP}">"#)));
     assert!(page.contains(r#"<h1 id="title">Title</h1>"#));
     assert!(page.contains("<em>there</em>"));
@@ -55,7 +49,7 @@ fn markdown_page_has_csp_and_no_script_tag_of_ours() {
 fn raw_html_is_kept_but_inert() {
     let t = tempfile::tempdir().unwrap();
     let md = b"Before\n\n<script>alert(1)</script>\n\n<img src=\"x.png\" onerror=\"alert(2)\">\n";
-    let page = page_of(&write(t.path(), "doc.md", md), &rendered());
+    let page = page_of(&write_file(t.path(), "doc.md", md), &rendered());
     assert!(page.contains("<script>alert(1)</script>"));
     assert!(page.contains(r#"onerror="alert(2)""#));
     assert!(page.contains(CSP));
@@ -65,10 +59,10 @@ fn raw_html_is_kept_but_inert() {
 fn find_styles_in_template() {
     let t = tempfile::tempdir().unwrap();
     let docs = [
-        Doc::File(write(t.path(), "a.md", b"text\n")),
-        Doc::File(write(t.path(), "a.rs", b"fn main() {}\n")),
-        Doc::File(write(t.path(), "a.png", b"\x89PNG")),
-        Doc::File(write(t.path(), "a.html", b"<!doctype html><html><head></head><body>x</body></html>")),
+        Doc::File(write_file(t.path(), "a.md", b"text\n")),
+        Doc::File(write_file(t.path(), "a.rs", b"fn main() {}\n")),
+        Doc::File(write_file(t.path(), "a.png", b"\x89PNG")),
+        Doc::File(write_file(t.path(), "a.html", b"<!doctype html><html><head></head><body>x</body></html>")),
         Doc::Fetched(fetched()),
     ];
     for doc in &docs {
@@ -82,7 +76,7 @@ fn find_styles_in_template() {
 fn relative_image_uses_document_base() {
     let t = tempfile::tempdir().unwrap();
     let folder = t.path().join("doc-folder");
-    let page = page_of(&write(&folder, "doc.md", b"![shot](img/a.png)\n"), &rendered());
+    let page = page_of(&write_file(&folder, "doc.md", b"![shot](img/a.png)\n"), &rendered());
     assert!(page.contains(&format!(r#"<base href="{}">"#, folder_url(&folder))), "{page}");
     assert!(page.contains(r#"src="img/a.png""#));
 }
@@ -91,7 +85,7 @@ fn relative_image_uses_document_base() {
 fn source_page_marks_line() {
     let t = tempfile::tempdir().unwrap();
     let src: String = (1..=200).map(|n| format!("let v{n} = {n};\n")).collect();
-    let page = page_of(&write(t.path(), "main.rs", src.as_bytes()), &opts(true, Mode::Rendered, Some(120)));
+    let page = page_of(&write_file(t.path(), "main.rs", src.as_bytes()), &opts(true, Mode::Rendered, Some(120)));
     assert!(page.contains(r#"id="L120" class="hit""#));
     assert!(page.contains(r#"<tr id="L119">"#));
     assert!(page.contains(r#"<tr id="L200">"#));
@@ -102,7 +96,7 @@ fn source_page_marks_line() {
 #[test]
 fn source_page_caps_highlighting() {
     let t = tempfile::tempdir().unwrap();
-    let page = page_of(&write(t.path(), "big.py", "x = 1\n".repeat(60_000).as_bytes()), &rendered());
+    let page = page_of(&write_file(t.path(), "big.py", "x = 1\n".repeat(60_000).as_bytes()), &rendered());
     assert!(page.contains(r#"<tr id="L1">"#));
     assert!(page.contains(r#"<tr id="L60000">"#));
     assert!(page.contains("Highlighting stops at line 20,000"));
@@ -117,18 +111,18 @@ fn invalid_utf8_is_shown_lossily() {
     let t = tempfile::tempdir().unwrap();
     let bytes = b"ok\xff\xfe\x00 end\n";
     for name in ["bad.txt", "bad.rs", "bad.md", "bad.html", "no-extension"] {
-        let text = text_of(&page_of(&write(t.path(), name, bytes), &rendered()));
+        let text = text_of(&page_of(&write_file(t.path(), name, bytes), &rendered()));
         assert!(text.contains("ok\u{fffd}\u{fffd}"), "{name}: {text}");
         assert!(text.contains(" end"), "{name}");
     }
-    let text = text_of(&page_of(&write(t.path(), "bad.md", bytes), &opts(true, Mode::Source, None)));
+    let text = text_of(&page_of(&write_file(t.path(), "bad.md", bytes), &opts(true, Mode::Source, None)));
     assert!(text.contains("ok\u{fffd}\u{fffd}"));
 }
 
 #[test]
 fn theme_follows_flag() {
     let t = tempfile::tempdir().unwrap();
-    for path in [write(t.path(), "a.md", b"# x\n"), write(t.path(), "a.rs", b"fn x() {}\n")] {
+    for path in [write_file(t.path(), "a.md", b"# x\n"), write_file(t.path(), "a.rs", b"fn x() {}\n")] {
         let dark = page_of(&path, &opts(true, Mode::Rendered, None));
         let light = page_of(&path, &opts(false, Mode::Rendered, None));
         // Catppuccin Mocha and Latte base colours
@@ -141,7 +135,7 @@ fn theme_follows_flag() {
 #[test]
 fn font_size_from_options() {
     let t = tempfile::tempdir().unwrap();
-    for path in [write(t.path(), "a.md", b"x\n"), write(t.path(), "a.rs", b"fn x() {}\n")] {
+    for path in [write_file(t.path(), "a.md", b"x\n"), write_file(t.path(), "a.rs", b"fn x() {}\n")] {
         let big = page_of(&path, &PageOptions { font_px: 17.5, ..rendered() });
         let small = page_of(&path, &PageOptions { font_px: 11.25, ..rendered() });
         assert!(big.contains("17.5px") && !big.contains("11.25px"), "{big}");
@@ -153,13 +147,13 @@ fn font_size_from_options() {
 fn image_and_svg_pages() {
     let t = tempfile::tempdir().unwrap();
     let base = folder_url(t.path());
-    let png = write(t.path(), "a b.png", b"\x89PNG");
+    let png = write_file(t.path(), "a b.png", b"\x89PNG");
     let page = page_of(&png, &rendered());
     assert!(page.contains(&format!(r#"<img src="{base}a%20b.png""#)), "{page}");
     // A raster image has no source view: the image page again.
     assert!(page_of(&png, &opts(true, Mode::Source, None)).contains("<img src="));
 
-    let svg = write(t.path(), "d.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>\n");
+    let svg = write_file(t.path(), "d.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>\n");
     assert!(page_of(&svg, &rendered()).contains(&format!(r#"<img src="{base}d.svg""#)));
     let source = page_of(&svg, &opts(true, Mode::Source, None));
     assert!(source.contains(r#"<tr id="L1">"#) && source.contains("&lt;"), "{source}");
@@ -177,7 +171,7 @@ fn page_file_url_is_encoded() {
 
     // The document base of a markdown file in a folder with a space and a Korean name is encoded the same way.
     let t = tempfile::tempdir().unwrap();
-    let page = page_of(&write(&t.path().join("my 한글"), "doc.md", b"x\n"), &rendered());
+    let page = page_of(&write_file(&t.path().join("my 한글"), "doc.md", b"x\n"), &rendered());
     assert!(page.contains(&format!(r#"<base href="{}my%20%ED%95%9C%EA%B8%80/">"#, folder_url(t.path()))), "{page}");
 }
 
@@ -187,7 +181,7 @@ fn browser_page_uses_absolute_urls() {
     let folder = t.path().join("doc folder");
     let md = b"![i](img/a.png) [o](other.md) [f](#top) [w](https://example.com/x) [r](/etc/hosts) <me@example.com>\n\n\
                <img src=\"raw.png\">\n";
-    let doc = Doc::File(write(&folder, "doc.md", md));
+    let doc = Doc::File(write_file(&folder, "doc.md", md));
     let page = browser_page(&doc, &rendered()).unwrap();
     let base = format!("{}doc%20folder/", folder_url(t.path()));
     assert!(page.contains(&format!(r#"src="{base}img/a.png""#)), "{page}");
@@ -227,7 +221,7 @@ fn fetched_doc_page_shows_title_and_fetch_time() {
 #[test]
 fn source_mode_shows_markdown_as_source() {
     let t = tempfile::tempdir().unwrap();
-    let page = page_of(&write(t.path(), "doc.md", b"# Title\n\ntext\n"), &opts(true, Mode::Source, Some(3)));
+    let page = page_of(&write_file(t.path(), "doc.md", b"# Title\n\ntext\n"), &opts(true, Mode::Source, Some(3)));
     assert!(page.contains(r#"<tr id="L1">"#));
     assert!(page.contains(r#"id="L3" class="hit""#));
     assert!(text_of(&page).contains("# Title"), "{page}");
@@ -240,7 +234,7 @@ fn html_file_keeps_its_own_page() {
     let folder = t.path().join("site");
     let html = b"<!DOCTYPE html>\n<html lang=\"en\"><head><link rel=\"stylesheet\" href=\"s.css\"></head>\
                  <body><p>hi</p></body></html>";
-    let page = page_of(&write(&folder, "index.html", html), &rendered());
+    let page = page_of(&write_file(&folder, "index.html", html), &rendered());
     assert!(page.starts_with("<!DOCTYPE html>"), "nothing before the doctype (quirks mode)");
     let head = page.find("<head>").unwrap();
     let base = page.find(&format!(r#"<base href="{}">"#, folder_url(&folder))).unwrap();
@@ -251,7 +245,7 @@ fn html_file_keeps_its_own_page() {
 
     // A file with its own base keeps it.
     let own_base = b"<html><head><base href=\"https://x.org/\"></head></html>";
-    let own = page_of(&write(&folder, "own.html", own_base), &rendered());
+    let own = page_of(&write_file(&folder, "own.html", own_base), &rendered());
     assert_eq!(own.matches("<base").count(), 1);
     assert!(own.contains("https://x.org/"));
 }
@@ -312,7 +306,7 @@ fn terminal_opts() -> PageOptions {
 #[test]
 fn terminal_colours_and_font_reach_the_page() {
     let t = tempfile::tempdir().unwrap();
-    for path in [write(t.path(), "a.md", b"# x\n\n`code`\n"), write(t.path(), "a.rs", b"fn x() {}\n")] {
+    for path in [write_file(t.path(), "a.md", b"# x\n\n`code`\n"), write_file(t.path(), "a.rs", b"fn x() {}\n")] {
         let page = page_of(&path, &terminal_opts());
         assert!(page.contains("--surface0: #333446"), "{page}");
         assert!(page.contains(r#"code, pre, body.source { font-family: "Jetendard", "JetBrains Mono""#), "{page}");
@@ -325,7 +319,7 @@ fn terminal_colours_and_font_reach_the_page() {
 #[test]
 fn source_page_uses_the_terminal_highlighting() {
     let t = tempfile::tempdir().unwrap();
-    let page = page_of(&write(t.path(), "a.rs", b"fn main() { let s = \"x\"; }\n"), &terminal_opts());
+    let page = page_of(&write_file(t.path(), "a.rs", b"fn main() { let s = \"x\"; }\n"), &terminal_opts());
     assert!(page.contains("color:#a6e3a1;"), "{page}");
     assert!(page.contains("color:#f5c2e7;"), "{page}");
 }
@@ -333,7 +327,7 @@ fn source_page_uses_the_terminal_highlighting() {
 #[test]
 fn html_file_find_marks_follow_the_theme() {
     let t = tempfile::tempdir().unwrap();
-    let path = write(t.path(), "a.html", b"<!doctype html><html><head></head><body>x</body></html>");
+    let path = write_file(t.path(), "a.html", b"<!doctype html><html><head></head><body>x</body></html>");
     let page = page_of(&path, &terminal_opts());
     assert!(page.contains("rgba(249, 226, 175, .35)"), "{page}");
 }

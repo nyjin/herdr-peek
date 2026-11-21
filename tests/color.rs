@@ -1,9 +1,8 @@
 //! Colours as terminals answer them.
-use peek::base::color::*;
+mod common;
 
-fn rgb(hex: u32) -> Rgb {
-    Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
+use common::rgb;
+use peek::base::color::*;
 
 #[test]
 fn colour_forms() {

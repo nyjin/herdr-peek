@@ -1,21 +1,18 @@
 //! The select-to-open watcher process: one per herdr server, gone with the server. macOS only (it reads the
 //! pasteboard).
 #![cfg(target_os = "macos")]
+mod common;
+
 use std::fs;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::Child;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const PEEK: &str = env!("CARGO_BIN_EXE_peek");
-
 fn watch(state: &Path, socket: &Path) -> Child {
-    let mut cmd = Command::new(PEEK);
-    for key in ["HERDR_PANE_ID", "HERDR_BIN_PATH", "PEEK_HERDR"] {
-        cmd.env_remove(key);
-    }
-    cmd.arg("watch")
+    common::peek_command()
+        .arg("watch")
         .env("PEEK_STATE_DIR", state)
         .env("HERDR_SOCKET_PATH", socket)
         .env("PEEK_WATCH_CHECK_MS", "200")

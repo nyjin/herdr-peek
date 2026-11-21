@@ -12,7 +12,8 @@ in the pane beside it with Kitty graphics. One Rust crate; the repository root i
   - Adapters import only `base`: `unix/` (the terminal) and `mac/` (WebKit renderer, viewer, FSEvents, Keychain,
     pasteboard; macOS only). `tests/layers.rs` lists the temporary exceptions (the viewer in `mac/`). Everything
     else builds and tests on Linux too.
-- `tests/`: `cargo test`, including `tests/language.rs` (the language rule below) and `tests/layers.rs`.
+- `tests/`: `cargo test`, including `tests/language.rs` (the language rule below) and `tests/layers.rs`; shared
+  fixtures in `tests/common/`.
 - `bin/peek`: runs `target/release/peek` from the checkout.
 - `evals/`: the rendering spike and integration test records; `evals/screens/` stays local (git-ignored: real,
   partly private documents).
