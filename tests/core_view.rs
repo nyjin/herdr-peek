@@ -1,11 +1,13 @@
 //! The viewer's core methods (`core::Viewer`): each test feeds keys, replies or timers and checks the effects and
-//! the state, as `src/mac/viewer.rs` did it at the base of Task 9 (row 1, toasts, keys and find). A `Call` effect is a
-//! viewer function not in core yet.
+//! the state, as `src/mac/viewer.rs` did it at the base of Task 9 (row 1, toasts, keys, find, and the pointer
+//! scripts' turn at the lock). A `Call` effect is a viewer function not in core yet.
 use peek::base::ansi;
 use peek::base::geom::{Geometry, Viewport};
 use peek::base::input::Key;
-use peek::base::model::{Action, FindQuery, Item, Mode};
+use peek::base::model::{Action, FindQuery, Item, Mode, SelOp};
 use peek::core::history::Place;
+use peek::core::lock::{Lock, Next, RelayoutReq};
+use peek::core::pointer::Job;
 use peek::core::row1::Row1;
 use peek::core::{Call, Effect, Reply, Timer, Viewer};
 use peek::services::script;
@@ -255,3 +257,58 @@ fn the_status_row_going_clears_its_row() {
     assert_eq!(v.redraw_status(false, 6.0), vec![call(Call::Draw(6.0))]);
 }
 
+/// A hover queued on the shown page, and its script started: it holds the lock.
+fn hovering() -> (Viewer, Reply) {
+    let mut v = shown();
+    v.pointer.push(Job::Hover { x: 10.0, y: 20.0 });
+    let fx = v.next_job();
+    let [Effect::Eval(js, reply)] = fx.as_slice() else { panic!("{fx:?}") };
+    assert_eq!(js, &script::hit(10.0, 20.0));
+    assert_eq!(v.gate.lock, Lock::Pointer);
+    (v, reply.clone())
+}
+
+#[test]
+fn a_pointer_script_holds_the_lock_until_its_answer() {
+    let (mut v, reply) = hovering();
+    assert_eq!(reply, Reply::Pointer { marker: 1, job: Job::Hover { x: 10.0, y: 20.0 } });
+    // a capture meanwhile does not get the lock, and the draw that wanted it is owed; a relayout waits in it
+    assert!(!v.gate.try_take(Lock::Capture(0)));
+    v.tiles.dirty = true;
+    let req = RelayoutReq { zoom: Some(110), resize: false };
+    v.gate.request_relayout(req);
+    // the answer: the lock goes, the relayout starts, the answer is the viewer's, then what was held up
+    let answer = Some("\"file:///tmp/a.md\"".to_string());
+    let fx = v.replied(reply, answer.clone(), 30.0);
+    let job = Job::Hover { x: 10.0, y: 20.0 };
+    let start = call(Call::Start(Next::Relayout(req)));
+    assert_eq!(fx, vec![start, call(Call::Pointer(job, answer)), call(Call::PointerDone)]);
+    assert_eq!(v.gate.lock, Lock::Relayout(req));
+    // the owed draw runs, then the next script; with nothing owed the tiles around the view are fetched
+    assert_eq!(v.pointer_done(40.0), vec![call(Call::Draw(40.0)), call(Call::NextJob)]);
+    assert_eq!(v.pointer_done(50.0), vec![call(Call::PrefetchIn(40)), call(Call::NextJob)]);
+}
+
+#[test]
+fn an_answer_about_a_page_that_went_still_releases_the_lock() {
+    let (mut v, reply) = hovering();
+    peek::core::begin_page(&mut v.doc, &mut v.tiles);
+    assert_eq!(v.replied(reply, Some("null".into()), 30.0), vec![call(Call::PointerDone)]);
+    assert_eq!(v.gate.lock, Lock::Free);
+}
+
+#[test]
+fn no_pointer_script_while_the_lock_is_held_or_the_page_loads() {
+    let mut v = shown();
+    assert_eq!(v.next_job(), vec![]);
+    v.pointer.push(Job::Sel(SelOp::Text));
+    assert!(v.gate.try_take(Lock::Capture(3)));
+    assert_eq!(v.next_job(), vec![]);
+    v.gate.release();
+    v.doc.loaded = false;
+    assert_eq!(v.next_job(), vec![]);
+    v.doc.loaded = true;
+    let fx = v.next_job();
+    let reply = Reply::Pointer { marker: 1, job: Job::Sel(SelOp::Text) };
+    assert_eq!(fx, vec![Effect::Eval(script::selection(SelOp::Text), reply)]);
+}

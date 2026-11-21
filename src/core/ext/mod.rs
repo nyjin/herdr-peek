@@ -1,6 +1,8 @@
 //! `Viewer`'s methods, by concern: here row 1, the last row's toasts and status row, messages in the page area, keys
-//! and the bar's commands; `find` the find row. Each returns the effects that answer it, in order.
+//! and the bar's commands; `find` the find row; `jobs` the pointer scripts. Each returns the effects that answer it,
+//! in order.
 pub mod find;
+pub mod jobs;
 
 use super::history::Place;
 use super::row1::Row1;
@@ -91,6 +93,7 @@ impl Viewer {
         match reply {
             Reply::Find { marker, t0 } => self.found(marker, t0, answer, now_ms),
             Reply::FindClear { marker } => self.find_cleared(marker, now_ms),
+            Reply::Pointer { marker, job } => self.pointer_answered(marker, job, answer),
         }
     }
 

@@ -87,6 +87,11 @@ fn on_event(ev: Event) {
             Call::Browser => browser(),
             Call::HistoryChanged => history_changed(),
             Call::Job(j) => job(j),
+            Call::Pointer(j, reply) => pointer_answer(j, reply),
+            Call::Start(next) => start_next(Some(next)),
+            Call::PointerDone => exec(with(|v| v.core.pointer_done(now_ms()))),
+            Call::NextJob => next_job(),
+            Call::PrefetchIn(ms) => after(ms, prefetch),
             Call::Quit => quit(),
         },
     }
@@ -918,47 +923,24 @@ fn job(j: Job) {
     next_job();
 }
 
-/// Run the first waiting pointer script (it scrolls the page to its point itself), holding the lock for its eval.
-/// Never while anything else holds it or a relayout or screenshot waits in it (the holder's end calls this again),
-/// nor while a page loads; each reply, once handled, starts the next.
+/// Run the first waiting pointer script (`core::Viewer::next_job`).
 fn next_job() {
-    let next = with(|v| {
-        if !v.core.doc.loaded || v.core.pointer.jobs.is_empty() || !v.core.gate.try_take(Lock::Pointer) {
-            return None;
-        }
-        let j = v.core.pointer.next().expect("a job waits");
-        Some((v.core.doc.marker, j))
-    });
-    let Some((marker, j)) = next else { return };
-    let js = match j {
-        Job::Hover { x, y } | Job::Click { x, y } => script::hit(x, y),
-        Job::Sel(op) => script::selection(op),
-    };
-    eval(&js, move |reply| {
-        // done with the view: what waited for the lock starts
-        release();
-        // a reply about a page that has been replaced since is dropped
-        if with(|v| v.core.doc.marker == marker) {
-            match j {
-                Job::Hover { .. } => hovered(hit_href(reply)),
-                Job::Click { .. } => {
-                    // a link to a local file opens here (with history), a web address in the browser, an anchor in
-                    // the same document scrolls to it
-                    if let Some(href) = hit_href(reply) {
-                        follow(&href);
-                    }
-                }
-                Job::Sel(op) => selected(op, reply),
+    exec(with(|v| v.core.next_job()));
+}
+
+/// A pointer script's answer for the page still shown (`Call::Pointer`): a link to a local file opens here (with
+/// history), a web address in the browser, an anchor in the same document scrolls to it; a selection script's answer
+/// is drawn or copied.
+fn pointer_answer(j: Job, reply: Option<String>) {
+    match j {
+        Job::Hover { .. } => hovered(hit_href(reply)),
+        Job::Click { .. } => {
+            if let Some(href) = hit_href(reply) {
+                follow(&href);
             }
         }
-        // a draw whose missing tile waited for the script runs now; else the tiles around the view are fetched
-        if with(|v| std::mem::take(&mut v.core.tiles.dirty)) {
-            draw(now_ms());
-        } else {
-            after(40, prefetch);
-        }
-        next_job();
-    });
+        Job::Sel(op) => selected(op, reply),
+    }
 }
 
 /// A selection script's answer: the selection's new rectangles, drawn over the page, or its text, copied.

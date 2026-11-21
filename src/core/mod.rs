@@ -105,6 +105,8 @@ pub enum Reply {
     Find { marker: u64, t0: f64 },
     /// The find highlights cleared, on the page of load `marker`.
     FindClear { marker: u64 },
+    /// Pointer script `job`'s answer, for the page of load `marker`.
+    Pointer { marker: u64, job: pointer::Job },
 }
 
 /// A timer the core set, with the epoch it belongs to.
@@ -139,6 +141,16 @@ pub enum Call {
     HistoryChanged,
     /// `job(j)`: queue a pointer script.
     Job(pointer::Job),
+    /// A pointer script's answer, handled as its job says: `hovered`, `follow` or `selected`.
+    Pointer(pointer::Job, Option<String>),
+    /// What the lock let through on a release: `start_relayout` or `start_shot`.
+    Start(lock::Next),
+    /// `Viewer::pointer_done`, after the viewer has handled a pointer script's answer.
+    PointerDone,
+    /// `Viewer::next_job`, after what came before it has run.
+    NextJob,
+    /// `prefetch` after `ms` milliseconds.
+    PrefetchIn(u64),
     /// `quit()`.
     Quit,
 }
