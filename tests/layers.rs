@@ -200,7 +200,8 @@ fn the_adapter_folders_are_scanned() {
     // the driver ranks with the entry points but imports no adapter
     assert_eq!(violations("driver/sample.rs", "use crate::mac::webview::MacWebView;").len(), 1);
     assert_eq!(violations("driver/sample.rs", "use crate::unix::shm;").len(), 1);
-    assert_eq!(violations("driver/sample.rs", "use crate::{base::platform::WebView, services::script};"), Vec::<String>::new());
+    let fine = violations("driver/sample.rs", "use crate::{base::platform::WebView, services::script};");
+    assert_eq!(fine, Vec::<String>::new());
 }
 
 #[test]

@@ -1,8 +1,8 @@
-//! File change events (`notify`: FSEvents on macOS, inotify on Linux) for the shown file: its folder is watched (editors and Claude
-//! often save by writing a new file and renaming it over the old one), events are filtered to the file's name,
-//! and `on_change` runs once things have been quiet for 300 ms and the file really differs (modification time
-//! or size; a removed file counts). Events alone are not enough: FSEvents can deliver one for a write made just
-//! before the watch started.
+//! File change events (`notify`: FSEvents on macOS, inotify on Linux) for the shown file: its folder is watched
+//! (editors and Claude often save by writing a new file and renaming it over the old one), events are filtered to
+//! the file's name, and `on_change` runs once things have been quiet for 300 ms and the file really differs
+//! (modification time or size; a removed file counts). Events alone are not enough: FSEvents can deliver one for a
+//! write made just before the watch started.
 use crate::base::platform::FileWatch;
 use notify::{RecursiveMode, Watcher as _};
 use std::any::Any;

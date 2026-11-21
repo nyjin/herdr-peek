@@ -37,7 +37,8 @@ impl MainLoop for MacLoop {
 
     fn after(&self, ms: u64, f: Box<dyn FnOnce()>) {
         let f = MainOnly(f);
-        let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_millis(ms)).unwrap(), move || (f.get())());
+        let when = DispatchTime::try_from(Duration::from_millis(ms)).unwrap();
+        let _ = DispatchQueue::main().after(when, move || (f.get())());
     }
 
     fn run(&self) {
