@@ -817,3 +817,71 @@ fn a_silent_width_poll_goes_on_at_5_s_with_the_height_it_had() {
     assert_eq!(v.timer(Timer::Width { relayout, inner, since }, 5101.0), vec![]);
     assert_eq!(v.vp.doc_h, 4000.0);
 }
+
+#[test]
+fn a_relayout_overtaken_by_the_list_leaves_it_alone() {
+    // decision 8: a relayout begun for the page finds the list in its place when its width poll or its restore
+    // answers; it leaves the view, the screen and the list's text alone, lets go of the lock and owes the draw
+    let e = env();
+    for overtaken_at in ["width", "restore"] {
+        let mut v = shown(&e);
+        v.vp.view_top = 30;
+        let fx = v.act(Action::ZoomIn, 1.0);
+        let anchor = held(&v, &fx[1..]);
+        let fx = v.replied(anchor, Some("[1,0]".into()), 2.0);
+        let mut reply = held(&v, &fx[1..]);
+        if overtaken_at == "restore" {
+            let fx = v.replied(reply, Some("[375,5000]".into()), 3.0);
+            reply = held(&v, &fx);
+        }
+        let doc_h = v.vp.doc_h;
+        v.on_state(listed(&e), false, 4.0);
+        let answer = if overtaken_at == "width" { "[375,9000]" } else { "800" };
+        let fx = v.replied(reply, Some(answer.into()), 5.0);
+        assert!(!fx.iter().any(|x| matches!(x, Effect::Write(_))), "{overtaken_at}: {fx:?}");
+        assert_eq!(v.gate.lock, Lock::Free, "{overtaken_at}");
+        assert_eq!((v.vp.doc_h, v.vp.view_top), (doc_h, 30), "{overtaken_at}");
+        assert!(v.tiles.dirty, "{overtaken_at}");
+    }
+    // an open asked for before the list and measured after it does nothing
+    let mut v = viewer(&e);
+    let fx = v.open(item_at(&e.doc), Mode::Rendered, None);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    v.on_state(listed(&e), false, 1.0);
+    assert_eq!(v.measured(m.clone(), reading(G), 2.0), vec![]);
+}
+
+#[test]
+fn a_page_not_ready_in_30_s_says_so() {
+    let e = env();
+    let mut v = viewer(&e);
+    let fx = v.open(item_at(&e.doc), Mode::Rendered, None);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    v.measured(m.clone(), reading(G), 10.0);
+    v.load_started(1, Ok(()), 11.0);
+    let not_yet = Some("[false,0,0]".to_string());
+    assert_eq!(v.replied(Reply::Ready { marker: 1 }, not_yet.clone(), 30_010.0), vec![Effect::After(
+        3,
+        Timer::Ready { marker: 1 }
+    )]);
+    let fx = v.replied(Reply::Ready { marker: 1 }, not_yet, 30_011.0);
+    assert!(matches!(fx.as_slice(), [Effect::Write(s)] if s.contains("the page did not finish loading in 30 s")));
+    assert!(!v.doc.loaded);
+}
+
+#[test]
+fn a_width_poll_at_the_wrong_width_goes_on_after_5_s_with_its_last_height() {
+    let e = env();
+    let mut v = shown(&e);
+    let fx = v.act(Action::ZoomIn, 1.0);
+    let anchor = held(&v, &fx[1..]);
+    let fx = v.replied(anchor, Some("[1,0]".into()), 2.0);
+    let width = held(&v, &fx[1..]);
+    let Reply::Width { since, .. } = width else { unreachable!() };
+    // still the old width at 5 s: asked again; past 5 s: the restore, with the last answer's height
+    let fx = v.replied(width.clone(), Some("[600,4100]".into()), since + 5000.0);
+    assert!(matches!(fx.as_slice(), [Effect::After(1, _)]), "{fx:?}");
+    let fx = v.replied(width, Some("[600,4100]".into()), since + 5001.0);
+    assert!(matches!(held(&v, &fx), Reply::Restore(_)));
+    assert_eq!(v.vp.doc_h, 4100.0);
+}
