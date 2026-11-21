@@ -448,3 +448,18 @@ fn zoom_and_its_scale_change_together() {
     assert_eq!(RelayoutReq { zoom: None, resize: true }.apply_zoom(&mut vp), None);
     assert_eq!(vp.zoom, 150);
 }
+
+#[test]
+fn esc_during_refresh_clears_the_selection() {
+    // decision 6: while the rectangles are asked for again after a relayout, the selection is still there, so Esc or
+    // a click clears it (on main the emptied list read as "no selection" and they did nothing)
+    let mut sel = Selection::default();
+    sel.set_rects(vec![Rect { x: 0.0, y: 0.0, w: 10.0, h: 20.0 }]);
+    assert!(sel.begin_refresh(), "the rectangles are asked for again");
+    assert_eq!(sel.clear_job(), Some(Job::Sel(SelOp::Clear)));
+    // a second relayout before the answer asks again too
+    assert!(sel.begin_refresh());
+    // the clear's answer (no rectangles) ends the selection: nothing left to clear
+    sel.set_rects(Vec::new());
+    assert_eq!(sel.clear_job(), None);
+}

@@ -29,10 +29,10 @@ impl Selection {
         self.rects = rects;
     }
 
-    /// What Esc or a click on the page sends: the selection script's clear, when there is a selection to clear (one
-    /// with rectangles).
+    /// What Esc or a click on the page sends: the selection script's clear, when there is a selection, also while its
+    /// rectangles are asked for again (decision 6).
     pub fn clear_job(&self) -> Option<Job> {
-        (!self.rects.is_empty()).then_some(Job::Sel(SelOp::Clear))
+        self.has.then_some(Job::Sel(SelOp::Clear))
     }
 
     pub fn clear(&mut self) {

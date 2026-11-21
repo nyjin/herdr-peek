@@ -819,12 +819,7 @@ fn relayout(anchor: Option<String>, fallback: Fallback, t0: f64) {
 /// After a re-layout the selection's rectangles are stale: ask the page for them again. Until the answer the
 /// selection is not drawn, so it never shows at its old place over the new layout.
 fn refresh_selection() {
-    let had = with(|v| {
-        let had = !v.sel.rects.is_empty();
-        v.sel.begin_refresh();
-        had
-    });
-    if had {
+    if with(|v| v.sel.begin_refresh()) {
         job(Job::Sel(SelOp::Rects));
     }
 }

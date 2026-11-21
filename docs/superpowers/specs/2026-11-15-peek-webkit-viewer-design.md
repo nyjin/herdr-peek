@@ -170,7 +170,9 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
   the file's lines without line numbers), with a pasteboard mark that select to open skips, and a toast
   `● Copied to clipboard` stands for 2 s. The selection is drawn as translucent strips over the tiles in herdr's own
   selection colour; `Esc` (when neither the find row nor the `…` row is open), a click and another page take it away;
-  zoom and a pane resize keep it.
+  zoom and a pane resize keep it. Its rectangles are asked for again after a resize, a zoom or late images; until the
+  answer it is not drawn, but it is still there, and `Esc` or a click takes it away then too (changed 2026-11-21,
+  behaviour decision 6 of the layered-core design: before, the emptied rectangle list read as no selection).
 - Hovering a link shows where a click would go on the last row (the status row: a file's path, a web address, an
   `#anchor`), in an inverted pill like the toast's, at the row's left end; the page draws one row shorter meanwhile.
   A toast wins over it; while the button is held it gives way to the page; while the pointer is on that row it does
