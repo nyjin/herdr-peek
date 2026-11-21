@@ -10,6 +10,7 @@ use crate::core::choices::Choices;
 use crate::core::document::Document;
 use crate::core::history::{History, Place};
 use crate::core::last_row::{LastRow, Owner};
+use crate::core::lock::{Gate, Lock, Next, RelayoutReq};
 use crate::core::pointer::{Job, Pointer};
 use crate::core::row1::{self, Row1, Row1State};
 use crate::core::selection::Selection;
@@ -43,12 +44,9 @@ struct Viewer {
     /// The shown item, its view and title, and its loads.
     doc: Document,
     tiles: Tiles,
-    /// A capture is between its scroll and its snapshot: screenshots and pointer scripts, which scroll, wait.
-    busy: bool,
-    /// A screenshot is between its first scroll and its snapshot: captures and pointer scripts, which scroll, wait.
-    shooting: bool,
-    /// A pointer script runs (`next_job`).
-    job_running: bool,
+    /// The one lock over the web view's scroll position (`core::lock`): a capture, a pointer script, a screenshot or a
+    /// relayout holds it; a relayout or a screenshot asked for meanwhile waits in it.
+    gate: Gate,
     /// Mouse reports on the page told apart as gestures, and the pointer scripts waiting to run.
     pointer: Pointer,
     sel: Selection,
@@ -114,9 +112,7 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
             vp: Viewport { g: tty::geometry(), dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 },
             doc: Document::new(base),
             tiles: Tiles::default(),
-            busy: false,
-            shooting: false,
-            job_running: false,
+            gate: Gate::default(),
             pointer: Pointer::new(NSEvent::doubleClickInterval() * 1000.0),
             sel: Selection::default(),
             last: LastRow::default(),
@@ -446,11 +442,12 @@ fn invalidate() {
     with(|v| v.tiles.invalidate());
 }
 
-/// Put the view on screen, capturing missing tiles first. Requests while a capture or a screenshot runs are folded
-/// into one.
+/// Put the view on screen, capturing missing tiles first. Requests while a capture, a screenshot or a relayout holds
+/// the lock are folded into one, drawn when it is let go; a pointer script holding it lets the ready tiles be placed,
+/// and a missing tile waits for it (its capture would scroll the view).
 fn draw(t_key: f64) {
     let go = with(|v| {
-        if !v.doc.loaded || v.busy || v.shooting {
+        if !v.doc.loaded || !matches!(v.gate.lock, Lock::Free | Lock::Pointer) {
             v.tiles.dirty = true;
             return false;
         }
@@ -465,9 +462,16 @@ fn draw(t_key: f64) {
         v.tiles.plan(&vp, rows, FIRST_ROW)
     });
     if let Some(tile) = plan.capture {
-        with(|v| v.busy = true);
+        let taken = with(|v| {
+            let taken = v.gate.try_take(Lock::Capture(tile));
+            v.tiles.dirty |= !taken;
+            taken
+        });
+        if !taken {
+            return;
+        }
         return capture(tile, move |_| {
-            with(|v| v.busy = false);
+            release();
             draw(t_key);
             next_job();
         });
@@ -550,12 +554,12 @@ fn capture(tile: u64, done: impl FnOnce(bool) + 'static) {
     });
 }
 
-/// While idle, capture the tiles around the view (a screen above, two below) and free the ones far away. Not while
-/// the button is held: the release starts it again.
+/// While idle (nothing holds the lock), capture the tiles around the view (a screen above, two below) and free the
+/// ones far away. Not while the button is held: the release starts it again.
 fn prefetch() {
     let todo = with(|v| {
         // while the button is held its captures would hold the selection's scripts back
-        if v.busy || v.shooting || !v.doc.loaded || v.pointer.gestures.held() {
+        if v.gate.lock != Lock::Free || !v.doc.loaded || v.pointer.gestures.held() {
             return None;
         }
         let (vp, rows) = (v.vp, view_rows(v));
@@ -564,12 +568,11 @@ fn prefetch() {
         if !s.is_empty() {
             out(&s);
         }
-        plan.capture
+        plan.capture.filter(|tile| v.gate.try_take(Lock::Capture(*tile)))
     });
     if let Some(tile) = todo {
-        with(|v| v.busy = true);
         capture(tile, |_| {
-            with(|v| v.busy = false);
+            release();
             let dirty = with(|v| std::mem::replace(&mut v.tiles.dirty, false));
             if dirty {
                 draw(now_ms());
@@ -589,24 +592,85 @@ fn scroll(rows: i64, t_key: f64) {
     draw(t_key);
 }
 
-/// The pane changed size: keep the element at the top of the screen at the top.
+/// The pane changed size: keep the element at the top of the screen at the top (a relayout).
 fn resized() {
-    let loaded = with(|v| v.doc.loaded);
-    let old = with(|v| (v.vp.view_top, v.vp.doc_rows()));
-    if !loaded {
+    if !with(|v| v.doc.loaded) {
         apply_geometry();
         draw_bar();
         return;
     }
-    let (r, top_css) = with(|v| (v.r.clone(), v.vp.rows_to_css(v.vp.view_top)));
+    request_relayout(RelayoutReq { zoom: None, resize: true });
+}
+
+/// Ask for a relayout. It starts now when nothing holds the lock; else it waits, merged with the others asked for
+/// meanwhile (a resize stays asked for, the latest zoom wins), and the holder's release starts it.
+fn request_relayout(req: RelayoutReq) {
+    let next = with(|v| {
+        v.gate.request_relayout(req);
+        v.gate.start()
+    });
+    start_next(next);
+}
+
+/// Start what the lock let through (`Gate::start`, `Gate::release`): the relayout or the screenshot that waited.
+fn start_next(next: Option<Next>) {
+    match next {
+        Some(Next::Relayout(req)) => start_relayout(req),
+        Some(Next::Shot) => start_shot(),
+        None => {}
+    }
+}
+
+/// The holder lets go of the lock, and what waited in it starts. Every holder calls this when its work ends, failed
+/// or not; captures and pointer scripts do not wait in the lock, so the caller tries them again (`draw`, `prefetch`,
+/// `next_job`).
+fn release() {
+    start_next(with(|v| v.gate.release()));
+}
+
+/// A relayout the lock let through. It holds the lock from its scroll-and-anchor to its restore (`relayout`): read
+/// the element at the top of the screen, apply the new pane size and zoom, wait for the page's new width.
+fn start_relayout(req: RelayoutReq) {
+    if !with(|v| v.doc.loaded) {
+        // the page went while the relayout waited: the size and zoom apply now, and the next page is laid out with them
+        if req.resize {
+            apply_geometry();
+        }
+        if let Some(z) = req.zoom {
+            with(|v| {
+                v.vp.zoom = z;
+                v.r.set_zoom(z);
+            });
+        }
+        draw_bar();
+        release();
+        return next_job();
+    }
+    let (r, top_css, fallback) = with(|v| {
+        // the page is still at the old size and zoom while the anchor is read
+        let top_css = v.vp.rows_to_css(v.vp.view_top);
+        let fallback = match req.resize {
+            true => Fallback::Scale { top: v.vp.view_top, rows: v.vp.doc_rows() },
+            false => Fallback::Keep,
+        };
+        if let Some(z) = req.zoom {
+            v.vp.zoom = z;
+        }
+        (v.r.clone(), top_css, fallback)
+    });
     let t0 = now_ms();
     r.eval(&script::scroll_anchor(top_css), move |anchor| {
-        apply_geometry();
+        if req.resize {
+            apply_geometry();
+        }
         // with page zoom the page's own width is the frame width divided by the zoom
         let (r, inner) = with(|v| (v.r.clone(), v.vp.inner_width()));
+        if let Some(z) = req.zoom {
+            r.set_zoom(z);
+        }
         r.wait_width(inner, move |doc_h| {
             with(|v| v.vp.doc_h = doc_h);
-            relayout(anchor, Fallback::Scale { top: old.0, rows: old.1 }, t0);
+            relayout(anchor, fallback, t0);
         });
     });
 }
@@ -614,9 +678,9 @@ fn resized() {
 /// Where a relayout puts the view when the anchored element is gone.
 #[derive(Clone, Copy)]
 enum Fallback {
-    /// Where it was (a zoom).
+    /// Where it was (a zoom alone).
     Keep,
-    /// At the same share of the document (a resize): row `top` of the `rows` rows before.
+    /// At the same share of the document (a resize, with or without a zoom): row `top` of the `rows` rows before.
     Scale { top: u64, rows: u64 },
 }
 
@@ -716,29 +780,16 @@ fn close_find() {
     });
 }
 
-/// Change the page zoom, keep the element at the top of the screen at the top, remember the zoom.
+/// Change the page zoom, keep the element at the top of the screen at the top (a relayout), remember the zoom. A press
+/// steps from the zoom asked for last, which a relayout may not have applied yet.
 fn zoom(f: impl FnOnce(u32) -> u32) {
-    let (old, new) = with(|v| (v.vp.zoom, f(v.vp.zoom)));
-    if old == new || !with(|v| v.doc.loaded) {
+    let (old, loaded) = with(|v| (v.gate.zoom_asked().unwrap_or(v.vp.zoom), v.doc.loaded));
+    let new = f(old);
+    if old == new || !loaded {
         return;
     }
     let _ = state::set_zoom(new);
-    let (r, top_css) = with(|v| {
-        // the page is still at the old zoom while the anchor is read
-        let top_css = v.vp.rows_to_css(v.vp.view_top);
-        v.vp.zoom = new;
-        (v.r.clone(), top_css)
-    });
-    let t0 = now_ms();
-    r.eval(&script::scroll_anchor(top_css), move |anchor| {
-        // the width this zoom gives, whatever zoom a later press has asked for since
-        let (r, inner) = with(|v| (v.r.clone(), Viewport { zoom: new, ..v.vp }.inner_width()));
-        r.set_zoom(new);
-        r.wait_width(inner, move |doc_h| {
-            with(|v| v.vp.doc_h = doc_h);
-            relayout(anchor, Fallback::Keep, t0);
-        });
-    });
+    request_relayout(RelayoutReq { zoom: Some(new), resize: false });
 }
 
 /// The end of a re-layout (a resize or a zoom; the page has its new width): put the anchored element back at the top
@@ -758,6 +809,8 @@ fn relayout(anchor: Option<String>, fallback: Fallback, t0: f64) {
         message(&[]);
         draw_bar();
         log(serde_json::json!({"ev": "relayout", "ms": now_ms() - t0}));
+        // done with the view: what waited for the lock starts, and the selection's script may run
+        release();
         refresh_selection();
         draw(t0);
     });
@@ -776,19 +829,28 @@ fn refresh_selection() {
     }
 }
 
-/// The screen as a PNG under `screenshots/`, copied to the clipboard; a toast says where it went. A capture or
-/// another screenshot between its scroll and its snapshot goes first (the scrolls would mix), and no capture starts
-/// until this one is taken (`shooting`).
+/// The screen as a PNG under `screenshots/`, copied to the clipboard; a toast says where it went. It holds the lock
+/// from its line probe to its snapshot: it waits its turn behind whatever holds it (the scrolls would mix), each
+/// request its own screenshot, and nothing else scrolls the view until it is taken.
 fn screenshot() {
-    let (loaded, wait) = with(|v| (v.doc.loaded, v.busy || v.shooting));
-    if !loaded {
-        return;
-    }
-    if wait {
-        return after(10, screenshot);
+    let next = with(|v| {
+        if !v.doc.loaded {
+            return None;
+        }
+        v.gate.request_shot();
+        v.gate.start()
+    });
+    start_next(next);
+}
+
+/// A screenshot the lock let through.
+fn start_shot() {
+    if !with(|v| v.doc.loaded) {
+        // the page went while the screenshot waited (on main the waiting screenshot gave up then too)
+        release();
+        return next_job();
     }
     let (r, top_css, h_css, doc) = with(|v| {
-        v.shooting = true;
         let doc = v.doc.file_name("");
         (v.r.clone(), v.vp.rows_to_css(v.vp.view_top), v.vp.rows_to_css(view_rows(v) as u64), doc)
     });
@@ -802,7 +864,7 @@ fn screenshot() {
         let (r, path) = with(|v| (v.r.clone(), v.doc.base.join("screenshots").join(name.replace('/', "_"))));
         let shown = path.clone();
         r.snapshot_png(top_css, h_css, path, move |res| {
-            with(|v| v.shooting = false);
+            release();
             match res {
                 Ok(()) => {
                     let copied = super::clipboard::copy_png(&shown).is_ok();
@@ -890,16 +952,15 @@ fn job(j: Job) {
     next_job();
 }
 
-/// Run the first waiting pointer script (it scrolls the page to its point itself). Never while another runs or a
-/// capture or screenshot is between its scroll and its snapshot (their ends call this again), nor while a page
-/// loads; each reply, once handled, starts the next.
+/// Run the first waiting pointer script (it scrolls the page to its point itself), holding the lock for its eval.
+/// Never while anything else holds it or a relayout or screenshot waits in it (the holder's end calls this again),
+/// nor while a page loads; each reply, once handled, starts the next.
 fn next_job() {
     let next = with(|v| {
-        if v.job_running || v.busy || v.shooting || !v.doc.loaded {
+        if !v.doc.loaded || v.pointer.jobs.is_empty() || !v.gate.try_take(Lock::Pointer) {
             return None;
         }
-        let j = v.pointer.next()?;
-        v.job_running = true;
+        let j = v.pointer.next().expect("a job waits");
         Some((v.r.clone(), v.doc.marker, j))
     });
     let Some((r, marker, j)) = next else { return };
@@ -908,12 +969,10 @@ fn next_job() {
         Job::Sel(op) => script::selection(op),
     };
     r.eval(&js, move |reply| {
+        // done with the view: what waited for the lock starts
+        release();
         // a reply about a page that has been replaced since is dropped
-        let current = with(|v| {
-            v.job_running = false;
-            v.doc.marker == marker
-        });
-        if current {
+        if with(|v| v.doc.marker == marker) {
             match j {
                 Job::Hover { .. } => hovered(hit_href(reply)),
                 Job::Click { .. } => {
@@ -925,6 +984,12 @@ fn next_job() {
                 }
                 Job::Sel(op) => selected(op, reply),
             }
+        }
+        // a draw whose missing tile waited for the script runs now; else the tiles around the view are fetched
+        if with(|v| std::mem::take(&mut v.tiles.dirty)) {
+            draw(now_ms());
+        } else {
+            after(40, prefetch);
         }
         next_job();
     });

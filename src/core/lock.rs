@@ -11,7 +11,8 @@ pub enum Lock {
     Capture(u64),
     Pointer,
     Shot,
-    Relayout,
+    /// A relayout, doing what this request asked for.
+    Relayout(RelayoutReq),
 }
 
 /// A relayout asked for: a new page zoom, a new pane size, or both.
@@ -79,7 +80,7 @@ impl Gate {
             return None;
         }
         if let Some(req) = self.relayout.take() {
-            self.lock = Lock::Relayout;
+            self.lock = Lock::Relayout(req);
             return Some(Next::Relayout(req));
         }
         if self.shots > 0 {
@@ -88,6 +89,16 @@ impl Gate {
             return Some(Next::Shot);
         }
         None
+    }
+
+    /// The zoom asked for last: the waiting relayout's, else the running one's; `None` when no relayout asks for one
+    /// (the viewport's zoom is then the one). A zoom press steps from it, so presses made while a relayout runs add up.
+    pub fn zoom_asked(&self) -> Option<u32> {
+        let running = match self.lock {
+            Lock::Relayout(req) => req.zoom,
+            _ => None,
+        };
+        self.relayout.and_then(|req| req.zoom).or(running)
     }
 
     /// The holder lets go of the lock, and what waits starts (`start`): captures and pointer scripts resume after,

@@ -162,7 +162,7 @@ fn lock_queues_relayouts_merging_them_latest_zoom_wins() {
     assert_eq!(gate.relayout, Some(RelayoutReq { zoom: Some(120), resize: true }));
     // the release starts the one merged relayout, which holds the lock in turn
     assert_eq!(gate.release(), Some(Next::Relayout(RelayoutReq { zoom: Some(120), resize: true })));
-    assert_eq!((gate.lock, gate.relayout), (Lock::Relayout, None));
+    assert_eq!((gate.lock, gate.relayout), (Lock::Relayout(RelayoutReq { zoom: Some(120), resize: true }), None));
     assert_eq!(gate.start(), None, "the relayout holds the lock");
     assert_eq!(gate.release(), None);
     assert_eq!(gate.lock, Lock::Free);
@@ -194,7 +194,7 @@ fn released_lock_starts_relayout_before_shot() {
     assert_eq!(gate.lock, Lock::Free);
     // the same for a relayout asked for while nothing holds the lock
     gate.request_relayout(RelayoutReq { zoom: None, resize: true });
-    assert!(!gate.try_take(Lock::Relayout));
+    assert!(!gate.try_take(Lock::Relayout(RelayoutReq { zoom: None, resize: true })));
     assert_eq!(gate.start(), Some(Next::Relayout(RelayoutReq { zoom: None, resize: true })));
     assert_eq!(gate.release(), None, "one request, one relayout");
     assert_eq!(gate.start(), None, "nothing waits");
@@ -363,4 +363,69 @@ fn a_page_moves_marker_and_generation_a_relayout_only_the_generation() {
     tiles.invalidate();
     assert_eq!((doc.marker, tiles.generation), (1, 2), "a relayout keeps the load's marker");
     assert!(tiles.ready.is_empty());
+}
+
+#[test]
+fn resize_during_capture_waits_for_the_lock() {
+    // decision 5: a resize (or a zoom) takes the lock too; asked for while a capture holds it, it starts on release
+    let mut gate = Gate::default();
+    assert!(gate.try_take(Lock::Capture(2)));
+    gate.request_relayout(RelayoutReq { zoom: None, resize: true });
+    assert_eq!(gate.start(), None, "the capture holds the lock");
+    assert_eq!(gate.lock, Lock::Capture(2));
+    let req = RelayoutReq { zoom: None, resize: true };
+    assert_eq!(gate.release(), Some(Next::Relayout(req)));
+    assert_eq!(gate.lock, Lock::Relayout(req));
+    // the relayout holds it from its scroll-and-anchor to its restore: captures and pointer scripts wait
+    assert!(!gate.try_take(Lock::Capture(0)) && !gate.try_take(Lock::Pointer));
+    assert_eq!(gate.release(), None);
+}
+
+#[test]
+fn a_pointer_script_holds_the_lock_for_captures_and_screenshots() {
+    // decision 5: a pointer script scrolls the web view for its eval, so a capture and a screenshot wait for it
+    // (on main only a capture or a screenshot held the view)
+    let mut gate = Gate::default();
+    assert!(gate.try_take(Lock::Pointer));
+    assert!(!gate.try_take(Lock::Capture(0)), "a capture waits for the pointer script");
+    gate.request_shot();
+    assert_eq!(gate.start(), None, "so does a screenshot");
+    assert_eq!(gate.release(), Some(Next::Shot));
+    assert_eq!(gate.release(), None);
+    assert!(gate.try_take(Lock::Capture(0)));
+}
+
+#[test]
+fn a_waiting_relayout_or_screenshot_goes_before_the_next_capture_or_pointer_script() {
+    // decision 5: on main a polling screenshot could lose the race to a capture started from the previous capture's
+    // callback; now what waits starts on the release, before the capture or pointer script tried next
+    let mut gate = Gate::default();
+    assert!(gate.try_take(Lock::Capture(0)));
+    gate.request_shot();
+    assert_eq!(gate.release(), Some(Next::Shot), "the release itself starts the screenshot");
+    assert!(!gate.try_take(Lock::Capture(1)) && !gate.try_take(Lock::Pointer));
+    assert_eq!(gate.release(), None);
+    assert!(gate.try_take(Lock::Pointer));
+    gate.request_relayout(RelayoutReq { zoom: Some(110), resize: false });
+    assert_eq!(gate.release(), Some(Next::Relayout(RelayoutReq { zoom: Some(110), resize: false })));
+    assert!(!gate.try_take(Lock::Capture(1)) && !gate.try_take(Lock::Pointer));
+}
+
+#[test]
+fn zoom_presses_step_from_the_zoom_last_asked_for() {
+    // `+` three times quickly: each press steps from the zoom asked for last (waiting, else running), not from the
+    // viewport's, which changes only when the relayout applies it; the presses merge, the latest zoom wins
+    let mut gate = Gate::default();
+    assert_eq!(gate.zoom_asked(), None);
+    gate.request_relayout(RelayoutReq { zoom: Some(110), resize: false });
+    assert_eq!(gate.start(), Some(Next::Relayout(RelayoutReq { zoom: Some(110), resize: false })));
+    assert_eq!(gate.zoom_asked(), Some(110), "the running relayout's");
+    gate.request_relayout(RelayoutReq { zoom: Some(120), resize: false });
+    assert_eq!(gate.zoom_asked(), Some(120), "the waiting one's");
+    gate.request_relayout(RelayoutReq { zoom: Some(130), resize: false });
+    gate.request_relayout(RelayoutReq { zoom: None, resize: true });
+    assert_eq!(gate.zoom_asked(), Some(130), "a resize keeps the zoom asked for");
+    assert_eq!(gate.release(), Some(Next::Relayout(RelayoutReq { zoom: Some(130), resize: true })));
+    assert_eq!(gate.release(), None);
+    assert_eq!(gate.zoom_asked(), None, "applied: the viewport's zoom is the one");
 }

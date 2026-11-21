@@ -175,10 +175,19 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
   `#anchor`), in an inverted pill like the toast's, at the row's left end; the page draws one row shorter meanwhile.
   A toast wins over it; while the button is held it gives way to the page; while the pointer is on that row it does
   not change, and a click there follows the link it shows.
-- Pointer scripts (hit tests, selection) run one at a time, and never between a capture's or a screenshot's scroll
-  and its snapshot. A capture and a screenshot keep out of each other's way the same way: a screenshot waits for a
-  capture under way, and no capture starts from a screenshot's first scroll until its snapshot is taken (WebKit takes
-  a snapshot wherever the page was last scrolled to).
+- One lock covers the web view's scroll position (WebKit takes a snapshot wherever the page was last scrolled to).
+  Whatever scrolls the view for a result holds it for its whole span:
+  - a capture, from its probe to its snapshot;
+  - a pointer script (hit test, selection), for its eval;
+  - a screenshot, from its line probe to its snapshot;
+  - a relayout (a resize or a zoom), from its scroll-and-anchor to its restore.
+
+  Anything else that needs it waits; nothing is dropped. Resizes and zooms asked for meanwhile merge into one
+  relayout (the latest zoom wins), each screenshot asked for takes its turn, and a waiting relayout or screenshot
+  starts on the release, before the next capture or pointer script. Pointer scripts run one at a time and keep their
+  coalescing. Tiles already captured are still placed while a pointer script runs (changed 2026-11-21, behaviour
+  decision 5 of the layered-core design: until then a pointer script did not hold the view, relayouts took no lock,
+  and a polling screenshot could lose its turn to the next capture).
 - Default keys: `j`/`k`/↑/↓ a few lines, `space`/`b`/PgDn/PgUp a screen, `g`/`G` top/bottom, `/` find (keys on the
   find row: "Top bar"), `r` reload, `v` rendered/source (was `t` until 2026-11-17), `+`/`-`/`0` zoom in/out/reset,
   `s` screenshot, `o` open in browser, `h`/Backspace back, `q` close.
@@ -218,7 +227,8 @@ file.
 ## Zoom
 
 `pageZoom`, 50-200 % in 10 % steps, remembered in the state folder; the element at the top of the screen stays at the
-top. Measured re-layout 38-40 ms plus capture.
+top. Measured re-layout 38-40 ms plus capture. Each press steps from the zoom asked for last; presses made while a
+relayout runs merge into the next one, so `+` pressed three times quickly lays out twice (at 110 % and then 130 %).
 
 At zoom Z % one CSS px is Z / 100 view points, while scroll positions, the document's height and client rects stay in
 CSS px: every conversion between device px (or rows) and CSS px uses the device pixel ratio × the zoom (fixed
