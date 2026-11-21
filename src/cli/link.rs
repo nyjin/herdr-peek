@@ -7,18 +7,13 @@ use crate::base::model::{classify, Action, Item, Mode, Target, ViewState};
 use crate::base::text::is_web_address;
 use crate::services::resolve::{self, Context};
 use crate::services::select::{self, Screen};
+use crate::base::platform::Opener;
+use crate::portable::opener::CommandOpener;
 use crate::services::{herdr, state};
-use std::fs::{self, OpenOptions};
+use crate::unix::lock::SourceLock;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-/// How long a click waits for another click on the same pane to finish opening the viewer.
-const LOCK_WAIT: Duration = Duration::from_secs(10);
-/// A lock this old was left by a killed process.
-const LOCK_STALE: Duration = Duration::from_secs(15);
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Classify and resolve the clicked text from pane `pane`, write the state, open the viewer if needed.
 pub fn run_link(clicked: &str, pane: &str) -> io::Result<()> {
@@ -31,7 +26,7 @@ pub fn run_link(clicked: &str, pane: &str) -> io::Result<()> {
     let items = match classify(clicked) {
         // A web address that only looks like a file (…/blob/main/README.md) goes to the browser.
         Target::Path { text, .. } if is_web_address(&text) => {
-            return open_in_browser(&text);
+            return CommandOpener::from_env().open(&text);
         }
         Target::Path { text, line } => {
             let ctx = context(&herdr::pane_get(pane)?);
@@ -124,15 +119,6 @@ fn label(path: &Path, home: &Path) -> String {
     }
 }
 
-/// `$PEEK_OPEN` (split on whitespace) or `open`, with the address.
-fn open_in_browser(url: &str) -> io::Result<()> {
-    let words: Vec<String> = match std::env::var("PEEK_OPEN") {
-        Ok(v) if !v.trim().is_empty() => v.split_whitespace().map(String::from).collect(),
-        _ => vec!["open".into()],
-    };
-    Command::new(&words[0]).args(&words[1..]).arg(url).status().map(|_| ())
-}
-
 fn show(source: &str, items: Vec<Item>) -> io::Result<()> {
     let prev = state::read_state(source);
     let st = ViewState {
@@ -144,7 +130,7 @@ fn show(source: &str, items: Vec<Item>) -> io::Result<()> {
     state::write_state(source, &st)?;
     // Check and open under the lock, and record the new pane before letting go, so a click right behind this one
     // sees the viewer and does not open a second one.
-    let _lock = SourceLock::take(source);
+    let _lock = SourceLock::take(&state::state_file(source, ".lock"));
     if let Some(viewer) = state::viewer_of(source) {
         if herdr::pane_ids()?.contains(&viewer) {
             return Ok(());
@@ -158,40 +144,4 @@ fn show(source: &str, items: Vec<Item>) -> io::Result<()> {
 fn next_seq(prev: Option<&ViewState>) -> u128 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     prev.map_or(now, |p| now.max(p.seq + 1))
-}
-
-/// An `O_EXCL` file per source pane that serialises check-and-open; removed when dropped. Waits up to
-/// `LOCK_WAIT`, then goes on without it rather than lose the click.
-struct SourceLock(Option<PathBuf>);
-
-impl SourceLock {
-    fn take(source: &str) -> Self {
-        let path = state::state_file(source, ".lock");
-        let deadline = Instant::now() + LOCK_WAIT;
-        loop {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return SourceLock(Some(path)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    let age = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-                    if age.is_some_and(|a| a > LOCK_STALE) {
-                        let _ = fs::remove_file(&path);
-                        continue;
-                    }
-                }
-                Err(_) => return SourceLock(None),
-            }
-            if Instant::now() > deadline {
-                return SourceLock(None);
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
-}
-
-impl Drop for SourceLock {
-    fn drop(&mut self) {
-        if let Some(path) = &self.0 {
-            let _ = fs::remove_file(path);
-        }
-    }
 }

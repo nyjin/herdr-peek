@@ -58,7 +58,7 @@ struct Viewer {
     theme: ThemeState,
     history: History,
     choices: Choices,
-    watcher: Option<super::watch::Watcher>,
+    watcher: Option<crate::portable::watch::Watcher>,
     log: Option<File>,
 }
 
@@ -329,7 +329,7 @@ fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
         let opts = with(|v| page_options(v, item.line));
         let built = page::build(&Doc::File(path.clone()), &opts);
         let watched = path.clone();
-        let w = super::watch::watch(&path, move || {
+        let w = crate::portable::watch::watch(&path, move || {
             let p = watched.clone();
             DispatchQueue::main().exec_async(move || file_changed(&p));
         });

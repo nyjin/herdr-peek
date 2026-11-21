@@ -186,6 +186,18 @@ fn layer_map_covers_every_source_file() {
 }
 
 #[test]
+fn the_adapter_folders_are_scanned() {
+    let (_, files) = src();
+    for dir in ["mac/", "unix/", "portable/"] {
+        assert!(files.iter().any(|f| f.starts_with(dir)), "no source file under src/{dir}");
+    }
+    // a portable adapter imports only `base` and its own folder
+    assert_eq!(violations("portable/sample.rs", "use crate::services::state;").len(), 1);
+    assert_eq!(violations("portable/sample.rs", "use crate::unix::tty;").len(), 1);
+    assert_eq!(violations("portable/sample.rs", "use crate::base::platform::Opener;"), Vec::<String>::new());
+}
+
+#[test]
 fn a_planted_upward_import_is_caught() {
     let found = violations("base/sample.rs", "use std::fmt;\n\nuse crate::services::page;\n");
     assert_eq!(found.len(), 1, "{found:?}");

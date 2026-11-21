@@ -1,5 +1,5 @@
-//! File change events: a burst of saves (including a save by rename) becomes one callback.
-#![cfg(target_os = "macos")]
+//! File change events (`portable::watch`, on `notify`: FSEvents on macOS, inotify on Linux): a burst of saves
+//! (including a save by rename) becomes one callback.
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +11,7 @@ fn burst_of_saves_is_one_change() {
     std::fs::write(&file, "one").unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
     let h = hits.clone();
-    let _w = peek::mac::watch::watch(&file, move || {
+    let _w = peek::portable::watch::watch(&file, move || {
         h.fetch_add(1, Ordering::SeqCst);
     })
     .unwrap();
@@ -32,7 +32,7 @@ fn other_files_in_the_folder_are_ignored() {
     std::fs::write(&file, "one").unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
     let h = hits.clone();
-    let _w = peek::mac::watch::watch(&file, move || {
+    let _w = peek::portable::watch::watch(&file, move || {
         h.fetch_add(1, Ordering::SeqCst);
     })
     .unwrap();

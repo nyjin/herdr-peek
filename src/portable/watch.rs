@@ -1,9 +1,11 @@
-//! File change events (FSEvents through `notify`) for the shown file: its folder is watched (editors and Claude
+//! File change events (`notify`: FSEvents on macOS, inotify on Linux) for the shown file: its folder is watched (editors and Claude
 //! often save by writing a new file and renaming it over the old one), events are filtered to the file's name,
 //! and `on_change` runs once things have been quiet for 300 ms and the file really differs (modification time
 //! or size; a removed file counts). Events alone are not enough: FSEvents can deliver one for a write made just
 //! before the watch started.
+use crate::base::platform::FileWatch;
 use notify::{RecursiveMode, Watcher as _};
+use std::any::Any;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,4 +73,16 @@ pub fn watch(path: &Path, on_change: impl Fn() + Send + 'static) -> io::Result<W
         }
     });
     Ok(Watcher { _inner: inner, stop })
+}
+
+/// `watch` behind `base::platform::FileWatch`.
+pub struct NotifyWatch;
+
+impl FileWatch for NotifyWatch {
+    fn watch(&self, path: &Path, on_change: Box<dyn Fn() + Send>) -> Box<dyn Any> {
+        match watch(path, on_change) {
+            Ok(w) => Box::new(w),
+            Err(_) => Box::new(()),
+        }
+    }
 }

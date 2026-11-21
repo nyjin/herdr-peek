@@ -11,11 +11,10 @@
 //! stops answering, or when the peek binary is replaced (the next peek run starts the new one).
 use crate::base::platform::Clipboard;
 use crate::services::state;
+use crate::unix::{lock::try_lock, socket};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -87,7 +86,7 @@ pub fn run(clip: &impl Clipboard, mut on_select: impl FnMut(&str) -> io::Result<
         }
         if Instant::now() >= next_check {
             next_check = Instant::now() + every;
-            misses = if UnixStream::connect(&socket).is_ok() { 0 } else { misses + 1 };
+            misses = if socket::answers(&socket) { 0 } else { misses + 1 };
             if misses >= MISSES {
                 log.line("herdr server gone; exiting");
                 return Ok(());
@@ -138,17 +137,6 @@ pub fn lock_path(socket: &Path) -> PathBuf {
     let hash = Sha256::digest(socket.as_os_str().as_encoded_bytes());
     let hex: String = hash.iter().take(6).map(|b| format!("{b:02x}")).collect();
     state::state_dir().join(format!("watch-{hex}.lock"))
-}
-
-/// An exclusive `flock` on `path`, held while the returned file is open; `None` when another process holds it.
-pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let file = OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
-    // SAFETY: flock(2) on a descriptor this function owns; no pointers.
-    let held = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-    Ok(held.then_some(file))
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {

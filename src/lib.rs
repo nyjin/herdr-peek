@@ -9,6 +9,7 @@
 pub mod base;
 pub mod cli;
 pub mod core;
+pub mod portable;
 pub mod services;
 
 #[cfg(unix)]
