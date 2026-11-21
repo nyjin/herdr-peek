@@ -348,6 +348,23 @@ Anything else that falls out of the new model and is not listed is a regression.
     disk, uncopied); a failed relayout step goes on as if it had answered nothing (no anchor: the fallback's place), so
     the new size and zoom still apply.
 
+Ruled while it was built, outside decisions 1-11 (each a `fix:` commit with a test, unless said otherwise):
+
+- **Signals quit as `q` does** (Task 8, ruling A). SIGINT, SIGTERM and SIGHUP set a flag the input thread turns into
+  the quit, which restores the terminal; if the viewer is stuck, a fallback restores it and exits 500 ms later with
+  128 + the signal. Before, a signal ended the viewer with the terminal raw and mouse reporting on.
+- **A panic on the main thread restores the terminal** (Task 8): the panic hook writes the leave sequence and drops
+  the raw-mode guard. A panic on another thread leaves the terminal alone, as before.
+- **A ready poll or a late-image watch for a page that went stops**, by its load marker (Task 11, under decision 8).
+  Before, a poll for a replaced page went on, and its "did not finish loading" could be written over the newer page.
+- **A burst of input over 4 KiB is read whole** (`604d7d5`). The terminal was read through the buffered stdin, which
+  handed back 4096 bytes and kept the rest (a mouse release, say) unseen by the next poll until more input came.
+- **A script answer that is not a string reads as no answer** (`a7b4162`), as a failed eval does. Before, a number or
+  an object ended the viewer; nothing sent one until the first nudge.
+- **A zoom under the choice list does nothing, as on main** (the final review, Important 1). For a while the branch let
+  `+`, `-` and `0` under the list save the preference and apply the zoom; `f1c289f` restores main. A relayout already
+  waiting when the list shows still applies its size and zoom, for the next page (decision 8's second rule).
+
 ## Duplication to remove (beyond the goals list)
 
 - herdr: `pane_ids` as `panes().map(..)`, and one status check (D30).

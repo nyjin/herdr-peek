@@ -93,7 +93,9 @@ the binary is built in the checkout with `cargo build --release`.
 2. `peek link` classifies the text, resolves a path (below) or keeps the URL, writes the state file and opens the
    viewer pane if the source pane has none. Focus stays on Claude.
 3. The viewer sees the state change, shows `Loading <name> ...` as terminal text, builds the page, loads it in the
-   hidden WebKit view, captures and shows it. Keys and clicks that arrive before the page is ready wait for it.
+   hidden WebKit view, captures and shows it. A scroll key pressed before the page is ready is undone: the load puts
+   the view where the page opens (its line, or the position a reload or Back keeps). Clicks and hovers on a page still
+   loading are dropped. Both were so before the layers too.
 
 Inside the viewer (since 2026-11-22): `driver::run` starts the core (`core::Viewer`) on the platform's main loop. What
 happens is an `Event`: the start, terminal input (with the time it was read), a new pane size, a new state, a file
@@ -298,8 +300,9 @@ draws one row shorter while the toast stands. No herdr notification (user reques
 
 ## Open in browser
 
-A local document: write its page with absolute `file://` references to `browser/` and run `open`. A PR view:
-open the original URL.
+A local document: write its page with absolute `file://` references to `browser/` and hand it to the opener
+(`$PEEK_OPEN`, else `open`; the opener since 2026-11-21, behaviour decision 4 of the layered-core design). A PR view:
+open the original URL the same way.
 
 ## File changes
 
@@ -555,8 +558,10 @@ adapters behind traits.
   1 (two row rules, "Showing it in the pane"), 2 (one skip list, "Find"), 3 (the zoom changes with the web view's,
   "Zoom"), 4 (`$PEEK_OPEN` in the viewer too, "Input"), 5 (one lock that queues, "Input"), 6 (an explicit "has a
   selection", "Input"), 7-9 (the choice list, "Path resolution"), 10 (row-1 switches forget the hovered item, "Top
-  bar") and 11 (a held page-script answer is nudged, 5 s of silence fails the step, "Input"). Each came as its own
-  `fix:` commit with a test. Outside that list, signals now quit as `q` does ("Input"), ruled while it was built.
+  bar") and 11 (a held page-script answer is nudged, 5 s of silence fails the step, "Input"). Decisions 2-9 and 11
+  came as `fix:` commits with tests; 1 changed nothing, and 10 landed with the `Row1` refactor. What was ruled outside
+  that list while it was built (signals quit as `q` does, among others) is listed in that design's "Behaviour
+  decisions".
 - The core has no platform call, global or clock, so the viewer's rules have unit tests ("Tests"). Each change to the
   viewer's wiring was also run in a pty against the commit before; Checkpoint A, a scripted run in a herdr tab, is in
   `evals/results.md`.
