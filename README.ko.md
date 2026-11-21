@@ -117,7 +117,7 @@ peek은 2026-11-17까지 [nyjin/herdr-skills](https://github.com/nyjin/herdr-ski
 
 ## 구성
 
-- `src/`: 계층으로 나뉜 크레이트 하나입니다. 각 계층은 자기 계층과 그 아래 계층만 가져다 씁니다(`tests/layers.rs`가 검사). `base/`(데이터 타입, 순수 함수, 플랫폼 트레이트), `services/`(페이지, 테마, 페이지 스크립트, 가져오기, 경로 찾기, 선택해서 열기, 상태, herdr 호출), `core/`(뷰어의 상태와 규칙, 플랫폼 없이 테스트됨), 그리고 진입점인 `main.rs`, `cli/`, `driver/`(뷰어의 루프)가 있습니다. 어댑터가 플랫폼 트레이트를 구현합니다. `unix/`(터미널, 공유 메모리, 잠금)와 `portable/`(파일 감시, 여는 프로그램)은 어디서나 빌드·테스트되고, `mac/`(WebKit 뷰, 메인 루프, 키체인, 클립보드)은 macOS가 필요합니다.
+- `src/`: 계층으로 나뉜 크레이트 하나입니다. 각 계층은 자기 계층과 그 아래 계층만 가져다 씁니다(`tests/layers.rs`가 검사). `base/`(데이터 타입, 순수 함수, 플랫폼 트레이트), `services/`(페이지, 테마, 페이지 스크립트, PR 받아 오기, 경로 찾기, 선택해서 열기, 상태, herdr 호출), `core/`(뷰어의 상태와 규칙, 플랫폼 없이 테스트됨), 그리고 진입점인 `main.rs`, `cli/`, `driver/`(뷰어의 루프)가 있습니다. 어댑터가 플랫폼 트레이트를 구현합니다. `unix/`(터미널, 공유 메모리, 잠금)와 `portable/`(파일 감시, 브라우저로 열기)은 어디서나 빌드·테스트되고, `mac/`(WebKit 뷰, 메인 루프, 키체인, 클립보드)은 macOS가 필요합니다.
 - `bin/peek`: 이 체크아웃에서 빌드한 바이너리를 실행합니다.
 - 릴리스: `.releaserc.json`, `.github/workflows/release.yml`, `scripts/set-version.sh`(`CLAUDE.md`의 "Releases").
 - `tests/`: `cargo test`. 저장소가 `*.ko.md`와 테스트 밖에서 영어인지도 검사합니다.

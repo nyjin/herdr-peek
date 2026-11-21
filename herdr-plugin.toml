@@ -27,8 +27,8 @@ id = "select-to-open"
 title = "peek: select to open on/off"
 command = ["bin/peek", "action", "select-to-open"]
 
-# One action per viewer command (Action::ALL in src/base/model.rs, run by src/cli/link.rs), so each can be bound to a
-# key; from the viewer pane or its Claude pane.
+# One action per viewer command (Action::COMMANDS in src/base/model.rs; `peek action` in src/cli/link.rs writes it to
+# the state file), so each can be bound to a key; from the viewer pane or its Claude pane.
 [[actions]]
 id = "toggle-view"
 title = "peek: toggle rendered/source"

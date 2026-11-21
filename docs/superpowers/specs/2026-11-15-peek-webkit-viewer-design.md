@@ -186,7 +186,7 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
   it. The pixel becomes a document point (CSS px: device px / (device pixel ratio × page zoom), plus the view's top);
   peek's hit script scrolls that point into the web view and takes `elementFromPoint(...).closest('a')`. A local file
   opens in the same viewer and pushes history; a web address goes to `$PEEK_OPEN`, else `open` (as do `o` and
-  `peek link`'s web addresses; the viewer honours `$PEEK_OPEN` since 2026-11-22, behaviour decision 4 of the
+  `peek link`'s web addresses; the viewer honours `$PEEK_OPEN` since 2026-11-21, behaviour decision 4 of the
   layered-core design); `#anchor` scrolls.
 - A drag selects from the press to the pointer; a double-click selects a word (`Intl.Segmenter`, Korean included; at
   a word's end, that word). Releasing copies the rendered text as plain text, as Safari copies it (the source view:
@@ -303,9 +303,8 @@ open the original URL.
 
 ## File changes
 
-Subscribe to file change events (`notify`: FSEvents on macOS, inotify on Linux; FSEvents directly until 2026-11-21)
-for the shown file's folder; react to the file (writes, atomic renames). Debounce 300 ms; reload and keep the reading
-position.
+Subscribe to file change events (`notify`: FSEvents on macOS, inotify on Linux) for the shown file's folder; react to
+the file (writes, atomic renames). Debounce 300 ms; reload and keep the reading position.
 
 ## GitHub PR
 
