@@ -1,5 +1,5 @@
 //! File kinds by name and extension.
-use peek::base::filekind::{kind_of, FileKind};
+use peek::services::filekind::{kind_of, FileKind};
 use std::path::Path;
 
 #[test]

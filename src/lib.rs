@@ -12,6 +12,7 @@ pub mod page;
 pub mod resolve;
 pub mod script;
 pub mod select;
+pub mod services;
 pub mod state;
 pub mod term;
 pub mod theme;

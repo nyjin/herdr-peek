@@ -1,9 +1,9 @@
 //! The page the viewer loads: markdown, source, image, SVG, HTML or fetched content in peek's template (theme,
 //! font size, CSP, find highlight styles). (Task 3)
 use crate::base::color::Rgb;
-use crate::base::filekind::{kind_of, syntax_for, FileKind, SYNTAXES};
 use crate::base::model::{Fetched, Mode};
 use crate::base::text::esc;
+use crate::services::filekind::{kind_of, syntax_for, FileKind, SYNTAXES};
 use crate::theme::{css_code_fonts, PageTheme};
 use pulldown_cmark::{html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::{Captures, Regex};

@@ -2,7 +2,6 @@
 //! layers above it (services, the viewer, the entry points); they and the platform modules build on it.
 pub mod ansi;
 pub mod color;
-pub mod filekind;
 pub mod fsutil;
 pub mod geom;
 pub mod input;
