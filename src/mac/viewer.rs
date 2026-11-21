@@ -715,19 +715,25 @@ enum Fallback {
 fn act(action: Action) {
     let place = with(|v| Place::current(&v.doc, &v.vp));
     match action {
-        // Reload reads the terminal's colours and Ghostty's font again first.
-        Action::Reload => ask_terminal(move || match place {
-            Some(Place { item, top, .. }) if item.path.is_none() && item.url.is_some() => {
-                // fetched again without `open_now`: the list, if it stood, is done as well (decision 9)
-                with(|v| {
-                    choices::page_opens(&mut v.choices, &mut v.doc, Some(top));
-                    v.doc.begin_open();
-                });
-                fetch_link(item.url.unwrap(), true)
-            }
-            Some(p) => open(p.item, p.mode, Some(p.top)),
-            None => {}
-        }),
+        // Reload reads the terminal's colours and Ghostty's font again first. Its open is asked for at the press: an
+        // open or the list asked for during that wait makes it stale (decision 8).
+        Action::Reload => {
+            let token = with(|v| v.doc.begin_open());
+            ask_terminal(move || {
+                if with(|v| v.doc.asked != token) {
+                    return;
+                }
+                match place {
+                    Some(Place { item, top, .. }) if item.path.is_none() && item.url.is_some() => {
+                        // fetched again without `open_now`: the list, if it stood, is done as well (decision 9)
+                        with(|v| choices::page_opens(&mut v.choices, &mut v.doc, Some(top)));
+                        fetch_link(item.url.unwrap(), true)
+                    }
+                    Some(p) => open(p.item, p.mode, Some(p.top)),
+                    None => {}
+                }
+            })
+        }
         Action::Toggle => {
             if let Some(p) = place {
                 open(p.item, if p.mode == Mode::Rendered { Mode::Source } else { Mode::Rendered }, None);
