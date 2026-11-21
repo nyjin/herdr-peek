@@ -98,7 +98,7 @@ fn query_asks_eighteen_colours_then_attributes() {
 #[test]
 fn a_pill_stands_centred_or_at_the_left_of_a_cleared_row() {
     assert_eq!(clear_row(24), "\x1b[24;1H\x1b[2K");
-    assert_eq!(pill("x", 24, 80, false), "\x1b[24;1H\x1b[2K\x1b[7m x \x1b[27m");
+    assert_eq!(pill("x", 24, None), "\x1b[24;1H\x1b[2K\x1b[7m x \x1b[27m");
     // " ok " is four columns: (10 - 4) / 2 = 3 spaces before it
-    assert_eq!(pill("ok", 3, 10, true), "\x1b[3;1H\x1b[2K   \x1b[7m ok \x1b[27m");
+    assert_eq!(pill("ok", 3, Some(10)), "\x1b[3;1H\x1b[2K   \x1b[7m ok \x1b[27m");
 }

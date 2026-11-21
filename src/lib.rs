@@ -3,11 +3,12 @@
 //!
 //! Layers, each importing only its own layer or lower ones (`tests/layers.rs`): `base` (data types, pure helpers,
 //! platform traits), `services` (pages, themes, scripts, fetching, path resolution, state, herdr calls, row-1
-//! widgets), and the entry points (`main.rs`, `cli`). The adapters import only `base`: `unix` (POSIX terminal) and
+//! widgets), `core` (the viewer's state and rules), and the entry points (`main.rs`, `cli`). The adapters import only `base`: `unix` (POSIX terminal) and
 //! `mac` (WebKit, FSEvents, Keychain, clipboard; macOS only); `tests/layers.rs` lists the temporary exceptions.
 //! Everything but `mac` builds and tests on Linux too.
 pub mod base;
 pub mod cli;
+pub mod core;
 pub mod services;
 
 #[cfg(unix)]

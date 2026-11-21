@@ -3,7 +3,7 @@
 //!
 //! Nothing opens without a click or a selection: they write the source pane's state file and open the viewer pane
 //! when the source pane has none. The viewer follows the state file.
-use crate::base::model::{classify, Item, Mode, Target, ViewState};
+use crate::base::model::{classify, Action, Item, Mode, Target, ViewState};
 use crate::base::text::is_web_address;
 use crate::services::resolve::{self, Context};
 use crate::services::select::{self, Screen};
@@ -14,10 +14,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-/// Commands a herdr action can send to a viewer through `ViewState.command`.
-pub const ACTIONS: [&str; 9] =
-    ["toggle", "reload", "find", "zoom-in", "zoom-out", "zoom-reset", "screenshot", "browser", "back"];
 
 /// How long a click waits for another click on the same pane to finish opening the viewer.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -54,10 +50,11 @@ pub fn run_link(clicked: &str, pane: &str) -> io::Result<()> {
     show(pane, items)
 }
 
-/// Send `name` (one of `ACTIONS`) to the viewer that belongs to `pane` (a Claude pane or the viewer itself).
+/// Send `name` (one of `Action::COMMANDS`) to the viewer that belongs to `pane` (a Claude pane or the viewer itself).
 pub fn run_action(name: &str, pane: &str) -> io::Result<()> {
-    if !ACTIONS.contains(&name) {
-        let msg = format!("unknown action {name:?}; one of: {}", ACTIONS.join(", "));
+    if !name.parse::<Action>().is_ok_and(|a| Action::COMMANDS.contains(&a)) {
+        let names: Vec<&str> = Action::COMMANDS.iter().map(|a| a.as_str()).collect();
+        let msg = format!("unknown action {name:?}; one of: {}", names.join(", "));
         return Err(io::Error::new(io::ErrorKind::InvalidInput, msg));
     }
     if pane.is_empty() {

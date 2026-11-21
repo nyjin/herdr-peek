@@ -5,6 +5,7 @@ use crate::base::text::is_web_address;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,9 +32,98 @@ pub struct ViewState {
     /// A click keeps the mode the state already holds; `peek action toggle` does not change it (the viewer runs
     /// the command).
     pub mode: Mode,
-    /// One of `cli::link::ACTIONS`, set by a herdr action for the viewer to run once: when it sees a new `seq`, not
-    /// from the state it starts with. A click clears it.
+    /// One of `Action::COMMANDS` (its `as_str`), set by a herdr action for the viewer to run once: when it sees a new
+    /// `seq`, not from the state it starts with. A click clears it.
     pub command: Option<String>,
+}
+
+/// What a key, a row-1 item or a herdr action asks the viewer to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    Toggle,
+    Reload,
+    Find,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Screenshot,
+    Browser,
+    Back,
+    /// Open the zoom row (the bar's `…`).
+    More,
+    /// Leave the zoom row or the find row.
+    Close,
+    /// The find row's options.
+    Case,
+    Word,
+    Regex,
+    /// The find row's previous and next match.
+    Prev,
+    Next,
+}
+
+impl Action {
+    /// The actions a herdr action may send to a viewer (`peek action <name>`, `ViewState.command`).
+    pub const COMMANDS: [Action; 9] = [
+        Action::Toggle,
+        Action::Reload,
+        Action::Find,
+        Action::ZoomIn,
+        Action::ZoomOut,
+        Action::ZoomReset,
+        Action::Screenshot,
+        Action::Browser,
+        Action::Back,
+    ];
+
+    const ALL: [Action; 16] = [
+        Action::Toggle,
+        Action::Reload,
+        Action::Find,
+        Action::ZoomIn,
+        Action::ZoomOut,
+        Action::ZoomReset,
+        Action::Screenshot,
+        Action::Browser,
+        Action::Back,
+        Action::More,
+        Action::Close,
+        Action::Case,
+        Action::Word,
+        Action::Regex,
+        Action::Prev,
+        Action::Next,
+    ];
+
+    /// The action's name: what `peek action` takes and the state file holds.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Action::Toggle => "toggle",
+            Action::Reload => "reload",
+            Action::Find => "find",
+            Action::ZoomIn => "zoom-in",
+            Action::ZoomOut => "zoom-out",
+            Action::ZoomReset => "zoom-reset",
+            Action::Screenshot => "screenshot",
+            Action::Browser => "browser",
+            Action::Back => "back",
+            Action::More => "more",
+            Action::Close => "close",
+            Action::Case => "case",
+            Action::Word => "word",
+            Action::Regex => "regex",
+            Action::Prev => "prev",
+            Action::Next => "next",
+        }
+    }
+}
+
+impl FromStr for Action {
+    type Err = ();
+
+    fn from_str(name: &str) -> Result<Action, ()> {
+        Action::ALL.into_iter().find(|a| a.as_str() == name).ok_or(())
+    }
 }
 
 static GITHUB_PR: LazyLock<Regex> =
@@ -129,20 +219,31 @@ pub struct FindQuery {
 }
 
 impl FindQuery {
-    /// Turn option `case`, `word` or `regex` on or off. Whole word and regular expression exclude each other, as in
-    /// IntelliJ's and Xcode's find (a pattern sets its own word bounds); match case goes with either.
-    pub fn toggle(&mut self, option: &str) {
+    /// Turn option `Case`, `Word` or `Regex` on or off. Whole word and regular expression exclude each other, as in
+    /// IntelliJ's and Xcode's find (a pattern sets its own word bounds); match case goes with either. Other actions
+    /// change nothing.
+    pub fn toggle(&mut self, option: Action) {
         match option {
-            "case" => self.case = !self.case,
-            "word" => {
+            Action::Case => self.case = !self.case,
+            Action::Word => {
                 self.word = !self.word;
                 self.regex &= !self.word;
             }
-            "regex" => {
+            Action::Regex => {
                 self.regex = !self.regex;
                 self.word &= !self.regex;
             }
             _ => {}
+        }
+    }
+
+    /// Whether option `Case`, `Word` or `Regex` is on; false for any other action.
+    pub fn is_on(&self, option: Action) -> bool {
+        match option {
+            Action::Case => self.case,
+            Action::Word => self.word,
+            Action::Regex => self.regex,
+            _ => false,
         }
     }
 }

@@ -195,7 +195,7 @@ fn a_planted_upward_import_is_caught() {
     assert_eq!(violations("services/fetch/sample.rs", "use super::super::super::cli::link;").len(), 1);
     assert_eq!(violations("unix/sample.rs", "fn f() { crate::services::state::zoom(); }").len(), 1);
     // after a URL in a string on the same line: the `//` of `https://` starts no comment
-    assert_eq!(violations("services/sample.rs", "let u = (\"https://x\", crate::cli::link::ACTIONS);").len(), 1);
+    assert_eq!(violations("services/sample.rs", "let u = (\"https://x\", crate::cli::link::run_link);").len(), 1);
     // what the direction allows: lower layers, the same layer, `super::` inside it, and a comment
     let fine = concat!(
         "use crate::base::text;\n",

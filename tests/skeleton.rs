@@ -1,16 +1,16 @@
 //! The fixed interfaces hold together: every herdr action is reachable, and the binary explains its usage.
 mod common;
 
-use peek::cli::link::ACTIONS;
+use peek::base::model::Action;
 use peek::services::widgets::{bar_items, more_items};
 
 #[test]
 fn every_action_has_a_bar_item_or_key() {
     // the bar in both views, with Back (shown after following a link), and the zoom row
     let rows = bar_items(false, true).into_iter().chain(bar_items(true, true)).chain(more_items());
-    let clickable: Vec<&str> = rows.map(|b| b.action).collect();
-    for action in ACTIONS {
-        assert!(clickable.contains(&action), "{action} unreachable");
+    let clickable: Vec<Action> = rows.map(|b| b.action).collect();
+    for action in Action::COMMANDS {
+        assert!(clickable.contains(&action), "{action:?} unreachable");
     }
 }
 

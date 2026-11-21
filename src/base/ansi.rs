@@ -105,9 +105,9 @@ pub fn clear_row(row: u16) -> String {
     format!("\x1b[{row};1H\x1b[2K")
 }
 
-/// `text` in an inverted pill on row `row`, the rest of the row cleared: centred on the `cols`-wide row when
-/// `centred`, else at its left (`cols` unused). The caller fits `text` to the row.
-pub fn pill(text: &str, row: u16, cols: u16, centred: bool) -> String {
-    let lead = if centred { (cols as usize).saturating_sub(display_width(text) + 2) / 2 } else { 0 };
+/// `text` in an inverted pill on row `row`, the rest of the row cleared: centred in `centre_in` columns, or at the
+/// row's left (`None`). The caller fits `text` to the row.
+pub fn pill(text: &str, row: u16, centre_in: Option<u16>) -> String {
+    let lead = centre_in.map_or(0, |cols| (cols as usize).saturating_sub(display_width(text) + 2) / 2);
     format!("{}{}\x1b[7m {text} \x1b[27m", clear_row(row), " ".repeat(lead))
 }

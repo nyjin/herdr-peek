@@ -4,8 +4,9 @@
 use super::render::{after, Renderer};
 use crate::base::geom::{self, Rect, Viewport};
 use crate::base::input::{self, Gesture, Gestures, Input, Key, Mouse, MouseKind};
-use crate::base::model::{self, FindQuery, Item, Mode, SelOp, ViewState};
+use crate::base::model::{self, Action, Item, Mode, SelOp, ViewState};
 use crate::base::{ansi, text};
+use crate::core::row1::{self, Row1, Row1State};
 use crate::services::fetch::{self, Endpoints};
 use crate::services::overlay::{self, StripView, Strips};
 use crate::services::page::{self, Doc, PageOptions};
@@ -27,15 +28,6 @@ use std::time::{Duration, Instant};
 const BAR_ROW: u16 = 1;
 const FIRST_ROW: u16 = 2;
 const NOTCH: i64 = 3;
-const ZOOM_STEP: u32 = 10;
-
-/// The find row, while open. Typing always goes into its query, as in an editor's find field: Enter and Down step
-/// to the next match, Shift+Enter and Up to the previous one, Esc closes.
-struct Find {
-    q: FindQuery,
-    count: i64,
-    index: i64,
-}
 
 /// A script about the point under the pointer (document CSS px: `geom::page_point` plus the view's top), run by
 /// `next_job`.
@@ -73,17 +65,12 @@ struct Viewer {
     /// `/tmp/peek-<uid>/<project>/<session>`: pages, browser copies and screenshots live under it.
     base: PathBuf,
     page_file: Option<PathBuf>,
-    find: Option<Find>,
     history: Vec<(Item, Mode, u64)>,
     keep_top: Option<u64>,
     watcher: Option<super::watch::Watcher>,
     loaded_at: f64,
-    /// The item under the pointer on row 1, an index into whichever row shows (bar, zoom row or find row).
-    hover: Option<usize>,
-    /// Column ranges of the items row 1 shows now.
-    bar: Vec<(u16, u16)>,
-    /// The zoom row (`…`) shows in place of the bar.
-    menu: bool,
+    /// Row 1: the bar, the zoom row or the find row, the item under the pointer, the items' ranges and the caret.
+    row1: Row1State,
     /// A toast on the last row (text, id) until its time is up or it is clicked; the page gives up that row
     /// meanwhile (the picture would cover text).
     toast: Option<(String, u64)>,
@@ -103,8 +90,6 @@ struct Viewer {
     sel_rects: Vec<Rect>,
     /// The selection's strips the terminal holds (`overlay::Strips`), placed with every draw.
     strips: Strips,
-    /// Where the terminal cursor stands while the find field takes typing.
-    caret: Option<u16>,
     title: String,
     shm_seq: u64,
     log: Option<File>,
@@ -174,14 +159,11 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
             after_ask: Vec::new(),
             base,
             page_file: None,
-            find: None,
             history: Vec::new(),
             keep_top: None,
             watcher: None,
             loaded_at: 0.0,
-            hover: None,
-            bar: Vec::new(),
-            menu: false,
+            row1: Row1State::default(),
             toast: None,
             toasts: 0,
             gestures: Gestures::new(NSEvent::doubleClickInterval() * 1000.0),
@@ -191,7 +173,6 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
             status: None,
             sel_rects: Vec::new(),
             strips: Strips::default(),
-            caret: None,
             title: "peek".into(),
             shm_seq: 0,
             log,
@@ -270,19 +251,9 @@ fn apply_geometry() {
 /// field or is hidden.
 fn draw_bar() {
     let (text, caret) = with(|v| {
-        let (text, ranges, caret) = if let Some(f) = &v.find {
-            let row = widgets::render_find(&f.q, f.count, f.index, v.vp.g.cols, v.hover);
-            (row.text, row.buttons, row.caret)
-        } else if v.menu {
-            let (text, ranges) = widgets::render_more(&v.title, v.vp.zoom, v.vp.g.cols, v.hover);
-            (text, ranges, None)
-        } else {
-            let (text, ranges) = widgets::render_bar(&v.title, v.mode == Mode::Source, !v.history.is_empty(), v.vp.g.cols, v.hover);
-            (text, ranges, None)
-        };
-        v.bar = ranges;
-        v.caret = caret;
-        (text, caret)
+        let (source, back) = (v.mode == Mode::Source, !v.history.is_empty());
+        let text = v.row1.render(&v.title, source, back, v.vp.zoom, v.vp.g.cols);
+        (text, v.row1.caret)
     });
     out(&format!("{text}{}", ansi::caret(caret)));
 }
@@ -415,7 +386,7 @@ fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
         v.mode = mode;
         v.title = name.clone();
         v.choices.clear();
-        v.find = None;
+        v.row1.close_find();
         v.keep_top = keep_top;
         v.item = Some(item.clone());
         v.watcher = None;
@@ -598,7 +569,7 @@ fn draw(t_key: f64) {
             s.push_str(&widgets::render_status(&text::status_text(href, (v.vp.g.cols as usize).saturating_sub(2)), v.vp.g.rows));
         }
         // placing tiles moves the cursor: put it back in the find field (or keep it hidden)
-        s.push_str(&ansi::caret(v.caret));
+        s.push_str(&ansi::caret(v.row1.caret));
         (v.vp.view_top, v.ready.len())
     });
     out(&s);
@@ -735,11 +706,12 @@ fn resized() {
     });
 }
 
-fn act(action: &str) {
+/// A key's, an item's or a herdr action's action; a row's own (close, the find options and steps) is `row_act`'s.
+fn act(action: Action) {
     let (item, mode, top) = with(|v| (v.item.clone(), v.mode, v.vp.view_top));
     match action {
         // Reload reads the terminal's colours and Ghostty's font again first.
-        "reload" => ask_terminal(move || match item {
+        Action::Reload => ask_terminal(move || match item {
             Some(i) if i.url.is_some() && i.path.is_none() => {
                 with(|v| v.keep_top = Some(top));
                 fetch_link(i.url.unwrap(), true)
@@ -747,51 +719,53 @@ fn act(action: &str) {
             Some(i) => open(i, mode, Some(top)),
             None => {}
         }),
-        "toggle" => {
+        Action::Toggle => {
             if let Some(i) = item {
                 open(i, if mode == Mode::Rendered { Mode::Source } else { Mode::Rendered }, None);
             }
         }
-        "find" => {
-            with(|v| {
-                if v.find.is_none() {
-                    v.find = Some(Find { q: FindQuery::default(), count: 0, index: 0 });
-                    v.hover = None;
-                }
-            });
+        Action::Find => {
+            with(|v| v.row1.open_find());
             draw_bar();
         }
-        "more" => {
-            with(|v| {
-                v.menu = true;
-                v.hover = None;
-            });
+        Action::More => {
+            with(|v| v.row1.open_more());
             draw_bar();
         }
-        "zoom-in" => zoom(|z| (z + ZOOM_STEP).min(200)),
-        "zoom-out" => zoom(|z| z.saturating_sub(ZOOM_STEP).max(50)),
-        "zoom-reset" => zoom(|_| 100),
-        "screenshot" => screenshot(),
-        "browser" => browser(),
-        "back" => {
+        Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => zoom(move |z| row1::zoom_for(action, z).unwrap_or(z)),
+        Action::Screenshot => screenshot(),
+        Action::Browser => browser(),
+        Action::Back => {
             if let Some((i, m, t)) = with(|v| v.history.pop()) {
                 history_changed();
                 open(i, m, Some(t));
             }
         }
-        _ => {}
+        Action::Close | Action::Case | Action::Word | Action::Regex | Action::Prev | Action::Next => {}
+    }
+}
+
+/// A row's own item or key: the find row's options, steps and close, the zoom row's close; anything else is `act`'s.
+fn row_act(action: Action) {
+    match action {
+        Action::Close if with(|v| v.row1.find().is_some()) => close_find(),
+        Action::Close => close_menu(),
+        Action::Case | Action::Word | Action::Regex => find_option(action),
+        Action::Prev => find_step(-1),
+        Action::Next => find_step(1),
+        other => act(other),
     }
 }
 
 /// Run the find query again and move to the current match; highlights change the page, so tiles are recaptured.
 fn run_find() {
-    let Some((q, index)) = with(|v| v.find.as_ref().map(|f| (f.q.clone(), f.index))) else { return };
+    let Some((q, index)) = with(|v| v.row1.find().map(|f| (f.q.clone(), f.index))) else { return };
     let r = with(|v| v.r.clone());
     let t0 = now_ms();
     r.eval(&script::find(&q, index), move |s| {
         let (count, index, y) = script::decode::<script::FindReply>(s).map_or((0, 0, -1.0), |r| (r.0, r.1, r.2));
         with(|w| {
-            if let Some(f) = w.find.as_mut() {
+            if let Some(f) = w.row1.find_mut() {
                 f.count = count;
                 f.index = index;
             }
@@ -808,7 +782,7 @@ fn run_find() {
         let (since, marker) = with(|w| (now_ms() - w.loaded_at, w.marker));
         if since < 700.0 {
             after((700.0 - since) as u64, move || {
-                if with(|w| w.marker == marker && w.find.is_some()) {
+                if with(|w| w.marker == marker && w.row1.find().is_some()) {
                     invalidate();
                     draw(now_ms());
                 }
@@ -818,10 +792,7 @@ fn run_find() {
 }
 
 fn close_find() {
-    with(|v| {
-        v.find = None;
-        v.hover = None;
-    });
+    with(|v| v.row1.close_find());
     draw_bar();
     let r = with(|v| v.r.clone());
     r.eval(&script::find_clear(), |_| {
@@ -1093,7 +1064,7 @@ fn hovered(href: Option<String>) {
 /// Draw again after the status row came, went or changed; a row the page takes back is cleared first, as the page
 /// may end above it.
 fn redraw_status(was_shown: bool) {
-    let (shown, rows, caret) = with(|v| (status_shown(v), v.vp.g.rows, v.caret));
+    let (shown, rows, caret) = with(|v| (status_shown(v), v.vp.g.rows, v.row1.caret));
     if was_shown && !shown {
         out(&format!("{}{}", ansi::clear_row(rows), ansi::caret(caret)));
     }
@@ -1139,44 +1110,46 @@ fn scroll_to_anchor(frag: &str) {
     });
 }
 
-/// Keys while the find row is open; returns true when the key was used. Typing goes into the query; page keys
-/// (PageUp, PageDown, Home, End) and anything else fall through to the page.
+/// Keys while the find row is open; returns true when the key was used. Typing always goes into the query, as in an
+/// editor's find field. The row's items name its keys (Enter and Down step to the next match, Shift+Enter and Up to
+/// the previous one, Esc closes, Alt-c, Alt-w and Alt-r turn the options on and off); page keys (PageUp, PageDown,
+/// Home, End) and anything else fall through to the page.
 fn on_find_key(k: &Key) -> bool {
-    if with(|v| v.find.is_none()) {
+    if with(|v| v.row1.find().is_none()) {
         return false;
     }
-    match k {
-        Key::Esc => close_find(),
-        Key::Alt('c') => find_option("case"),
-        Key::Alt('w') => find_option("word"),
-        Key::Alt('r') => find_option("regex"),
-        Key::Enter | Key::Down => find_step(1),
-        Key::ShiftEnter | Key::Up => find_step(-1),
-        Key::Backspace => find_edit(|text| {
+    let steps = match k {
+        Key::Down => Some(Action::Next),
+        Key::Up => Some(Action::Prev),
+        _ => None,
+    };
+    match (widgets::key_action(&widgets::find_items(), k).or(steps), k) {
+        (Some(action), _) => row_act(action),
+        (None, Key::Backspace) => find_edit(|text| {
             text.pop();
         }),
-        Key::Char(c) => find_edit(|text| text.push(*c)),
+        (None, Key::Char(c)) => find_edit(|text| text.push(*c)),
         _ => return false,
     }
     true
 }
 
 /// Turn a find option on or off (`FindQuery::toggle`: whole word and regular expression exclude each other).
-fn find_option(name: &str) {
-    with(|v| v.find.as_mut().map(|f| f.q.toggle(name)));
+fn find_option(option: Action) {
+    with(|v| v.row1.find_mut().map(|f| f.q.toggle(option)));
     draw_bar();
     run_find();
 }
 
 fn find_step(by: i64) {
-    with(|v| v.find.as_mut().map(|f| f.index += by));
+    with(|v| v.row1.find_mut().map(|f| f.index += by));
     draw_bar();
     run_find();
 }
 
 fn find_edit(change: impl FnOnce(&mut String)) {
     with(|v| {
-        if let Some(f) = v.find.as_mut() {
+        if let Some(f) = v.row1.find_mut() {
             change(&mut f.q.text);
             f.index = 0;
         }
@@ -1187,38 +1160,21 @@ fn find_edit(change: impl FnOnce(&mut String)) {
 
 /// The bar's Back item came or went: the items moved, so the one under the pointer is no longer known.
 fn history_changed() {
-    with(|v| v.hover = None);
+    with(|v| v.row1.set_hover(None));
     draw_bar();
 }
 
 /// Leave the zoom row for the bar.
 fn close_menu() {
-    with(|v| {
-        v.menu = false;
-        v.hover = None;
-    });
+    with(|v| v.row1.close_more());
     draw_bar();
 }
 
 /// A click on item `n` of the row 1 shows now.
 fn row_click(n: usize) {
-    let (finding, menu, source) = with(|v| (v.find.is_some(), v.menu, v.mode == Mode::Source));
-    if finding {
-        match widgets::find_items().get(n).map(|i| i.action) {
-            Some(option @ ("case" | "word" | "regex")) => find_option(option),
-            Some("prev") => find_step(-1),
-            Some("next") => find_step(1),
-            Some("close") => close_find(),
-            _ => {}
-        }
-    } else if menu {
-        match widgets::more_items().get(n).map(|i| i.action) {
-            Some("close") => close_menu(),
-            Some(action) => act(action),
-            None => {}
-        }
-    } else if let Some(item) = widgets::bar_items(source, with(|v| !v.history.is_empty())).get(n) {
-        act(item.action);
+    let action = with(|v| v.row1.items(v.mode == Mode::Source, !v.history.is_empty()).get(n).map(|i| i.action));
+    if let Some(action) = action {
+        row_act(action);
     }
 }
 
@@ -1226,7 +1182,7 @@ fn on_key(k: Key, t: f64) {
     if on_find_key(&k) {
         return;
     }
-    if k == Key::Esc && with(|v| v.menu) {
+    if k == Key::Esc && with(|v| v.row1.row == Row1::More) {
         return close_menu();
     }
     let page = with(|v| view_rows(v) as i64 - 2).max(1);
@@ -1238,27 +1194,27 @@ fn on_key(k: Key, t: f64) {
         Key::Char('b') | Key::PageUp => scroll(-page, t),
         Key::Char('g') | Key::Home => scroll(i64::MIN / 2, t),
         Key::Char('G') | Key::End => scroll(i64::MAX / 2, t),
-        Key::Char('r') => act("reload"),
-        Key::Char('v') => act("toggle"),
-        Key::Char('/') => act("find"),
-        Key::Char('+') | Key::Char('=') => act("zoom-in"),
-        Key::Char('-') => act("zoom-out"),
-        Key::Char('0') => act("zoom-reset"),
-        Key::Char('s') => act("screenshot"),
-        Key::Char('o') => act("browser"),
-        Key::Char('h') | Key::Backspace => act("back"),
         Key::Esc => {
             if with(|v| !v.sel_rects.is_empty()) {
                 job(Job::Sel(SelOp::Clear));
             }
         }
-        Key::Char(c) if c.is_ascii_digit() => {
-            let choice = with(|v| v.choices.get((c as usize).wrapping_sub('1' as usize)).cloned());
-            if let Some(item) = choice {
-                open(item, Mode::Rendered, None);
+        // `=` is `+` without shift; Backspace goes back as `h` does
+        Key::Char('=') => act(Action::ZoomIn),
+        Key::Backspace => act(Action::Back),
+        k => {
+            // the bar's and the zoom row's keys, as their items name them (in either view, Back included)
+            let items: Vec<_> = widgets::bar_items(false, true).into_iter().chain(widgets::more_items()).collect();
+            if let Some(action) = widgets::key_action(&items, &k) {
+                return act(action);
+            }
+            if let Key::Char(c @ '1'..='9') = k {
+                let choice = with(|v| v.choices.get((c as usize).wrapping_sub('1' as usize)).cloned());
+                if let Some(item) = choice {
+                    open(item, Mode::Rendered, None);
+                }
             }
         }
-        _ => {}
     }
 }
 
@@ -1270,12 +1226,12 @@ fn on_mouse(m: Mouse, t: f64) {
     let row = (px.1 / cell_h) as u16 + 1;
     let col = (px.0 / cell_w) as u16 + 1;
     let on_bar = row == BAR_ROW;
-    let item = if on_bar { with(|v| v.bar.iter().position(|(a, b)| (*a..=*b).contains(&col))) } else { None };
+    let item = if on_bar { with(|v| v.row1.item_at(col)) } else { None };
     match m.kind {
         MouseKind::WheelUp => scroll(-NOTCH, t),
         MouseKind::WheelDown => scroll(NOTCH, t),
         MouseKind::Move => {
-            if with(|v| std::mem::replace(&mut v.hover, item) != item) {
+            if with(|v| v.row1.set_hover(item)) {
                 draw_bar();
             }
             pointer(m, (col, row), px, on_bar, t);
@@ -1433,7 +1389,10 @@ fn follow_state(source: String) {
 fn on_state(st: ViewState, first: bool) {
     if let Some(cmd) = st.command.as_deref() {
         if !first {
-            return act(cmd);
+            if let Ok(action) = cmd.parse() {
+                act(action);
+            }
+            return;
         }
     }
     match st.items.len() {

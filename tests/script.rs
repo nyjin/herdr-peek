@@ -3,7 +3,7 @@
 //! query, flags, coordinates and marker go. What the bodies do in a page was checked by hand in a WebKit view
 //! with page scripts off (the spike renderer's `eval` command); the selection script's behaviour is checked by hand
 //! against the spec's copy table (plan task 8).
-use peek::base::model::{FindQuery, SelOp};
+use peek::base::model::{Action, FindQuery, SelOp};
 use peek::services::script::{
     decode, element_top, find, find_clear, hit, images_pending, ready, restore, scroll_anchor, scroll_probe,
     selection, top_source_line, width_probe, FindReply, ReadyReply, WidthReply, SKIP,
@@ -133,16 +133,16 @@ fn anchor_and_images_pending_reply_json() {
 #[test]
 fn whole_word_and_regex_exclude_each_other_but_case_goes_with_both() {
     let mut q = FindQuery::default();
-    q.toggle("word");
-    q.toggle("regex");
+    q.toggle(Action::Word);
+    q.toggle(Action::Regex);
     assert!(q.regex && !q.word);
-    q.toggle("word");
+    q.toggle(Action::Word);
     assert!(q.word && !q.regex);
-    q.toggle("case");
+    q.toggle(Action::Case);
     assert!(q.case && q.word);
-    q.toggle("regex");
+    q.toggle(Action::Regex);
     assert!(q.case && q.regex && !q.word);
-    q.toggle("regex");
+    q.toggle(Action::Regex);
     assert!(!q.regex && !q.word && q.case);
 }
 

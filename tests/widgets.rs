@@ -1,10 +1,10 @@
 //! Row 1 (the top bar, the zoom row and the find row), and the toast and status on the last row.
-use peek::base::model::FindQuery;
+use peek::base::model::{Action, FindQuery};
 use peek::services::widgets::*;
 
 #[test]
 fn bar_order_icons_and_words() {
-    let actions: Vec<&str> = bar_items(false, false).iter().map(|i| i.action).collect();
+    let actions: Vec<&str> = bar_items(false, false).iter().map(|i| i.action.as_str()).collect();
     assert_eq!(actions, ["reload", "find", "toggle", "browser", "more"]);
     let (text, ranges) = render_bar("plan.md", false, false, 120, None);
     assert_eq!(ranges.len(), 5);
@@ -22,12 +22,12 @@ fn bar_order_icons_and_words() {
 #[test]
 fn the_back_button_stands_first_only_with_somewhere_to_go_back_to() {
     // without history the bar is as it was
-    assert!(bar_items(false, false).iter().all(|i| i.action != "back"));
+    assert!(bar_items(false, false).iter().all(|i| i.action != Action::Back));
     let (text, ranges) = render_bar("plan.md", false, false, 120, None);
     assert!(!text.contains("Back") && !text.contains('\u{2190}') && ranges.len() == 5);
     // after following a link: Back first, with a tooltip like the others
     let items = bar_items(false, true);
-    let actions: Vec<&str> = items.iter().map(|i| i.action).collect();
+    let actions: Vec<&str> = items.iter().map(|i| i.action.as_str()).collect();
     assert_eq!(actions, ["back", "reload", "find", "toggle", "browser", "more"]);
     assert_eq!(tooltip(&items[0]), "Back (h)");
     let (text, ranges) = render_bar("plan.md", false, true, 120, None);
@@ -38,7 +38,7 @@ fn the_back_button_stands_first_only_with_somewhere_to_go_back_to() {
     let (hover, _) = render_bar("plan.md", false, true, 120, Some(0));
     assert!(hover.contains("Back (h)"));
     // the source view has it too
-    assert_eq!(bar_items(true, true)[0].action, "back");
+    assert_eq!(bar_items(true, true)[0].action, Action::Back);
 }
 
 #[test]
@@ -125,11 +125,11 @@ fn find_row_shows_the_query_options_position_and_caret() {
     for glyph in ["\u{2315}", "\u{2191}", "\u{2193}", "\u{2715}"] {
         assert!(row.text.contains(glyph), "{glyph}");
     }
-    assert_eq!(row.buttons.len(), find_items().len());
-    for w in row.buttons.windows(2) {
-        assert!(w[0].1 < w[1].0, "{:?}", row.buttons);
+    assert_eq!(row.ranges.len(), find_items().len());
+    for w in row.ranges.windows(2) {
+        assert!(w[0].1 < w[1].0, "{:?}", row.ranges);
     }
-    assert_eq!(row.buttons.last().unwrap().1, 100);
+    assert_eq!(row.ranges.last().unwrap().1, 100);
     // the caret stands right after the query: " ⌕ " is three columns, so "agent" ends at column 8
     assert_eq!(row.caret, Some(9));
     assert!(render_find(&q, 0, 0, 100, None).text.contains("No results"));
@@ -146,7 +146,7 @@ fn an_empty_find_field_says_find_and_takes_the_caret() {
 #[test]
 fn hovering_a_find_button_shows_its_tooltip_in_the_field() {
     let q = FindQuery { text: "agent".into(), ..Default::default() };
-    let next = find_items().iter().position(|i| i.action == "next").unwrap();
+    let next = find_items().iter().position(|i| i.action == Action::Next).unwrap();
     let row = render_find(&q, 3, 0, 100, Some(next));
     assert!(row.text.contains("Next match (Enter)"));
     assert_eq!(row.caret, None);
@@ -158,7 +158,7 @@ fn a_long_query_shows_its_end() {
     let row = render_find(&q, 1, 0, 80, None);
     assert!(row.text.contains("\u{2026}") && row.text.contains("tail"));
     let caret = row.caret.unwrap();
-    assert!(caret < row.buttons[0].0, "caret {caret} past the field: {:?}", row.buttons);
+    assert!(caret < row.ranges[0].0, "caret {caret} past the field: {:?}", row.ranges);
 }
 
 #[test]
@@ -216,7 +216,7 @@ fn golden_rows() -> String {
             for hover in std::iter::once(None).chain((0..find_items().len()).map(Some)) {
                 let row = render_find(q, *count, *index, cols, hover);
                 let label = format!("find {cols} {:?} {count} {index} hover={hover:?}", q.text.len());
-                line(label, &row.text, &row.buttons, row.caret);
+                line(label, &row.text, &row.ranges, row.caret);
             }
         }
     }

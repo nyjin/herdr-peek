@@ -11,9 +11,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const ZOOM_MIN: u32 = 50;
-const ZOOM_MAX: u32 = 200;
-const ZOOM_DEFAULT: u32 = 100;
+/// The page zoom's limits and default, in percent.
+pub const ZOOM_MIN: u32 = 50;
+pub const ZOOM_MAX: u32 = 200;
+pub const ZOOM_DEFAULT: u32 = 100;
 
 /// `$PEEK_STATE_DIR` or `~/.local/state/peek`.
 ///
