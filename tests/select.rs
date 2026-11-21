@@ -9,7 +9,7 @@ use peek::base::platform::Clipboard;
 use peek::watcher::{selected_text, Poll};
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 struct Repo {
@@ -187,7 +187,7 @@ fn a_decomposed_korean_name_opens_by_its_composed_spelling() {
     let nfd = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
     let path = repo.file(&format!("문서/{nfd}.md"), b"# nfd\n");
     let (found, _) = one(repo.open("문서/한글.md"));
-    assert_eq!(fs::canonicalize(found).unwrap(), fs::canonicalize(Path::new(&path)).unwrap());
+    assert_eq!(fs::canonicalize(found).unwrap(), fs::canonicalize(&path).unwrap());
 }
 
 /// A clipboard whose change count and text the test sets.
