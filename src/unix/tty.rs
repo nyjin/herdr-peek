@@ -4,7 +4,7 @@
 use crate::base::geom::Geometry;
 use crate::base::platform::Tty;
 use std::any::Any;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -161,14 +161,20 @@ impl Tty for UnixTty {
         if ready <= 0 {
             return Vec::new();
         }
+        // fd 0 itself, not the buffered `io::stdin()`: a buffer would keep a long burst's tail (a mouse release, say)
+        // where the next `poll` cannot see it.
         let mut buf = [0u8; 4096];
-        match io::stdin().read(&mut buf) {
-            Ok(0) | Err(_) => {
-                self.closed.store(true, Ordering::SeqCst);
-                Vec::new()
-            }
-            Ok(n) => buf[..n].to_vec(),
+        // SAFETY: read(2) into a buffer this function owns, at most its length.
+        let n = unsafe { libc::read(0, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        if n > 0 {
+            return buf[..n as usize].to_vec();
         }
+        let retry = matches!(io::Error::last_os_error().kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock);
+        if n < 0 && retry {
+            return Vec::new();
+        }
+        self.closed.store(true, Ordering::SeqCst);
+        Vec::new()
     }
 
     fn closed(&self) -> bool {
