@@ -93,9 +93,8 @@ impl Renderer {
     fn poll_ready(&self, marker: u64, t0: Instant, done: Box<dyn FnOnce(Result<LoadInfo, String>)>) {
         let me = self.clone();
         self.eval(&script::ready(marker), move |s| {
-            let v: serde_json::Value = s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-            if v[0] == true {
-                return done(Ok(LoadInfo { doc_h: v[1].as_f64().unwrap_or(0.0), top_hint: v[2].as_f64().unwrap_or(0.0) }));
+            if let Some(script::ReadyReply(true, doc_h, top_hint)) = script::decode(s) {
+                return done(Ok(LoadInfo { doc_h, top_hint }));
             }
             if t0.elapsed() > Duration::from_secs(30) {
                 return done(Err("the page did not finish loading in 30 s".into()));
@@ -117,10 +116,9 @@ impl Renderer {
     fn poll_width(&self, inner_width: f64, t0: Instant, done: Box<dyn FnOnce(f64)>) {
         let me = self.clone();
         self.eval("JSON.stringify([window.innerWidth, document.documentElement.scrollHeight])", move |s| {
-            let v: serde_json::Value = s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-            let w = v[0].as_f64().unwrap_or(-1.0);
+            let (w, doc_h) = script::decode::<script::WidthReply>(s).map_or((-1.0, 0.0), |r| (r.0, r.1));
             if (w - inner_width).abs() <= 1.0 || t0.elapsed() > Duration::from_secs(5) {
-                return done(v[1].as_f64().unwrap_or(0.0));
+                return done(doc_h);
             }
             let me = SendBox(me);
             let done = SendBox(done);
@@ -145,7 +143,7 @@ impl Renderer {
         let me = self.clone();
         let done = Rc::new(RefCell::new(Some(Box::new(done) as Box<dyn FnOnce(Result<(), String>)>)));
         self.eval(&format!("window.scrollTo(0, {top_css}); JSON.stringify(window.scrollY)"), move |s| {
-            let scroll_y: f64 = s.and_then(|s| s.parse().ok()).unwrap_or(top_css);
+            let scroll_y: f64 = script::decode(s).unwrap_or(top_css);
             // The scroll stops short of a fractional position, and near the document's end short of the end: take
             // the band below the offset, a whole tile unless the document ends first. The scroll is in CSS px, the
             // snapshot rect in view points: one CSS px is `pageZoom` points. `shown` points are in view below the
@@ -185,7 +183,7 @@ impl Renderer {
         let me = self.clone();
         let done = RefCell::new(Some(done));
         self.eval(&format!("window.scrollTo(0, {top_css}); JSON.stringify(window.scrollY)"), move |s| {
-            let scroll_y: f64 = s.and_then(|s| s.parse().ok()).unwrap_or(top_css);
+            let scroll_y: f64 = script::decode(s).unwrap_or(top_css);
             // CSS px to view points, and the slack below the tile, as in `capture`
             let (vw, shown) = me.frame();
             let zoom = unsafe { me.web.pageZoom() };

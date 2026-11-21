@@ -77,3 +77,41 @@ fn a_reported_cell_stands_for_the_pixel_at_its_centre() {
     // a report never names column or row 0; if one did, it would stand for the first cell
     assert_eq!(cell_center(0, 0, 8, 18), (4, 9));
 }
+
+/// dpr 2, a pane of `cols` x 30 cells of 13 x `cell_h` px, at `zoom` %, a document `doc_h` CSS px tall.
+fn viewport(cols: u16, cell_h: u32, zoom: u32, doc_h: f64) -> Viewport {
+    Viewport { g: Geometry { cols, rows: 30, cell_w: 13, cell_h }, dpr: 2.0, zoom, doc_h, view_top: 0 }
+}
+
+#[test]
+fn viewport_conversions_at_100_and_150_percent() {
+    let (at100, at150) = (viewport(77, 20, 100, 0.0), viewport(77, 20, 150, 0.0));
+    assert_eq!((at100.css_scale(), at150.css_scale()), (2.0, 3.0));
+    assert_eq!((at100.rows_to_css(3), at150.rows_to_css(3)), (30.0, 20.0));
+    // "bring into view" takes the row the point is in, "restore" the nearest row start
+    assert_eq!((at100.row_at(29.9), at100.row_nearest(29.9)), (2, 3));
+    assert_eq!((at150.row_at(29.9), at150.row_nearest(29.9)), (4, 4));
+    // tiles of whole rows: tile 2 starts 2 tiles of rows down
+    let t = at150.tile_rows();
+    assert_eq!(t, tile_rows(&at150.g, TILE_BUDGET));
+    assert_eq!(at150.tile_top_css(2), (2 * t) as f64 * 20.0 / 3.0);
+    // a 1001 px pane (77 cells of 13 px) is 500 CSS px wide at dpr 2; at 150 % the page is round(500 * 100 / 150)
+    assert_eq!((at150.width_px(), at150.css_w()), (1001, 500.0));
+    assert_eq!((at100.inner_width(), at150.inner_width()), (500.0, 333.0));
+    // the web view: as wide as the pane and a tile tall, in points (the renderer adds its slack)
+    assert_eq!(at150.frame_pt(), (500.0, t as f64 * 20.0 / 2.0));
+    // text about as tall as the terminal's (a cell is about 1.35 times the font size), within 10..=28 px
+    assert_eq!(viewport(77, 40, 100, 0.0).font_px(), (40.0 / 2.0 / 1.35) as f32);
+    assert_eq!(at100.font_px(), 10.0);
+}
+
+#[test]
+fn viewport_max_top_and_doc_rows() {
+    // 1000 CSS px at 2 device px each are 100 rows of 20 px, 150 at 150 %; a partial last row counts
+    assert_eq!(viewport(77, 20, 100, 1000.0).doc_rows(), 100);
+    assert_eq!(viewport(77, 20, 150, 1000.0).doc_rows(), 150);
+    assert_eq!(viewport(77, 20, 100, 1001.0).doc_rows(), 101);
+    // the view stops where the document's last row reaches the last scroll row; a short document does not scroll
+    assert_eq!(viewport(77, 20, 100, 1001.0).max_top(29), 72);
+    assert_eq!(viewport(77, 20, 100, 100.0).max_top(29), 0);
+}

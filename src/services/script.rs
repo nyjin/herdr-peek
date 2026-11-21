@@ -7,6 +7,27 @@
 //! draws as overlay strips, and with the selected text, which peek copies.
 
 use crate::base::model::{FindQuery, SelOp};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+
+/// A script's reply as `T`: `None` when there is none (the script failed) or it is not a `T`. A script's own `null` is
+/// an answer: decode it as an `Option`.
+pub fn decode<T: DeserializeOwned>(reply: Option<String>) -> Option<T> {
+    serde_json::from_str(&reply?).ok()
+}
+
+/// `ready`'s reply: whether the page is the one asked for and complete, its height and the top hint (CSS px).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct ReadyReply(pub bool, pub f64, pub f64);
+
+/// `find`'s reply: the number of matches (`-1` for a bad regular expression), the current one, and its top in
+/// document CSS px (`-1` without one).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct FindReply(pub i64, pub i64, pub f64);
+
+/// The width probe's reply: the page's own width and its height, CSS px.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct WidthReply(pub f64, pub f64);
 
 /// A word character for "whole word": any letter, combining mark or digit (not only ASCII), or `_`.
 const WORD_CHAR: &str = r"[\p{L}\p{M}\p{N}_]";
@@ -327,8 +348,8 @@ pub fn anchor() -> String {
 /// The scroll y that puts the element from `anchor()` back at the top, or `null` when it is gone. Anything that is
 /// not an `anchor()` reply gives `null`.
 pub fn restore(anchor_json: &str) -> String {
-    match serde_json::from_str::<(i64, f64)>(anchor_json) {
-        Ok((index, offset)) if index >= 0 && offset.is_finite() => call(RESTORE, &serde_json::json!([index, offset])),
+    match decode::<(i64, f64)>(Some(anchor_json.to_string())) {
+        Some((index, offset)) if index >= 0 && offset.is_finite() => call(RESTORE, &serde_json::json!([index, offset])),
         _ => "JSON.stringify(null)".to_string(),
     }
 }

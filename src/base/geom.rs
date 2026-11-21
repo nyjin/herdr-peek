@@ -1,7 +1,8 @@
 //! The viewer's geometry. The document is measured in terminal rows (device pixels / cell height) and captured in
 //! tiles of whole rows, each image at most `TILE_BUDGET` bytes of RGBA. The screen is one placement per visible tile,
 //! with a source rect inside that tile: a rect past an image's end would stretch the picture. Whole rows everywhere
-//! mean placements need no pixel offsets. Also the points behind terminal cells and pixels.
+//! mean placements need no pixel offsets. Also the `Viewport`'s conversions and the points behind terminal cells and
+//! pixels.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geometry {
@@ -51,6 +52,92 @@ pub fn layout(view_top_row: u64, view_rows: u32, tile_rows: u32, first_screen_ro
 /// Image id for a tile of one document layout (`generation`), so a new layout never shows an old image. Never 0.
 pub fn image_id(generation: u32, tile: u64) -> u32 {
     (((generation % 65_535) + 1) << 15) | (tile % 32_768) as u32
+}
+
+/// What a page's picture on the pane is measured by: the pane (`g`), device px per point (`dpr`), the page zoom in
+/// percent, the document's height in CSS px (`doc_h`), and the document row at the view's top (`view_top`). Every
+/// conversion between terminal rows, device px and CSS px goes through it.
+///
+/// Rows from CSS px come in two rules: "bring into view" takes the row a point lies in (`row_at`: the load's top
+/// hint, a find match, an anchor), "restore a position" the nearest row start (`row_nearest`: after a resize or a
+/// zoom).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub g: Geometry,
+    pub dpr: f64,
+    pub zoom: u32,
+    pub doc_h: f64,
+    pub view_top: u64,
+}
+
+impl Viewport {
+    /// Device px per CSS px of the page: the device pixel ratio times the page zoom (at zoom Z % one CSS px is Z / 100
+    /// view points, while `scrollTo`, `scrollY`, `scrollHeight` and client rects stay in CSS px).
+    pub fn css_scale(&self) -> f64 {
+        self.dpr * self.zoom as f64 / 100.0
+    }
+
+    /// The document's height in rows, a partial last row counted.
+    pub fn doc_rows(&self) -> u64 {
+        (self.doc_h * self.css_scale() / self.g.cell_h as f64).ceil() as u64
+    }
+
+    /// Rows per tile (`TILE_BUDGET`).
+    pub fn tile_rows(&self) -> u32 {
+        tile_rows(&self.g, TILE_BUDGET)
+    }
+
+    /// The web view's width in points: the pane's width in device px over the device pixel ratio, whole.
+    pub fn css_w(&self) -> f64 {
+        (self.g.cols as f64 * self.g.cell_w as f64 / self.dpr).floor()
+    }
+
+    /// The page's own width at its zoom (`window.innerWidth` once a frame or zoom change has taken effect): the view's
+    /// width divided by the zoom.
+    pub fn inner_width(&self) -> f64 {
+        (self.css_w() * 100.0 / self.zoom as f64).round()
+    }
+
+    /// The pane's width in device px.
+    pub fn width_px(&self) -> u32 {
+        self.g.cols as u32 * self.g.cell_w
+    }
+
+    /// `rows` terminal rows in CSS px.
+    pub fn rows_to_css(&self, rows: u64) -> f64 {
+        rows as f64 * self.g.cell_h as f64 / self.css_scale()
+    }
+
+    /// The top of tile `tile` in CSS px.
+    pub fn tile_top_css(&self, tile: u64) -> f64 {
+        self.rows_to_css(tile * self.tile_rows() as u64)
+    }
+
+    /// The row a point at `y_css` lies in ("bring into view").
+    pub fn row_at(&self, y_css: f64) -> u64 {
+        (y_css * self.css_scale() / self.g.cell_h as f64) as u64
+    }
+
+    /// The row start nearest to `y_css` ("restore a position").
+    pub fn row_nearest(&self, y_css: f64) -> u64 {
+        (y_css * self.css_scale() / self.g.cell_h as f64).round() as u64
+    }
+
+    /// The last view top: the document's last row on the last of `scroll_rows` rows, or 0 for a short document.
+    pub fn max_top(&self, scroll_rows: u32) -> u64 {
+        self.doc_rows().saturating_sub(scroll_rows as u64)
+    }
+
+    /// A page's font size in CSS px, about as tall as the terminal's text (a cell is about 1.35 times the font size),
+    /// within 10..=28.
+    pub fn font_px(&self) -> f32 {
+        (self.g.cell_h as f64 / self.dpr / 1.35).clamp(10.0, 28.0) as f32
+    }
+
+    /// The web view's frame in points: as wide as the pane, a tile tall (the renderer adds its slack).
+    pub fn frame_pt(&self) -> (f64, f64) {
+        (self.css_w(), self.tile_rows() as f64 * self.g.cell_h as f64 / self.dpr)
+    }
 }
 
 /// A rectangle in device pixels, `y` from the document's top.

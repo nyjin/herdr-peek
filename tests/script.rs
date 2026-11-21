@@ -4,7 +4,9 @@
 //! with page scripts off (the spike renderer's `eval` command); the selection script's behaviour is checked by hand
 //! against the spec's copy table (plan task 8).
 use peek::base::model::{FindQuery, SelOp};
-use peek::services::script::{anchor, find, find_clear, hit, images_pending, ready, restore, selection};
+use peek::services::script::{
+    anchor, decode, find, find_clear, hit, images_pending, ready, restore, selection, FindReply, ReadyReply, WidthReply,
+};
 use serde_json::{json, Value};
 
 /// The JSON argument of a script `(function (a) { ... })(<JSON>)`.
@@ -191,4 +193,23 @@ fn selection_in_the_source_view_never_takes_line_numbers() {
     assert!(s.contains("closest('td.n')") && s.contains("querySelector('td.c')"), "{s}");
     // below or above all text WebKit may answer with the body itself: that is the document's end or start
     assert!(s.contains("document.body") && s.contains("lastElementChild"), "{s}");
+}
+
+#[test]
+fn replies_decode_from_script_json() {
+    let FindReply(count, index, y) = decode(Some("[3,1,120.5]".into())).unwrap();
+    assert_eq!((count, index, y), (3, 1, 120.5));
+    // no reply (the script failed), garbage, or the wrong shape: nothing
+    assert!(decode::<FindReply>(None).is_none());
+    assert!(decode::<FindReply>(Some("garbage".into())).is_none());
+    assert!(decode::<FindReply>(Some("[3, 1]".into())).is_none());
+    // a script's `null` is an answer: no link under the point, no selection
+    assert_eq!(decode::<Option<String>>(Some("null".into())), Some(None));
+    assert_eq!(decode::<Option<String>>(Some(r#""https://x/""#.into())), Some(Some("https://x/".into())));
+    let ReadyReply(ready, doc_h, top_hint) = decode(Some("[true,1200,40]".into())).unwrap();
+    assert_eq!((ready, doc_h, top_hint), (true, 1200.0, 40.0));
+    let WidthReply(width, height) = decode(Some("[333,4000.5]".into())).unwrap();
+    assert_eq!((width, height), (333.0, 4000.5));
+    assert_eq!(decode::<Vec<[f64; 4]>>(Some("[[1,2,3,4.5]]".into())), Some(vec![[1.0, 2.0, 3.0, 4.5]]));
+    assert_eq!(decode::<f64>(Some("12.5".into())), Some(12.5));
 }

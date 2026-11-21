@@ -2,7 +2,7 @@
 //! the hidden WebKit view and shows it as Kitty tiles below a one-row top bar. Everything runs on the main queue;
 //! an input thread and a state thread only post work to it.
 use super::render::{after, Renderer};
-use crate::base::geom::{self, Geometry, Rect, TILE_BUDGET};
+use crate::base::geom::{self, Rect, Viewport};
 use crate::base::input::{self, Gesture, Gestures, Input, Key, Mouse, MouseKind};
 use crate::base::model::{self, FindQuery, Item, Mode, SelOp, ViewState};
 use crate::base::{ansi, text};
@@ -50,12 +50,8 @@ enum Job {
 
 struct Viewer {
     r: Renderer,
-    g: Geometry,
-    dpr: f64,
-    tile_rows: u32,
-    css_w: f64,
-    doc_h: f64,
-    view_top: u64,
+    /// The pane, the device pixel ratio, the page zoom, the document's height and the row at the view's top.
+    vp: Viewport,
     generation: u32,
     marker: u64,
     ready: HashSet<u64>,
@@ -67,7 +63,6 @@ struct Viewer {
     item: Option<Item>,
     choices: Vec<Item>,
     mode: Mode,
-    zoom: u32,
     /// macOS's appearance at start: dark or light when the terminal does not answer with its background.
     system_dark: bool,
     /// Colours and code font for pages: asked of the terminal at start and on reload only (`ask_terminal`).
@@ -162,12 +157,7 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
     V.with(|v| {
         *v.borrow_mut() = Some(Viewer {
             r: Renderer::new(mtm),
-            g: tty::geometry(),
-            dpr,
-            tile_rows: 1,
-            css_w: 0.0,
-            doc_h: 0.0,
-            view_top: 0,
+            vp: Viewport { g: tty::geometry(), dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 },
             generation: 0,
             marker: 0,
             ready: HashSet::new(),
@@ -178,7 +168,6 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
             item: None,
             choices: Vec::new(),
             mode: Mode::Rendered,
-            zoom: state::zoom(),
             system_dark: dark,
             theme: Arc::new(PageTheme::builtin(dark)),
             asker: theme::Asker::default(),
@@ -212,7 +201,7 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
     ask_terminal(|| {});
     apply_geometry();
     draw_bar();
-    let zoom = with(|v| v.zoom);
+    let zoom = with(|v| v.vp.zoom);
     with(|v| v.r.set_zoom(zoom));
     match path {
         Some(p) => open(Item { label: p.display().to_string(), path: Some(p.to_path_buf()), url: None, line: None }, Mode::Rendered, None),
@@ -270,10 +259,9 @@ extern "C" fn on_winch(_: libc::c_int) {
 fn apply_geometry() {
     let g = tty::geometry();
     with(|v| {
-        v.g = g;
-        v.tile_rows = geom::tile_rows(&g, TILE_BUDGET);
-        v.css_w = (g.cols as f64 * g.cell_w as f64 / v.dpr).floor();
-        v.r.set_frame(v.css_w, v.tile_rows as f64 * g.cell_h as f64 / v.dpr);
+        v.vp.g = g;
+        let (w, h) = v.vp.frame_pt();
+        v.r.set_frame(w, h);
     });
     log(serde_json::json!({"ev": "measure", "cols": g.cols, "rows": g.rows, "cell": [g.cell_w, g.cell_h]}));
 }
@@ -283,13 +271,13 @@ fn apply_geometry() {
 fn draw_bar() {
     let (text, caret) = with(|v| {
         let (text, ranges, caret) = if let Some(f) = &v.find {
-            let row = widgets::render_find(&f.q, f.count, f.index, v.g.cols, v.hover);
+            let row = widgets::render_find(&f.q, f.count, f.index, v.vp.g.cols, v.hover);
             (row.text, row.buttons, row.caret)
         } else if v.menu {
-            let (text, ranges) = widgets::render_more(&v.title, v.zoom, v.g.cols, v.hover);
+            let (text, ranges) = widgets::render_more(&v.title, v.vp.zoom, v.vp.g.cols, v.hover);
             (text, ranges, None)
         } else {
-            let (text, ranges) = widgets::render_bar(&v.title, v.mode == Mode::Source, !v.history.is_empty(), v.g.cols, v.hover);
+            let (text, ranges) = widgets::render_bar(&v.title, v.mode == Mode::Source, !v.history.is_empty(), v.vp.g.cols, v.hover);
             (text, ranges, None)
         };
         v.bar = ranges;
@@ -299,21 +287,11 @@ fn draw_bar() {
     out(&format!("{text}{}", ansi::caret(caret)));
 }
 
-/// Device px per CSS px of the page: the device pixel ratio times the page zoom (at zoom Z % one CSS px is Z / 100
-/// view points, while `scrollTo`, `scrollY`, `scrollHeight` and client rects stay in CSS px).
-fn css_scale(v: &Viewer) -> f64 {
-    v.dpr * v.zoom as f64 / 100.0
-}
-
-fn doc_rows(v: &Viewer) -> u64 {
-    (v.doc_h * css_scale(v) / v.g.cell_h as f64).ceil() as u64
-}
-
 /// Rows the page shows: all but the bar, and but the last while a toast or the status row stands there (the status
 /// row gives way while the button is held).
 fn view_rows(v: &Viewer) -> u32 {
     let last = (v.toast.is_some() || (v.status.is_some() && !v.gestures.held())) as u16;
-    v.g.rows.saturating_sub(FIRST_ROW - 1 + last).max(1) as u32
+    v.vp.g.rows.saturating_sub(FIRST_ROW - 1 + last).max(1) as u32
 }
 
 /// Rows that limit how far the page scrolls: all but the bar, and but the last while a toast stands there. The
@@ -321,7 +299,7 @@ fn view_rows(v: &Viewer) -> u32 {
 /// document's end the last row may stay under its pill.
 fn scroll_rows(v: &Viewer) -> u32 {
     let toast = v.toast.is_some() as u16;
-    v.g.rows.saturating_sub(FIRST_ROW - 1 + toast).max(1) as u32
+    v.vp.g.rows.saturating_sub(FIRST_ROW - 1 + toast).max(1) as u32
 }
 
 /// Whether the status row shows: a link is under the pointer, no toast stands and the button is not held.
@@ -330,9 +308,7 @@ fn status_shown(v: &Viewer) -> bool {
 }
 
 fn page_options(v: &Viewer, line: Option<u32>) -> PageOptions {
-    // Text about as tall as the terminal's: a cell is about 1.35 times the font size.
-    let font_px = (v.g.cell_h as f64 / v.dpr / 1.35).clamp(10.0, 28.0) as f32;
-    PageOptions { theme: v.theme.clone(), font_px, mode: v.mode, line }
+    PageOptions { theme: v.theme.clone(), font_px: v.vp.font_px(), mode: v.mode, line }
 }
 
 fn background(v: &Viewer) -> [u8; 3] {
@@ -425,7 +401,7 @@ fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, tries: u32)
         return after(50, move || open_when_measured(item, mode, keep_top, tries + 1));
     }
     // The size may have arrived since the viewer measured at start: measure again before building the page.
-    if with(|v| v.g) != tty::geometry() {
+    if with(|v| v.vp.g) != tty::geometry() {
         apply_geometry();
         draw_bar();
     }
@@ -510,12 +486,12 @@ fn load_page(html: String) {
                 return;
             }
             with(|v| {
-                v.doc_h = info.doc_h;
+                v.vp.doc_h = info.doc_h;
                 v.loaded = true;
                 v.loaded_at = now_ms();
                 v.generation += 1;
                 v.ready.clear();
-                v.view_top = v.keep_top.take().unwrap_or((info.top_hint * css_scale(v) / v.g.cell_h as f64) as u64);
+                v.vp.view_top = v.keep_top.take().unwrap_or(v.vp.row_at(info.top_hint));
                 // pointer scripts, the status row and the selection were about the page that went
                 v.jobs.clear();
                 v.status = None;
@@ -539,7 +515,7 @@ fn file_changed(path: &Path) {
         with(|v| v.title = "File was removed".into());
         return draw_bar();
     }
-    let (item, mode, top) = with(|v| (v.item.clone(), v.mode, v.view_top));
+    let (item, mode, top) = with(|v| (v.item.clone(), v.mode, v.vp.view_top));
     if let Some(item) = item {
         open(item, mode, Some(top));
     }
@@ -552,7 +528,7 @@ fn watch_images(marker: u64, tries: u32, had_pending: bool) {
     }
     let r = with(|v| v.r.clone());
     r.eval(&script::images_pending(), move |s| {
-        let pending: u64 = s.and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        let pending: u64 = script::decode(s).unwrap_or(0);
         if pending > 0 {
             return after(250, move || watch_images(marker, tries + 1, true));
         }
@@ -581,16 +557,15 @@ fn draw(t_key: f64) {
             v.dirty = true;
             return false;
         }
-        let max_top = doc_rows(v).saturating_sub(scroll_rows(v) as u64);
-        v.view_top = v.view_top.min(max_top);
+        v.vp.view_top = v.vp.view_top.min(v.vp.max_top(scroll_rows(v)));
         true
     });
     if !go {
         return;
     }
     let (lay, rows, missing) = with(|v| {
-        let rows = (view_rows(v) as u64).min(doc_rows(v).saturating_sub(v.view_top)).max(1) as u32;
-        let lay = geom::layout(v.view_top, rows, v.tile_rows, FIRST_ROW, v.generation);
+        let rows = (view_rows(v) as u64).min(v.vp.doc_rows().saturating_sub(v.vp.view_top)).max(1) as u32;
+        let lay = geom::layout(v.vp.view_top, rows, v.vp.tile_rows(), FIRST_ROW, v.generation);
         let missing = lay.iter().map(|(t, _)| *t).find(|t| !v.ready.contains(t));
         (lay, rows, missing)
     });
@@ -608,23 +583,23 @@ fn draw(t_key: f64) {
         for gone in v.placed.difference(&new) {
             s.push_str(&ansi::unplace(*gone));
         }
-        let w = v.g.cols as u32 * v.g.cell_w;
+        let w = v.vp.width_px();
         for (_, p) in &lay {
-            s.push_str(&ansi::place(p, w, v.g.cell_h));
+            s.push_str(&ansi::place(p, w, v.vp.g.cell_h));
         }
         v.placed = new;
         // the selection over the tiles, on the rows they show
-        let view = StripView { top: v.view_top, rows, first_screen_row: FIRST_ROW, width: w, cell_h: v.g.cell_h };
+        let view = StripView { top: v.vp.view_top, rows, first_screen_row: FIRST_ROW, width: w, cell_h: v.vp.g.cell_h };
         s.push_str(&v.strips.update(&v.sel_rects, view, overlay::selection_color(v.theme.base)));
         if let Some((text, _)) = &v.toast {
-            s.push_str(&widgets::render_toast(text, v.g.rows, v.g.cols));
+            s.push_str(&widgets::render_toast(text, v.vp.g.rows, v.vp.g.cols));
         } else if let Some(href) = v.status.as_ref().filter(|_| !v.gestures.held()) {
             // `status_text` leaves out the pill's two padding columns
-            s.push_str(&widgets::render_status(&text::status_text(href, (v.g.cols as usize).saturating_sub(2)), v.g.rows));
+            s.push_str(&widgets::render_status(&text::status_text(href, (v.vp.g.cols as usize).saturating_sub(2)), v.vp.g.rows));
         }
         // placing tiles moves the cursor: put it back in the find field (or keep it hidden)
         s.push_str(&ansi::caret(v.caret));
-        (v.view_top, v.ready.len())
+        (v.vp.view_top, v.ready.len())
     });
     out(&s);
     log(serde_json::json!({"ev": "draw", "top": shown, "tiles": lay.len(), "ready": captured, "key_to_written": now_ms() - t_key}));
@@ -643,9 +618,9 @@ fn capture(tile: u64, done: impl FnOnce(bool) + 'static) {
         (
             v.r.clone(),
             v.generation,
-            tile as f64 * v.tile_rows as f64 * v.g.cell_h as f64 / css_scale(v),
-            v.g.cols as u32 * v.g.cell_w,
-            v.tile_rows * v.g.cell_h,
+            v.vp.tile_top_css(tile),
+            v.vp.width_px(),
+            v.vp.tile_rows() * v.vp.g.cell_h,
             background(v),
             format!("/pk{}_{}", std::process::id(), v.shm_seq),
         )
@@ -685,9 +660,9 @@ fn prefetch() {
             return None;
         }
         let rows = view_rows(v) as u64;
-        let t = v.tile_rows as u64;
-        let first = v.view_top.saturating_sub(rows) / t;
-        let last = (v.view_top + 3 * rows).min(doc_rows(v).max(1) - 1) / t;
+        let t = v.vp.tile_rows() as u64;
+        let first = v.vp.view_top.saturating_sub(rows) / t;
+        let last = (v.vp.view_top + 3 * rows).min(v.vp.doc_rows().max(1) - 1) / t;
         let far: Vec<u64> = v.ready.iter().copied().filter(|x| *x + 2 < first || *x > last + 2).collect();
         let mut s = String::new();
         for x in far {
@@ -697,8 +672,8 @@ fn prefetch() {
         if !s.is_empty() {
             out(&s);
         }
-        let below = (v.view_top / t..=last).find(|x| !v.ready.contains(x));
-        below.or_else(|| (first..v.view_top / t).rev().find(|x| !v.ready.contains(x)))
+        let below = (v.vp.view_top / t..=last).find(|x| !v.ready.contains(x));
+        below.or_else(|| (first..v.vp.view_top / t).rev().find(|x| !v.ready.contains(x)))
     });
     if let Some(tile) = todo {
         with(|v| v.busy = true);
@@ -717,8 +692,8 @@ fn prefetch() {
 
 fn scroll(rows: i64, t_key: f64) {
     with(|v| {
-        let max_top = doc_rows(v).saturating_sub(scroll_rows(v) as u64) as i64;
-        v.view_top = (v.view_top as i64 + rows).clamp(0, max_top.max(0)) as u64;
+        let max_top = v.vp.max_top(scroll_rows(v)) as i64;
+        v.vp.view_top = (v.vp.view_top as i64 + rows).clamp(0, max_top.max(0)) as u64;
     });
     draw(t_key);
 }
@@ -726,26 +701,26 @@ fn scroll(rows: i64, t_key: f64) {
 /// The pane changed size: keep the element at the top of the screen at the top.
 fn resized() {
     let loaded = with(|v| v.loaded);
-    let old = with(|v| (v.view_top, doc_rows(v)));
+    let old = with(|v| (v.vp.view_top, v.vp.doc_rows()));
     if !loaded {
         apply_geometry();
         draw_bar();
         return;
     }
-    let (r, top_css) = with(|v| (v.r.clone(), v.view_top as f64 * v.g.cell_h as f64 / css_scale(v)));
+    let (r, top_css) = with(|v| (v.r.clone(), v.vp.rows_to_css(v.vp.view_top)));
     let t0 = now_ms();
     r.eval(&format!("window.scrollTo(0, {top_css}); {}", script::anchor()), move |anchor| {
         apply_geometry();
         // with page zoom the page's own width is the frame width divided by the zoom
-        let (r, inner) = with(|v| (v.r.clone(), (v.css_w * 100.0 / v.zoom as f64).round()));
+        let (r, inner) = with(|v| (v.r.clone(), v.vp.inner_width()));
         r.wait_width(inner, move |doc_h| {
-            with(|v| v.doc_h = doc_h);
+            with(|v| v.vp.doc_h = doc_h);
             let r = with(|v| v.r.clone());
             r.eval(&script::restore(anchor.as_deref().unwrap_or("null")), move |y| {
                 with(|v| {
-                    v.view_top = match y.and_then(|y| y.trim().parse::<f64>().ok()) {
-                        Some(y) => (y * css_scale(v) / v.g.cell_h as f64).round() as u64,
-                        None if old.1 > 0 => old.0 * doc_rows(v) / old.1,
+                    v.vp.view_top = match script::decode::<f64>(y) {
+                        Some(y) => v.vp.row_nearest(y),
+                        None if old.1 > 0 => old.0 * v.vp.doc_rows() / old.1,
                         None => 0,
                     };
                 });
@@ -761,7 +736,7 @@ fn resized() {
 }
 
 fn act(action: &str) {
-    let (item, mode, top) = with(|v| (v.item.clone(), v.mode, v.view_top));
+    let (item, mode, top) = with(|v| (v.item.clone(), v.mode, v.vp.view_top));
     match action {
         // Reload reads the terminal's colours and Ghostty's font again first.
         "reload" => ask_terminal(move || match item {
@@ -814,8 +789,7 @@ fn run_find() {
     let r = with(|v| v.r.clone());
     let t0 = now_ms();
     r.eval(&script::find(&q, index), move |s| {
-        let v: serde_json::Value = s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let (count, index, y) = (v[0].as_i64().unwrap_or(0), v[1].as_i64().unwrap_or(0), v[2].as_f64().unwrap_or(-1.0));
+        let (count, index, y) = script::decode::<script::FindReply>(s).map_or((0, 0, -1.0), |r| (r.0, r.1, r.2));
         with(|w| {
             if let Some(f) = w.find.as_mut() {
                 f.count = count;
@@ -823,8 +797,8 @@ fn run_find() {
             }
             if y >= 0.0 {
                 // the match a third of the way down the screen
-                let row = (y * css_scale(w) / w.g.cell_h as f64) as u64;
-                w.view_top = row.saturating_sub(view_rows(w) as u64 / 3);
+                let row = w.vp.row_at(y);
+                w.vp.view_top = row.saturating_sub(view_rows(w) as u64 / 3);
             }
         });
         invalidate();
@@ -859,23 +833,24 @@ fn close_find() {
 
 /// Change the page zoom, keep the element at the top of the screen at the top, remember the zoom.
 fn zoom(f: impl FnOnce(u32) -> u32) {
-    let (old, new) = with(|v| (v.zoom, f(v.zoom)));
+    let (old, new) = with(|v| (v.vp.zoom, f(v.vp.zoom)));
     if old == new || !with(|v| v.loaded) {
         return;
     }
     let _ = state::set_zoom(new);
     let (r, top_css) = with(|v| {
         // the page is still at the old zoom while the anchor is read
-        let top_css = v.view_top as f64 * v.g.cell_h as f64 / css_scale(v);
-        v.zoom = new;
+        let top_css = v.vp.rows_to_css(v.vp.view_top);
+        v.vp.zoom = new;
         (v.r.clone(), top_css)
     });
     let t0 = now_ms();
     r.eval(&format!("window.scrollTo(0, {top_css}); {}", script::anchor()), move |anchor| {
-        let (r, inner) = with(|v| (v.r.clone(), (v.css_w * 100.0 / new as f64).round()));
+        // the width this zoom gives, whatever zoom a later press has asked for since
+        let (r, inner) = with(|v| (v.r.clone(), Viewport { zoom: new, ..v.vp }.inner_width()));
         r.set_zoom(new);
         r.wait_width(inner, move |doc_h| {
-            with(|v| v.doc_h = doc_h);
+            with(|v| v.vp.doc_h = doc_h);
             restore_and_draw(anchor, t0);
         });
     });
@@ -886,8 +861,8 @@ fn restore_and_draw(anchor: Option<String>, t0: f64) {
     let r = with(|v| v.r.clone());
     r.eval(&script::restore(anchor.as_deref().unwrap_or("null")), move |y| {
         with(|v| {
-            if let Some(y) = y.and_then(|y| y.trim().parse::<f64>().ok()) {
-                v.view_top = (y * css_scale(v) / v.g.cell_h as f64).round() as u64;
+            if let Some(y) = script::decode::<f64>(y) {
+                v.vp.view_top = v.vp.row_nearest(y);
             }
         });
         invalidate();
@@ -921,12 +896,11 @@ fn screenshot() {
     let (r, top_css, h_css, doc) = with(|v| {
         v.shooting = true;
         let doc = v.item.as_ref().map(|i| Path::new(&i.label).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).unwrap_or_default();
-        let scale = css_scale(v);
-        (v.r.clone(), v.view_top as f64 * v.g.cell_h as f64 / scale, view_rows(v) as f64 * v.g.cell_h as f64 / scale, doc)
+        (v.r.clone(), v.vp.rows_to_css(v.vp.view_top), v.vp.rows_to_css(view_rows(v) as u64), doc)
     });
     let line_js = format!("window.scrollTo(0, {top_css}); (() => {{ const e = document.elementFromPoint(40, 4); const tr = e && e.closest('tr[id^=L]'); return JSON.stringify(tr ? tr.id.slice(1) : null); }})()");
     r.eval(&line_js, move |line| {
-        let line = line.and_then(|l| serde_json::from_str::<Option<String>>(&l).ok()).flatten();
+        let line = script::decode::<Option<String>>(line).flatten();
         let stamp = timestamp();
         let name = match line {
             Some(n) => format!("{stamp}-{doc}-L{n}.png"),
@@ -940,7 +914,7 @@ fn screenshot() {
                 Ok(()) => {
                     let copied = super::clipboard::copy_png(&shown).is_ok();
                     let (head, tail) = ("\u{25cf} Screenshot saved to ", if copied { " \u{b7} copied to clipboard" } else { "" });
-                    let room = with(|v| v.g.cols as usize).saturating_sub(2 + text::display_width(head) + text::display_width(tail));
+                    let room = with(|v| v.vp.g.cols as usize).saturating_sub(2 + text::display_width(head) + text::display_width(tail));
                     toast(format!("{head}{}{tail}", text::shorten_path(&shown.to_string_lossy(), room)));
                     log(serde_json::json!({"ev": "screenshot", "path": shown}));
                 }
@@ -980,7 +954,7 @@ fn toast_for(text: String, ms: u64) {
 fn end_toast() {
     let rows = with(|v| {
         v.toast = None;
-        v.g.rows
+        v.vp.g.rows
     });
     out(&ansi::clear_row(rows));
     draw(now_ms());
@@ -1079,13 +1053,13 @@ fn selected(op: SelOp, reply: Option<String>) {
     match op {
         SelOp::Press { .. } => {}
         SelOp::Word { .. } | SelOp::Extend { .. } | SelOp::Rects | SelOp::Clear => {
-            let css = reply.and_then(|s| serde_json::from_str::<Option<Vec<[f64; 4]>>>(&s).ok()).flatten();
-            with(|v| v.sel_rects = overlay::rects_from_css(&css.unwrap_or_default(), css_scale(v)));
+            let css = script::decode::<Vec<[f64; 4]>>(reply).unwrap_or_default();
+            with(|v| v.sel_rects = overlay::rects_from_css(&css, v.vp.css_scale()));
             draw(now_ms());
         }
         SelOp::Text => {
             // null without a selection, "" for an empty one: nothing to copy then
-            let text = reply.and_then(|s| serde_json::from_str::<Option<String>>(&s).ok()).flatten();
+            let text = script::decode::<Option<String>>(reply).flatten();
             let Some(text) = text.filter(|t| !t.is_empty()) else { return };
             let copied = super::clipboard::copy_text(&text);
             log(serde_json::json!({"ev": "copy", "chars": text.chars().count(), "ok": copied.is_ok()}));
@@ -1099,7 +1073,7 @@ fn selected(op: SelOp, reply: Option<String>) {
 
 /// The link a `script::hit` reply names, if any.
 fn hit_href(reply: Option<String>) -> Option<String> {
-    reply.and_then(|h| serde_json::from_str::<Option<String>>(&h).ok()).flatten()
+    script::decode::<Option<String>>(reply).flatten()
 }
 
 /// A hover's answer: the status row shows the link's destination, or goes when there is none.
@@ -1120,7 +1094,7 @@ fn hovered(href: Option<String>) {
 /// Draw again after the status row came, went or changed; a row the page takes back is cleared first, as the page
 /// may end above it.
 fn redraw_status(was_shown: bool) {
-    let (shown, rows, caret) = with(|v| (status_shown(v), v.g.rows, v.caret));
+    let (shown, rows, caret) = with(|v| (status_shown(v), v.vp.g.rows, v.caret));
     if was_shown && !shown {
         out(&format!("{}{}", ansi::clear_row(rows), ansi::caret(caret)));
     }
@@ -1146,7 +1120,7 @@ fn follow(href: &str) {
         return scroll_to_anchor(frag);
     }
     if path.is_file() {
-        let (item, mode, top) = with(|v| (v.item.clone(), v.mode, v.view_top));
+        let (item, mode, top) = with(|v| (v.item.clone(), v.mode, v.vp.view_top));
         if let Some(i) = item {
             with(|v| v.history.push((i, mode, top)));
             history_changed();
@@ -1161,8 +1135,8 @@ fn scroll_to_anchor(frag: &str) {
     let id = serde_json::to_string(&text::percent_decode(frag)).unwrap();
     let js = format!("(() => {{ const e = document.getElementById({id}); return JSON.stringify(e ? e.getBoundingClientRect().top + window.scrollY : -1); }})()");
     r.eval(&js, |y| {
-        if let Some(y) = y.and_then(|y| y.parse::<f64>().ok()).filter(|y| *y >= 0.0) {
-            with(|v| v.view_top = (y * css_scale(v) / v.g.cell_h as f64) as u64);
+        if let Some(y) = script::decode::<f64>(y).filter(|y| *y >= 0.0) {
+            with(|v| v.vp.view_top = v.vp.row_at(y));
             draw(now_ms());
         }
     });
@@ -1292,7 +1266,7 @@ fn on_key(k: Key, t: f64) {
 }
 
 fn on_mouse(m: Mouse, t: f64) {
-    let (cell_w, cell_h) = with(|v| (v.g.cell_w.max(1), v.g.cell_h.max(1)));
+    let (cell_w, cell_h) = with(|v| (v.vp.g.cell_w.max(1), v.vp.g.cell_h.max(1)));
     // A report names a cell (herdr before 0.9.4 sends cells even when asked for pixels): its centre stands for the
     // pointer, so positions move in steps of a cell.
     let px = geom::cell_center(m.col, m.row, cell_w, cell_h);
@@ -1309,14 +1283,14 @@ fn on_mouse(m: Mouse, t: f64) {
             }
             pointer(m, (col, row), px, on_bar, t);
         }
-        MouseKind::Press if with(|v| v.toast.is_some() && row == v.g.rows) => end_toast(),
+        MouseKind::Press if with(|v| v.toast.is_some() && row == v.vp.g.rows) => end_toast(),
         MouseKind::Press if on_bar => {
             if let Some(n) = item {
                 row_click(n);
             }
         }
         // The status row stands for the link it shows: a press on it follows that link and is no press on the page.
-        MouseKind::Press if m.button == 0 && with(|v| v.loaded && row == v.g.rows && status_shown(v)) => {
+        MouseKind::Press if m.button == 0 && with(|v| v.loaded && row == v.vp.g.rows && status_shown(v)) => {
             if let Some(href) = with(|v| v.status.clone()) {
                 follow(&href);
             }
@@ -1334,9 +1308,8 @@ fn pointer(m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
     let (gesture, (x, y), was, held, on_page) = with(|v| {
         let was = status_shown(v);
         let held = v.gestures.held();
-        let scale = css_scale(v);
-        let (x, y) = geom::page_point(px.0, px.1, v.g.cell_h, FIRST_ROW, view_rows(v), scale);
-        let point = (x, y + v.view_top as f64 * v.g.cell_h as f64 / scale);
+        let (x, y) = geom::page_point(px.0, px.1, v.vp.g.cell_h, FIRST_ROW, view_rows(v), v.vp.css_scale());
+        let point = (x, y + v.vp.rows_to_css(v.vp.view_top));
         let gesture = v.gestures.on(m.kind, m.button, cell, t);
         if on_bar && m.kind == MouseKind::Move && m.button == 3 {
             // the bar's tooltips take over from the status row
