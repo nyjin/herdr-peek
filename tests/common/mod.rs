@@ -32,6 +32,13 @@ impl Temp {
     }
 }
 
+/// A folder that holds no file and that no test writes to, the same for the whole test binary: a name tempfile made
+/// unique, removed at once. For paths that must not exist (documents a core test names but never reads).
+pub fn nowhere() -> &'static Path {
+    static GONE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    GONE.get_or_init(|| tempfile::tempdir().unwrap().path().to_path_buf())
+}
+
 /// `git init` in `dir`, created first.
 pub fn git_init(dir: &Path) {
     fs::create_dir_all(dir).unwrap();

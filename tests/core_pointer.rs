@@ -2,6 +2,8 @@
 //! the selection, hover and links, as `src/mac/viewer.rs` did them at the base of Task 10. Mouse reports name cells;
 //! the pane is 120 x 40 cells of 10 x 20 px at dpr 2 and page zoom 150 % (3 device px per CSS px). A `Call` effect is
 //! a viewer function not in core yet.
+mod common;
+
 use peek::base::ansi;
 use peek::base::geom::{Geometry, Rect, Viewport};
 use peek::base::input::{Key, Mouse, MouseKind};
@@ -21,7 +23,7 @@ fn item_at(path: PathBuf) -> Item {
 fn shown_in(base: PathBuf) -> Viewer {
     let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 4000.0, view_top: 0 };
     let mut v = Viewer::new(vp, base, 500.0, false);
-    v.doc.item = Some(item_at(PathBuf::from("/tmp/peek-test-docs/notes.md")));
+    v.doc.item = Some(item_at(common::nowhere().join("notes.md")));
     v.doc.title = "notes.md".into();
     peek::core::begin_page(&mut v.doc, &mut v.tiles);
     v.doc.loaded = true;
@@ -29,7 +31,7 @@ fn shown_in(base: PathBuf) -> Viewer {
 }
 
 fn shown() -> Viewer {
-    shown_in(PathBuf::from("/tmp/peek-test"))
+    shown_in(common::nowhere().join("session"))
 }
 
 fn call(c: Call) -> Effect {
@@ -167,10 +169,8 @@ fn hover_shows_the_status_row_unless_held_or_toasted() {
 
 #[test]
 fn click_on_a_link_opens_or_pushes_history_and_back_returns() {
-    let dir = std::env::temp_dir().join(format!("peek-core-pointer-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let other = dir.join("other.md");
-    std::fs::write(&other, "# Other\n").unwrap();
+    let dir = common::Temp::new();
+    let other = common::write_file(&dir.root, "other.md", "# Other\n");
     let click = |v: &mut Viewer, answer: &str| {
         v.on_mouse(mouse(MouseKind::Press, 0, 5, 3), 0.0);
         let (_, reply) = start(v);
@@ -203,21 +203,21 @@ fn click_on_a_link_opens_or_pushes_history_and_back_returns() {
     assert!(!v.history.is_empty());
     // Back returns to it
     let fx = v.on_key(Key::Char('h'), 20.0);
-    let notes = item_at(PathBuf::from("/tmp/peek-test-docs/notes.md"));
+    let notes = item_at(common::nowhere().join("notes.md"));
     let back = call(Call::Open { item: notes, mode: Mode::Rendered, keep_top: Some(12) });
     assert!(matches!(fx.as_slice(), [Effect::Write(_), b] if *b == back), "{fx:?}");
     assert!(v.history.is_empty());
     // a link to an anchor in the shown document scrolls; a link to a missing file does nothing
     let mut v = shown();
-    let fx = click(&mut v, "\"file:///tmp/peek-test-docs/notes.md#part%203\"");
+    let fx = click(&mut v, &format!("\"file://{}#part%203\"", common::nowhere().join("notes.md").display()));
     assert_eq!(fx[0], Effect::Eval(script::element_top("part 3"), Reply::Anchor { marker: 1 }));
     let mut v = shown();
-    assert_eq!(click(&mut v, "\"file:///tmp/peek-test-docs/missing.md\""), vec![call(Call::PointerDone)]);
+    let missing = format!("\"file://{}\"", common::nowhere().join("missing.md").display());
+    assert_eq!(click(&mut v, &missing), vec![call(Call::PointerDone)]);
     // the status row stands for its link: a press on it follows that link
     let mut v = shown();
     v.last.status = Some("https://example.com/c".into());
     assert_eq!(v.on_mouse(mouse(MouseKind::Press, 0, 3, 40), 30.0), vec![Effect::Open("https://example.com/c".into())]);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn pointer_job_waits_while_a_capture_holds_the_lock() {
     v.on_mouse(mouse(MouseKind::Move, 3, 5, 3), 0.0);
     assert!(v.pointer.jobs.is_empty());
     v.doc.loaded = true;
-    v.choices.items = vec![item_at(PathBuf::from("/tmp/a.md")), item_at(PathBuf::from("/tmp/b.md"))];
+    v.choices.items = vec![item_at(common::nowhere().join("a.md")), item_at(common::nowhere().join("b.md"))];
     v.on_mouse(mouse(MouseKind::Move, 3, 7, 3), 10.0);
     assert!(v.pointer.jobs.is_empty());
 }
@@ -307,10 +307,10 @@ fn wheel_bar_and_toast_clicks() {
 
 #[test]
 fn browser_opens_the_page_copy_or_the_address() {
-    let base = std::env::temp_dir().join(format!("peek-core-browser-{}", std::process::id()));
+    let dir = common::Temp::new();
+    let base = dir.root.clone();
     std::fs::create_dir_all(base.join("browser")).unwrap();
-    let doc = base.join("doc.md");
-    std::fs::write(&doc, "# Title\n\ntext\n").unwrap();
+    let doc = common::write_file(&base, "doc.md", "# Title\n\ntext\n");
     let mut v = shown_in(base.clone());
     v.doc.item = Some(item_at(doc.clone()));
     let copy = base.join("browser").join("doc.md.html");
@@ -325,5 +325,4 @@ fn browser_opens_the_page_copy_or_the_address() {
     std::fs::remove_dir_all(base.join("browser")).unwrap();
     let fx = v.browser();
     assert!(matches!(fx.as_slice(), [Effect::Notify(m)] if m.starts_with("Cannot open in the browser: ")), "{fx:?}");
-    std::fs::remove_dir_all(&base).unwrap();
 }

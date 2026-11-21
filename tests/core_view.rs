@@ -1,6 +1,8 @@
 //! The viewer's core methods (`core::Viewer`): each test feeds keys, replies or timers and checks the effects and
 //! the state, as `src/mac/viewer.rs` did it at the base of Task 9 (row 1, toasts, keys, find, and the pointer
 //! scripts' turn at the lock). A `Call` effect is a viewer function not in core yet.
+mod common;
+
 use peek::base::ansi;
 use peek::base::geom::{Geometry, Viewport};
 use peek::base::input::Key;
@@ -12,19 +14,20 @@ use peek::core::pointer::Job;
 use peek::core::row1::Row1;
 use peek::core::{Call, Effect, Reply, Timer, Viewer};
 use peek::services::script;
-use std::path::PathBuf;
 
 const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
 
+/// Document `name`, in a folder no file is in.
 fn item(name: &str) -> Item {
-    Item { label: format!("/tmp/{name}"), path: Some(PathBuf::from(format!("/tmp/{name}"))), url: None, line: None }
+    let path = common::nowhere().join(name);
+    Item { label: path.display().to_string(), path: Some(path), url: None, line: None }
 }
 
 /// A 120 x 40 pane of 10 x 20 px cells at dpr 2 and page zoom 150 %, showing `notes.md` (page load 1, done at 0 ms),
-/// 4000 CSS px tall, at its top.
+/// 4000 CSS px tall, at its top. Neither the document nor the session folder exists.
 fn shown() -> Viewer {
     let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 4000.0, view_top: 0 };
-    let mut v = Viewer::new(vp, PathBuf::from("/tmp/peek-test"), 500.0, false);
+    let mut v = Viewer::new(vp, common::nowhere().join("session"), 500.0, false);
     v.doc.item = Some(item("notes.md"));
     v.doc.title = "notes.md".into();
     peek::core::begin_page(&mut v.doc, &mut v.tiles);
@@ -333,8 +336,8 @@ fn no_pointer_script_while_the_lock_is_held_or_the_page_loads() {
 // Behaviour decision 11: WebKit sometimes holds a script's answer until the next script is sent. A held answer is
 // nudged out with a no-op script every 100 ms; only 5 s of silence fails the step.
 
-/// What a nudge sends: the no-op script, and the next nudge in 100 ms. The script is a string literal: the web view
-/// reads every answer as a string, and a number (`0`) ended the viewer in a pty run.
+/// What a nudge sends: the no-op script, and the next nudge in 100 ms. The script is a string literal, as every page
+/// script's answer is: the web view reads any other answer as none.
 fn nudge(hold: u64) -> Vec<Effect> {
     assert_eq!(NUDGE_JS, "'0'");
     vec![Effect::Eval(NUDGE_JS.into(), Reply::Nudge), Effect::After(100, Timer::Nudge { hold })]
