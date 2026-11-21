@@ -34,13 +34,13 @@ pub struct Gate {
     pub lock: Lock,
     /// A relayout waiting for the lock: every request since the last one started, merged.
     pub relayout: Option<RelayoutReq>,
-    /// A screenshot waiting for the lock.
-    pub shot: bool,
+    /// Screenshots waiting for the lock: each request takes its own, in turn.
+    pub shots: u32,
 }
 
 impl Default for Gate {
     fn default() -> Gate {
-        Gate { lock: Lock::Free, relayout: None, shot: false }
+        Gate { lock: Lock::Free, relayout: None, shots: 0 }
     }
 }
 
@@ -53,9 +53,9 @@ impl Gate {
         });
     }
 
-    /// Ask for a screenshot.
+    /// Ask for a screenshot. Two asked for while the lock is held are two screenshots.
     pub fn request_shot(&mut self) {
-        self.shot = true;
+        self.shots += 1;
     }
 
     /// Take the lock for a capture or a pointer script, when it is free and no relayout or screenshot waits (they go
@@ -65,7 +65,7 @@ impl Gate {
         let allowed = self.lock == Lock::Free
             && matches!(what, Lock::Capture(_) | Lock::Pointer)
             && self.relayout.is_none()
-            && !self.shot;
+            && self.shots == 0;
         if allowed {
             self.lock = what;
         }
@@ -82,7 +82,8 @@ impl Gate {
             self.lock = Lock::Relayout;
             return Some(Next::Relayout(req));
         }
-        if std::mem::take(&mut self.shot) {
+        if self.shots > 0 {
+            self.shots -= 1;
             self.lock = Lock::Shot;
             return Some(Next::Shot);
         }

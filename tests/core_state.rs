@@ -186,7 +186,7 @@ fn released_lock_starts_relayout_before_shot() {
     assert!(!gate.try_take(Lock::Capture(1)) && !gate.try_take(Lock::Pointer));
     assert!(!gate.try_take(Lock::Shot), "a shot is asked for and started, not taken");
     assert_eq!(gate.start(), Some(Next::Shot));
-    assert_eq!((gate.lock, gate.shot), (Lock::Shot, false));
+    assert_eq!((gate.lock, gate.shots), (Lock::Shot, 0));
     assert_eq!(gate.start(), None, "held");
     // captures and pointer scripts wait while the screenshot holds the lock
     assert!(!gate.try_take(Lock::Capture(1)) && !gate.try_take(Lock::Pointer));
@@ -198,6 +198,19 @@ fn released_lock_starts_relayout_before_shot() {
     assert_eq!(gate.start(), Some(Next::Relayout(RelayoutReq { zoom: None, resize: true })));
     assert_eq!(gate.release(), None, "one request, one relayout");
     assert_eq!(gate.start(), None, "nothing waits");
+}
+
+#[test]
+fn two_shots_requested_while_locked_both_run() {
+    // a screenshot waits its turn (decision 5): two `s` presses during a capture take two screenshots, as today
+    let mut gate = Gate::default();
+    assert!(gate.try_take(Lock::Capture(0)));
+    gate.request_shot();
+    gate.request_shot();
+    assert_eq!(gate.release(), Some(Next::Shot));
+    assert_eq!(gate.release(), Some(Next::Shot));
+    assert_eq!(gate.release(), None);
+    assert_eq!((gate.lock, gate.shots), (Lock::Free, 0));
 }
 
 #[test]
@@ -219,6 +232,13 @@ fn jobs_coalesce_hover_and_extend() {
     assert_eq!(p.jobs.len(), 5, "an extend behind a click waits its turn");
     // first in, first out
     assert_eq!(p.next(), Some(Job::Sel(SelOp::Press { x: 1.0, y: 1.0 })));
+    // the bar's tooltips take over from the status row: a waiting hover goes, the others keep their order
+    let mut p = Pointer::new(500.0);
+    p.push(Job::Click { x: 1.0, y: 1.0 });
+    p.push(Job::Hover { x: 2.0, y: 2.0 });
+    p.push(Job::Sel(SelOp::Text));
+    p.drop_hover();
+    assert_eq!(p.jobs, [Job::Click { x: 1.0, y: 1.0 }, Job::Sel(SelOp::Text)]);
 }
 
 #[test]
