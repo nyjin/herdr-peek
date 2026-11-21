@@ -1004,8 +1004,8 @@ fn timestamp() -> String {
     format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second)
 }
 
-/// A local document: its page with absolute references under `browser/`, opened in the default browser. A link:
-/// the original address.
+/// A local document: its page with absolute references under `browser/`, opened in the browser (`open_target`). A
+/// link: the original address.
 fn browser() {
     let Some(item) = with(|v| v.doc.item.clone()) else { return };
     let target = match (&item.path, &item.url) {
@@ -1020,7 +1020,7 @@ fn browser() {
         (None, Some(url)) => url.clone(),
         _ => return,
     };
-    let _ = std::process::Command::new("open").arg(&target).spawn();
+    open_target(target);
 }
 
 /// Queue a pointer script for the shown page; none while a page loads (the pointer meant the page that went) or
@@ -1134,12 +1134,21 @@ fn redraw_status(was_shown: bool) {
     draw(now_ms());
 }
 
+/// Open `target` (a web address, a `mailto:` link, or a page's browser copy) with the platform's opener: `$PEEK_OPEN`
+/// first, else the system's (decision 4). Off the main thread, since the opener waits for its command.
+fn open_target(target: String) {
+    let opener = with(|v| v.p.opener.clone());
+    std::thread::spawn(move || {
+        let _ = opener.open(&target);
+    });
+}
+
 fn follow(href: &str) {
     if let Some(frag) = href.strip_prefix('#') {
         return scroll_to_anchor(frag);
     }
     if text::is_web_address(href) || href.starts_with("mailto:") {
-        let _ = std::process::Command::new("open").arg(href).spawn();
+        open_target(href.to_string());
         return;
     }
     let Some(rest) = href.strip_prefix("file://") else { return };

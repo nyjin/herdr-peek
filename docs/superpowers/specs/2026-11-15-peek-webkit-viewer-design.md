@@ -172,7 +172,9 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
 - A click (press and release in one cell) follows a link on release, so a drag that starts on a link does not open
   it. The pixel becomes a document point (CSS px: device px / (device pixel ratio × page zoom), plus the view's top);
   peek's hit script scrolls that point into the web view and takes `elementFromPoint(...).closest('a')`. A local file
-  opens in the same viewer and pushes history; a web address goes to `open`; `#anchor` scrolls.
+  opens in the same viewer and pushes history; a web address goes to `$PEEK_OPEN`, else `open` (as do `o` and
+  `peek link`'s web addresses; the viewer honours `$PEEK_OPEN` since 2026-11-22, behaviour decision 4 of the
+  layered-core design); `#anchor` scrolls.
 - A drag selects from the press to the pointer; a double-click selects a word (`Intl.Segmenter`, Korean included; at
   a word's end, that word). Releasing copies the rendered text as plain text, as Safari copies it (the source view:
   the file's lines without line numbers), with a pasteboard mark that select to open skips, and a toast
