@@ -5,7 +5,7 @@
 //! against the spec's copy table (plan task 8).
 use peek::base::model::{FindQuery, SelOp};
 use peek::services::script::{
-    anchor, decode, element_top, find, find_clear, hit, images_pending, ready, restore, scroll_anchor, scroll_probe,
+    decode, element_top, find, find_clear, hit, images_pending, ready, restore, scroll_anchor, scroll_probe,
     selection, top_source_line, width_probe, FindReply, ReadyReply, WidthReply, SKIP,
 };
 use peek::services::script::dom;
@@ -34,7 +34,8 @@ fn find_escapes_query() {
     assert_replies_json(&s);
     // Regex syntax in the text is escaped; quotes and backslashes survive the trip into the script.
     assert_eq!(args(&s)["src"], json!(r#"a\.b"c\\d\(e\)\*'"#));
-    assert!(s.contains("CSS.highlights") && s.contains("peek-find") && s.contains("peek-cur"));
+    // the body's own marks (the shared helpers only delete them)
+    assert!(s.contains("CSS.highlights.set('peek-find'") && s.contains("CSS.highlights.set('peek-cur'"), "{s}");
     assert!(s.contains("createTreeWalker"));
 }
 
@@ -76,6 +77,8 @@ fn find_regex_flag_and_bad_regex_reply() {
 fn find_clear_removes_marks() {
     let s = find_clear();
     assert_replies_json(&s);
+    // the body calls the shared `unmark`, which deletes both marks
+    assert!(s.contains("\nunmark();\n"), "{s}");
     assert!(s.contains("CSS.highlights.delete('peek-find')") && s.contains("CSS.highlights.delete('peek-cur')"));
 }
 
@@ -120,10 +123,10 @@ fn restore_reemits_anchor_numbers() {
 
 #[test]
 fn anchor_and_images_pending_reply_json() {
-    for s in [anchor(), images_pending()] {
+    for s in [scroll_anchor(0.0), images_pending()] {
         assert_replies_json(&s);
     }
-    assert!(anchor().contains("elementFromPoint"));
+    assert!(scroll_anchor(0.0).contains("elementFromPoint(window.innerWidth / 2, y)"));
     assert!(images_pending().contains("document.images") && images_pending().contains(".complete"));
 }
 

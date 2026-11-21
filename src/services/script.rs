@@ -392,19 +392,15 @@ pub fn hit(x_css: f64, y_doc: f64) -> String {
     call(HIT, &json!({ "x": x_css, "y": y_doc }))
 }
 
-/// `[element index, offset]` of the element at the top of the viewport, to keep the reading position: the index
-/// among `document.getElementsByTagName('*')`, the offset a fraction of its height. `[-1, 0]` if none.
-pub fn anchor() -> String {
-    call(ANCHOR, &Value::Null)
-}
-
-/// `anchor()` once the view's top is scrolled to `top_css` (CSS px).
+/// The element at the top of the viewport once the view's top is scrolled to `top_css` (CSS px), to keep the reading
+/// position: `[element index, offset]`, the index among `document.getElementsByTagName('*')`, the offset a fraction of
+/// its height. `[-1, 0]` if none.
 pub fn scroll_anchor(top_css: f64) -> String {
     call(&format!("window.scrollTo(0, a.top);\n{ANCHOR}"), &json!({ "top": num(top_css) }))
 }
 
-/// The scroll y that puts the element from `anchor()` back at the top, or `null` when it is gone. Anything that is
-/// not an `anchor()` reply gives `null`.
+/// The scroll y that puts the element from `scroll_anchor` back at the top, or `null` when it is gone. Anything that
+/// is not a `scroll_anchor` reply gives `null`.
 pub fn restore(anchor_json: &str) -> String {
     match decode::<(i64, f64)>(Some(anchor_json.to_string())) {
         Some((index, offset)) if index >= 0 && offset.is_finite() => call(RESTORE, &json!([index, offset])),

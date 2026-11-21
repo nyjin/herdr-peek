@@ -364,8 +364,8 @@ fn source_page(text: &str, syntax: Option<&SyntaxReference>, title: &str, opts: 
             cell.push_str(&esc(line.trim_end_matches(['\n', '\r'])));
         }
         let hit = if mark == Some(n) { format!(r#" class="{}""#, dom::HIT) } else { String::new() };
-        let (line, num, code) = (dom::LINE, dom::NUM, dom::CODE);
-        write!(rows, r#"<tr id="{line}{n}"{hit}><td class="{num}">{n}</td>"#).unwrap();
+        let (id, num, code) = (dom::LINE, dom::NUM, dom::CODE);
+        write!(rows, r#"<tr id="{id}{n}"{hit}><td class="{num}">{n}</td>"#).unwrap();
         write!(rows, r#"<td class="{code}">{cell}</td></tr>"#).unwrap();
     }
     let body = format!(r#"<table class="{}"><tbody>{rows}</tbody></table>"#, dom::SOURCE);
