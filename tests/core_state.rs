@@ -320,3 +320,47 @@ fn choices_stand_while_they_hold_items() {
     choices.items.clear();
     assert!(!choices.standing());
 }
+
+#[test]
+fn esc_or_click_clears_a_selection_with_rectangles() {
+    let mut sel = Selection::default();
+    assert_eq!(sel.clear_job(), None, "no selection: nothing to clear");
+    sel.set_rects(vec![Rect { x: 0.0, y: 0.0, w: 10.0, h: 20.0 }]);
+    assert_eq!(sel.clear_job(), Some(Job::Sel(SelOp::Clear)));
+}
+
+#[test]
+fn document_names_the_shown_file() {
+    let mut doc = Document::new(PathBuf::from("/tmp/session"));
+    assert_eq!(doc.file_name("page"), "page", "no item: the fallback");
+    doc.item = Some(Item { label: "~/notes/plan.md".into(), path: Some(PathBuf::from("/home/me/notes/plan.md")), url: None, line: None });
+    assert_eq!(doc.file_name("page"), "plan.md");
+    let url = "https://github.com/o/r/pull/7";
+    doc.item = Some(Item { label: url.into(), path: None, url: Some(url.into()), line: None });
+    assert_eq!(doc.file_name(""), "7", "a link: the last part of its address, as the screenshot names it today");
+}
+
+#[test]
+fn place_current_is_the_reading_position() {
+    let mut doc = Document::new(PathBuf::from("/tmp/session"));
+    let vp = viewport(5000.0, 42);
+    assert_eq!(Place::current(&doc, &vp), None, "nothing shown: no place");
+    let item = Item { label: "/a.rs".into(), path: Some(PathBuf::from("/a.rs")), url: None, line: None };
+    doc.item = Some(item.clone());
+    doc.mode = Mode::Source;
+    assert_eq!(Place::current(&doc, &vp), Some(Place { item, mode: Mode::Source, top: 42 }));
+}
+
+#[test]
+fn a_page_moves_marker_and_generation_a_relayout_only_the_generation() {
+    let mut doc = Document::new(PathBuf::from("/tmp/session"));
+    let mut tiles = Tiles::default();
+    tiles.ready.insert(3);
+    assert_eq!(peek::core::begin_page(&mut doc, &mut tiles), 1);
+    assert_eq!((doc.marker, tiles.generation), (1, 1));
+    assert!(tiles.ready.is_empty(), "no tile of the old page is reused");
+    tiles.ready.insert(0);
+    tiles.invalidate();
+    assert_eq!((doc.marker, tiles.generation), (1, 2), "a relayout keeps the load's marker");
+    assert!(tiles.ready.is_empty());
+}

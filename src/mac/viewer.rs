@@ -2,96 +2,65 @@
 //! the hidden WebKit view and shows it as Kitty tiles below a one-row top bar. Everything runs on the main queue;
 //! an input thread and a state thread only post work to it.
 use super::render::{after, Renderer};
-use crate::base::geom::{self, Rect, Viewport};
-use crate::base::input::{self, Gesture, Gestures, Input, Key, Mouse, MouseKind};
+use crate::base::geom::{self, Viewport};
+use crate::base::input::{self, Gesture, Input, Key, Mouse, MouseKind};
 use crate::base::model::{self, Action, Item, Mode, SelOp, ViewState};
 use crate::base::{ansi, text};
+use crate::core::choices::Choices;
+use crate::core::document::Document;
+use crate::core::history::{History, Place};
+use crate::core::last_row::{LastRow, Owner};
+use crate::core::pointer::{Job, Pointer};
 use crate::core::row1::{self, Row1, Row1State};
+use crate::core::selection::Selection;
+use crate::core::theme_state::ThemeState;
+use crate::core::tiles::Tiles;
+use crate::core::FIRST_ROW;
 use crate::services::fetch::{self, Endpoints};
-use crate::services::overlay::{self, StripView, Strips};
+use crate::services::overlay::{self, StripView};
 use crate::services::page::{self, Doc, PageOptions};
-use crate::services::theme::{self, PageTheme};
+use crate::services::theme;
 use crate::services::{herdr, script, state, widgets};
 use crate::unix::tty;
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen};
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const BAR_ROW: u16 = 1;
-const FIRST_ROW: u16 = 2;
 const NOTCH: i64 = 3;
-
-/// A script about the point under the pointer (document CSS px: `geom::page_point` plus the view's top), run by
-/// `next_job`.
-enum Job {
-    /// The link under a resting pointer, for the status row.
-    Hover { x: f64, y: f64 },
-    /// The link under a click, to follow.
-    Click { x: f64, y: f64 },
-    /// The selection script: start, extend or clear the selection, ask for its rectangles or its text.
-    Sel(SelOp),
-}
 
 struct Viewer {
     r: Renderer,
     /// The pane, the device pixel ratio, the page zoom, the document's height and the row at the view's top.
     vp: Viewport,
-    generation: u32,
-    marker: u64,
-    ready: HashSet<u64>,
-    placed: HashSet<u32>,
+    /// The shown item, its view and title, and its loads.
+    doc: Document,
+    tiles: Tiles,
     /// A capture is between its scroll and its snapshot: screenshots and pointer scripts, which scroll, wait.
     busy: bool,
-    dirty: bool,
-    loaded: bool,
-    item: Option<Item>,
-    choices: Vec<Item>,
-    mode: Mode,
-    /// macOS's appearance at start: dark or light when the terminal does not answer with its background.
-    system_dark: bool,
-    /// Colours and code font for pages: asked of the terminal at start and on reload only (`ask_terminal`).
-    theme: Arc<PageTheme>,
-    /// The colour query (`theme::Asker`) and what runs when the one in flight is done.
-    asker: theme::Asker,
-    after_ask: Vec<Box<dyn FnOnce()>>,
-    /// `/tmp/peek-<uid>/<project>/<session>`: pages, browser copies and screenshots live under it.
-    base: PathBuf,
-    page_file: Option<PathBuf>,
-    history: Vec<(Item, Mode, u64)>,
-    keep_top: Option<u64>,
-    watcher: Option<super::watch::Watcher>,
-    loaded_at: f64,
-    /// Row 1: the bar, the zoom row or the find row, the item under the pointer, the items' ranges and the caret.
-    row1: Row1State,
-    /// A toast on the last row (text, id) until its time is up or it is clicked; the page gives up that row
-    /// meanwhile (the picture would cover text).
-    toast: Option<(String, u64)>,
-    /// Toasts shown so far: the next toast's id. Ids never repeat, so an earlier toast's timer never ends a later one.
-    toasts: u64,
-    /// Mouse reports on the page told apart as clicks, drags, double-clicks and hover.
-    gestures: Gestures,
-    /// Pointer scripts waiting to run: one at a time, never while a capture runs (`next_job`).
-    jobs: VecDeque<Job>,
-    job_running: bool,
     /// A screenshot is between its first scroll and its snapshot: captures and pointer scripts, which scroll, wait.
     shooting: bool,
-    /// The destination of the link under the pointer, shown on the last row (the status row) unless a toast stands
-    /// there or the button is held.
-    status: Option<String>,
-    /// The selection's rectangles in device px from the document's top; empty without a selection.
-    sel_rects: Vec<Rect>,
-    /// The selection's strips the terminal holds (`overlay::Strips`), placed with every draw.
-    strips: Strips,
-    title: String,
-    shm_seq: u64,
+    /// A pointer script runs (`next_job`).
+    job_running: bool,
+    /// Mouse reports on the page told apart as gestures, and the pointer scripts waiting to run.
+    pointer: Pointer,
+    sel: Selection,
+    /// The last row: a toast, the status row, or the page.
+    last: LastRow,
+    /// Row 1: the bar, the zoom row or the find row, the item under the pointer, the items' ranges and the caret.
+    row1: Row1State,
+    /// Colours and code font for pages: asked of the terminal at start and on reload only (`ask_terminal`).
+    theme: ThemeState,
+    history: History,
+    choices: Choices,
+    watcher: Option<super::watch::Watcher>,
     log: Option<File>,
 }
 
@@ -143,38 +112,19 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
         *v.borrow_mut() = Some(Viewer {
             r: Renderer::new(mtm),
             vp: Viewport { g: tty::geometry(), dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 },
-            generation: 0,
-            marker: 0,
-            ready: HashSet::new(),
-            placed: HashSet::new(),
+            doc: Document::new(base),
+            tiles: Tiles::default(),
             busy: false,
-            dirty: false,
-            loaded: false,
-            item: None,
-            choices: Vec::new(),
-            mode: Mode::Rendered,
-            system_dark: dark,
-            theme: Arc::new(PageTheme::builtin(dark)),
-            asker: theme::Asker::default(),
-            after_ask: Vec::new(),
-            base,
-            page_file: None,
-            history: Vec::new(),
-            keep_top: None,
-            watcher: None,
-            loaded_at: 0.0,
-            row1: Row1State::default(),
-            toast: None,
-            toasts: 0,
-            gestures: Gestures::new(NSEvent::doubleClickInterval() * 1000.0),
-            jobs: VecDeque::new(),
-            job_running: false,
             shooting: false,
-            status: None,
-            sel_rects: Vec::new(),
-            strips: Strips::default(),
-            title: "peek".into(),
-            shm_seq: 0,
+            job_running: false,
+            pointer: Pointer::new(NSEvent::doubleClickInterval() * 1000.0),
+            sel: Selection::default(),
+            last: LastRow::default(),
+            row1: Row1State::default(),
+            theme: ThemeState::new(dark),
+            history: History::default(),
+            choices: Choices::default(),
+            watcher: None,
             log,
         })
     });
@@ -251,39 +201,29 @@ fn apply_geometry() {
 /// field or is hidden.
 fn draw_bar() {
     let (text, caret) = with(|v| {
-        let (source, back) = (v.mode == Mode::Source, !v.history.is_empty());
-        let text = v.row1.render(&v.title, source, back, v.vp.zoom, v.vp.g.cols);
+        let (source, back) = (v.doc.mode == Mode::Source, !v.history.is_empty());
+        let text = v.row1.render(&v.doc.title, source, back, v.vp.zoom, v.vp.g.cols);
         (text, v.row1.caret)
     });
     out(&format!("{text}{}", ansi::caret(caret)));
 }
 
-/// Rows the page shows: all but the bar, and but the last while a toast or the status row stands there (the status
-/// row gives way while the button is held).
+/// Rows the page shows (`LastRow::view_rows`).
 fn view_rows(v: &Viewer) -> u32 {
-    let last = (v.toast.is_some() || (v.status.is_some() && !v.gestures.held())) as u16;
-    v.vp.g.rows.saturating_sub(FIRST_ROW - 1 + last).max(1) as u32
+    v.last.view_rows(&v.vp.g, v.pointer.gestures.held())
 }
 
-/// Rows that limit how far the page scrolls: all but the bar, and but the last while a toast stands there. The
-/// status row does not count, so its coming, going or giving way to a held button never moves the page; at the
-/// document's end the last row may stay under its pill.
-fn scroll_rows(v: &Viewer) -> u32 {
-    let toast = v.toast.is_some() as u16;
-    v.vp.g.rows.saturating_sub(FIRST_ROW - 1 + toast).max(1) as u32
-}
-
-/// Whether the status row shows: a link is under the pointer, no toast stands and the button is not held.
+/// Whether the status row shows: it owns the last row.
 fn status_shown(v: &Viewer) -> bool {
-    v.status.is_some() && v.toast.is_none() && !v.gestures.held()
+    v.last.owner(v.pointer.gestures.held()) == Owner::Status
 }
 
 fn page_options(v: &Viewer, line: Option<u32>) -> PageOptions {
-    PageOptions { theme: v.theme.clone(), font_px: v.vp.font_px(), mode: v.mode, line }
+    PageOptions { theme: v.theme.theme.clone(), font_px: v.vp.font_px(), mode: v.doc.mode, line }
 }
 
 fn background(v: &Viewer) -> [u8; 3] {
-    let b = v.theme.base;
+    let b = v.theme.theme.base;
     [b.0, b.1, b.2]
 }
 
@@ -291,10 +231,7 @@ fn background(v: &Viewer) -> [u8; 3] {
 /// page theme and run `then`. Only at start and on reload: a theme change while the viewer is open is not followed.
 /// A query already in flight takes `then` along; when it is done is `theme::Asker`'s rule, with a 300 ms deadline.
 fn ask_terminal(then: impl FnOnce() + 'static) {
-    let id = with(|v| {
-        v.after_ask.push(Box::new(then));
-        v.asker.start()
-    });
+    let id = with(|v| v.theme.ask(Box::new(then)));
     let Some(id) = id else { return };
     out(&ansi::color_query());
     std::thread::spawn(move || {
@@ -304,11 +241,7 @@ fn ask_terminal(then: impl FnOnce() + 'static) {
         DispatchQueue::main().exec_async(move || {
             log(serde_json::json!({"ev": "fonts", "id": id, "ms": ms, "fonts": fonts}));
             // Read after the deadline: the theme built without them takes them now, so later pages show them.
-            with(|v| {
-                if let Some(late) = v.asker.fonts(id, fonts) {
-                    v.theme = Arc::new(PageTheme { code_fonts: late, ..(*v.theme).clone() });
-                }
-            });
+            with(|v| v.theme.fonts(id, fonts));
             finish_asking(None);
         });
     });
@@ -317,13 +250,13 @@ fn ask_terminal(then: impl FnOnce() + 'static) {
 
 fn on_osc(body: String) {
     // An answer with no query in flight (late, or not asked for) changes nothing.
-    if with(|v| v.asker.answer(&body)) {
+    if with(|v| v.theme.asker.query.answer(&body)) {
         finish_asking(None);
     }
 }
 
 fn on_attributes() {
-    with(|v| v.asker.attributes());
+    with(|v| v.theme.asker.query.attributes());
     finish_asking(None);
 }
 
@@ -331,14 +264,12 @@ fn on_attributes() {
 /// by then stay as they were until they come.
 fn finish_asking(deadline: Option<u64>) {
     let done = with(|v| {
-        let (colors, fonts) = v.asker.finish(deadline)?;
-        let fonts = fonts.unwrap_or_else(|| v.theme.code_fonts.clone());
-        v.theme = Arc::new(PageTheme::from_terminal(&colors, v.system_dark, fonts));
-        Some((std::mem::take(&mut v.after_ask), colors.answered(), v.theme.dark, v.theme.code_fonts.clone()))
+        let built = v.theme.finish(deadline)?;
+        Some((built, v.theme.theme.dark, v.theme.theme.code_fonts.clone()))
     });
-    let Some((then, answered, dark, fonts)) = done else { return };
-    log(serde_json::json!({"ev": "theme", "answered": answered, "dark": dark, "fonts": fonts}));
-    for f in then {
+    let Some((built, dark, fonts)) = done else { return };
+    log(serde_json::json!({"ev": "theme", "answered": built.answered, "dark": dark, "fonts": fonts}));
+    for f in built.waiters {
         f();
     }
 }
@@ -352,9 +283,8 @@ fn message(lines: &[String]) {
     // `delete_all` took the images with the placements (herdr frees every image left without one, placed or not):
     // the tiles captured and the selection's strips are gone
     with(|v| {
-        v.placed.clear();
-        v.ready.clear();
-        v.strips.forget();
+        v.tiles.forget();
+        v.sel.strips.forget();
     });
     out(&s);
 }
@@ -368,7 +298,7 @@ fn open(item: Item, mode: Mode, keep_top: Option<u64>) {
 /// The page's font size comes from the cell size, which herdr reports a moment after the pane starts: wait for
 /// it (up to a second) before the first page is built.
 fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, tries: u32) {
-    if (!tty::pixel_size_known() || with(|v| v.asker.in_flight())) && tries < 20 {
+    if (!tty::pixel_size_known() || with(|v| v.theme.asker.query.in_flight())) && tries < 20 {
         return after(50, move || open_when_measured(item, mode, keep_top, tries + 1));
     }
     // The size may have arrived since the viewer measured at start: measure again before building the page.
@@ -380,16 +310,16 @@ fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, tries: u32)
 }
 
 fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
-    let name = Path::new(&item.label).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(item.label.clone());
-    with(|v| {
-        v.loaded = false;
-        v.mode = mode;
-        v.title = name.clone();
-        v.choices.clear();
+    let name = with(|v| {
+        v.doc.loaded = false;
+        v.doc.mode = mode;
+        v.doc.item = Some(item.clone());
+        v.doc.title = v.doc.file_name(&item.label);
+        v.choices.items.clear();
         v.row1.close_find();
-        v.keep_top = keep_top;
-        v.item = Some(item.clone());
+        v.doc.keep_top = keep_top;
         v.watcher = None;
+        v.doc.title.clone()
     });
     draw_bar();
     if keep_top.is_none() {
@@ -425,7 +355,7 @@ fn fetch_link(url: String, fresh: bool) {
         };
         DispatchQueue::main().exec_async(move || {
             // the bar names the issue, page or PR rather than the last part of its address
-            with(|v| v.title = fetched.title.clone());
+            with(|v| v.doc.title = fetched.title.clone());
             draw_bar();
             let opts = with(|v| page_options(v, None));
             match page::build(&Doc::Fetched(fetched), &opts) {
@@ -439,34 +369,34 @@ fn fetch_link(url: String, fresh: bool) {
 /// Write `html` as the next page file and load it.
 fn load_page(html: String) {
     let (pages, marker) = with(|v| {
-        v.marker += 1;
-        (v.base.join("pages"), v.marker)
+        let marker = crate::core::begin_page(&mut v.doc, &mut v.tiles);
+        (v.doc.base.join("pages"), marker)
     });
     let file = pages.join(format!("{marker}.html"));
     if let Err(e) = std::fs::write(&file, html) {
         return message(&[format!("Cannot write {}: {e}", file.display())]);
     }
-    if let Some(old) = with(|v| v.page_file.replace(file.clone())) {
+    if let Some(old) = with(|v| v.doc.page_file.replace(file.clone())) {
         let _ = std::fs::remove_file(old);
     }
     let t0 = now_ms();
     let r = with(|v| v.r.clone());
     r.load(&page::page_url(&file, marker), marker, move |res| match res {
         Ok(info) => {
-            if with(|v| v.marker != marker) {
+            if with(|v| v.doc.marker != marker) {
                 return;
             }
             with(|v| {
                 v.vp.doc_h = info.doc_h;
-                v.loaded = true;
-                v.loaded_at = now_ms();
-                v.generation += 1;
-                v.ready.clear();
-                v.vp.view_top = v.keep_top.take().unwrap_or(v.vp.row_at(info.top_hint));
+                v.doc.loaded = true;
+                v.doc.loaded_at = now_ms();
+                // the new page's layout: no tile captured while it loaded is its
+                v.tiles.invalidate();
+                v.vp.view_top = v.doc.keep_top.take().unwrap_or(v.vp.row_at(info.top_hint));
                 // pointer scripts, the status row and the selection were about the page that went
-                v.jobs.clear();
-                v.status = None;
-                v.sel_rects.clear();
+                v.pointer.jobs.clear();
+                v.last.status = None;
+                v.sel.clear();
             });
             log(serde_json::json!({"ev": "loaded", "ms": now_ms() - t0, "doc_h": info.doc_h}));
             message(&[]);
@@ -479,22 +409,21 @@ fn load_page(html: String) {
 
 /// The shown file changed on disk: show it again where the reader was; a removed file keeps its last picture.
 fn file_changed(path: &Path) {
-    if with(|v| v.item.as_ref().and_then(|i| i.path.as_deref()) != Some(path)) {
+    if with(|v| v.doc.item.as_ref().and_then(|i| i.path.as_deref()) != Some(path)) {
         return;
     }
     if !path.exists() {
-        with(|v| v.title = "File was removed".into());
+        with(|v| v.doc.title = "File was removed".into());
         return draw_bar();
     }
-    let (item, mode, top) = with(|v| (v.item.clone(), v.mode, v.vp.view_top));
-    if let Some(item) = item {
-        open(item, mode, Some(top));
+    if let Some(place) = with(|v| Place::current(&v.doc, &v.vp)) {
+        open(place.item, place.mode, Some(place.top));
     }
 }
 
 /// Images that finish after the first capture: once none is pending, capture the tiles again.
 fn watch_images(marker: u64, tries: u32, had_pending: bool) {
-    if tries > 40 || with(|v| v.marker != marker) {
+    if tries > 40 || with(|v| v.doc.marker != marker) {
         return;
     }
     let r = with(|v| v.r.clone());
@@ -503,7 +432,7 @@ fn watch_images(marker: u64, tries: u32, had_pending: bool) {
         if pending > 0 {
             return after(250, move || watch_images(marker, tries + 1, true));
         }
-        if had_pending && with(|v| v.marker == marker) {
+        if had_pending && with(|v| v.doc.marker == marker) {
             invalidate();
             // the images moved the text: the selection's rectangles are asked for again, as after a re-layout
             refresh_selection();
@@ -514,33 +443,28 @@ fn watch_images(marker: u64, tries: u32, had_pending: bool) {
 
 /// Drop every tile (new layout, new images); the screen keeps its picture until the next draw replaces it.
 fn invalidate() {
-    with(|v| {
-        v.generation += 1;
-        v.ready.clear();
-    });
+    with(|v| v.tiles.invalidate());
 }
 
 /// Put the view on screen, capturing missing tiles first. Requests while a capture or a screenshot runs are folded
 /// into one.
 fn draw(t_key: f64) {
     let go = with(|v| {
-        if !v.loaded || v.busy || v.shooting {
-            v.dirty = true;
+        if !v.doc.loaded || v.busy || v.shooting {
+            v.tiles.dirty = true;
             return false;
         }
-        v.vp.view_top = v.vp.view_top.min(v.vp.max_top(scroll_rows(v)));
+        v.vp.view_top = v.vp.view_top.min(v.vp.max_top(v.last.scroll_rows(&v.vp.g)));
         true
     });
     if !go {
         return;
     }
-    let (lay, rows, missing) = with(|v| {
-        let rows = (view_rows(v) as u64).min(v.vp.doc_rows().saturating_sub(v.vp.view_top)).max(1) as u32;
-        let lay = geom::layout(v.vp.view_top, rows, v.vp.tile_rows(), FIRST_ROW, v.generation);
-        let missing = lay.iter().map(|(t, _)| *t).find(|t| !v.ready.contains(t));
-        (lay, rows, missing)
+    let plan = with(|v| {
+        let (vp, rows) = (v.vp, view_rows(v));
+        v.tiles.plan(&vp, rows, FIRST_ROW)
     });
-    if let Some(tile) = missing {
+    if let Some(tile) = plan.capture {
         with(|v| v.busy = true);
         return capture(tile, move |_| {
             with(|v| v.busy = false);
@@ -550,31 +474,35 @@ fn draw(t_key: f64) {
     }
     let mut s = String::new();
     let (shown, captured) = with(|v| {
-        let new: HashSet<u32> = lay.iter().map(|(_, p)| p.image).collect();
-        for gone in v.placed.difference(&new) {
+        for gone in &plan.unplace {
             s.push_str(&ansi::unplace(*gone));
         }
         let w = v.vp.width_px();
-        for (_, p) in &lay {
+        for (_, p) in &plan.place {
             s.push_str(&ansi::place(p, w, v.vp.g.cell_h));
         }
-        v.placed = new;
         // the selection over the tiles, on the rows they show
+        let rows = plan.place.iter().map(|(_, p)| p.rows).sum();
         let view = StripView { top: v.vp.view_top, rows, first_screen_row: FIRST_ROW, width: w, cell_h: v.vp.g.cell_h };
-        s.push_str(&v.strips.update(&v.sel_rects, view, overlay::selection_color(v.theme.base)));
-        if let Some((text, _)) = &v.toast {
-            s.push_str(&widgets::render_toast(text, v.vp.g.rows, v.vp.g.cols));
-        } else if let Some(href) = v.status.as_ref().filter(|_| !v.gestures.held()) {
+        let color = overlay::selection_color(v.theme.theme.base);
+        s.push_str(&v.sel.strips.update(&v.sel.rects, view, color));
+        let (last_row, cols) = (v.vp.g.rows, v.vp.g.cols);
+        match (v.last.owner(v.pointer.gestures.held()), &v.last.toast, &v.last.status) {
+            (Owner::Toast, Some(toast), _) => s.push_str(&widgets::render_toast(&toast.text, last_row, cols)),
             // `status_text` leaves out the pill's two padding columns
-            s.push_str(&widgets::render_status(&text::status_text(href, (v.vp.g.cols as usize).saturating_sub(2)), v.vp.g.rows));
+            (Owner::Status, _, Some(href)) => {
+                let shown = text::status_text(href, (cols as usize).saturating_sub(2));
+                s.push_str(&widgets::render_status(&shown, last_row))
+            }
+            _ => {}
         }
         // placing tiles moves the cursor: put it back in the find field (or keep it hidden)
         s.push_str(&ansi::caret(v.row1.caret));
-        (v.vp.view_top, v.ready.len())
+        (v.vp.view_top, v.tiles.ready.len())
     });
     out(&s);
-    log(serde_json::json!({"ev": "draw", "top": shown, "tiles": lay.len(), "ready": captured, "key_to_written": now_ms() - t_key}));
-    let again = with(|v| std::mem::replace(&mut v.dirty, false));
+    log(serde_json::json!({"ev": "draw", "top": shown, "tiles": plan.place.len(), "ready": captured, "key_to_written": now_ms() - t_key}));
+    let again = with(|v| std::mem::replace(&mut v.tiles.dirty, false));
     if again {
         after(0, move || draw(t_key));
     } else {
@@ -585,24 +513,24 @@ fn draw(t_key: f64) {
 /// Capture tile `tile` of the current layout and transmit it; `done(ok)` afterwards.
 fn capture(tile: u64, done: impl FnOnce(bool) + 'static) {
     let (r, generation, top_css, w, h, bg, name) = with(|v| {
-        v.shm_seq += 1;
+        v.tiles.shm_seq += 1;
         (
             v.r.clone(),
-            v.generation,
+            v.tiles.generation,
             v.vp.tile_top_css(tile),
             v.vp.width_px(),
             v.vp.tile_rows() * v.vp.g.cell_h,
             background(v),
-            format!("/pk{}_{}", std::process::id(), v.shm_seq),
+            format!("/pk{}_{}", std::process::id(), v.tiles.shm_seq),
         )
     });
     let t0 = now_ms();
     r.capture(top_css, w, h, bg, name.clone(), move |res| {
-        let current = with(|v| v.generation == generation);
+        let current = with(|v| v.tiles.generation == generation);
         let ok = match res {
             Ok(()) if current => {
                 out(&ansi::transmit_shm(geom::image_id(generation, tile), &name, w, h));
-                with(|v| v.ready.insert(tile));
+                with(|v| v.tiles.ready.insert(tile));
                 true
             }
             Ok(()) => {
@@ -627,30 +555,22 @@ fn capture(tile: u64, done: impl FnOnce(bool) + 'static) {
 fn prefetch() {
     let todo = with(|v| {
         // while the button is held its captures would hold the selection's scripts back
-        if v.busy || v.shooting || !v.loaded || v.gestures.held() {
+        if v.busy || v.shooting || !v.doc.loaded || v.pointer.gestures.held() {
             return None;
         }
-        let rows = view_rows(v) as u64;
-        let t = v.vp.tile_rows() as u64;
-        let first = v.vp.view_top.saturating_sub(rows) / t;
-        let last = (v.vp.view_top + 3 * rows).min(v.vp.doc_rows().max(1) - 1) / t;
-        let far: Vec<u64> = v.ready.iter().copied().filter(|x| *x + 2 < first || *x > last + 2).collect();
-        let mut s = String::new();
-        for x in far {
-            v.ready.remove(&x);
-            s.push_str(&ansi::delete_image(geom::image_id(v.generation, x)));
-        }
+        let (vp, rows) = (v.vp, view_rows(v));
+        let plan = v.tiles.prefetch(&vp, rows);
+        let s: String = plan.evict.iter().map(|x| ansi::delete_image(geom::image_id(v.tiles.generation, *x))).collect();
         if !s.is_empty() {
             out(&s);
         }
-        let below = (v.vp.view_top / t..=last).find(|x| !v.ready.contains(x));
-        below.or_else(|| (first..v.vp.view_top / t).rev().find(|x| !v.ready.contains(x)))
+        plan.capture
     });
     if let Some(tile) = todo {
         with(|v| v.busy = true);
         capture(tile, |_| {
             with(|v| v.busy = false);
-            let dirty = with(|v| std::mem::replace(&mut v.dirty, false));
+            let dirty = with(|v| std::mem::replace(&mut v.tiles.dirty, false));
             if dirty {
                 draw(now_ms());
             } else {
@@ -663,7 +583,7 @@ fn prefetch() {
 
 fn scroll(rows: i64, t_key: f64) {
     with(|v| {
-        let max_top = v.vp.max_top(scroll_rows(v)) as i64;
+        let max_top = v.vp.max_top(v.last.scroll_rows(&v.vp.g)) as i64;
         v.vp.view_top = (v.vp.view_top as i64 + rows).clamp(0, max_top.max(0)) as u64;
     });
     draw(t_key);
@@ -671,7 +591,7 @@ fn scroll(rows: i64, t_key: f64) {
 
 /// The pane changed size: keep the element at the top of the screen at the top.
 fn resized() {
-    let loaded = with(|v| v.loaded);
+    let loaded = with(|v| v.doc.loaded);
     let old = with(|v| (v.vp.view_top, v.vp.doc_rows()));
     if !loaded {
         apply_geometry();
@@ -686,42 +606,36 @@ fn resized() {
         let (r, inner) = with(|v| (v.r.clone(), v.vp.inner_width()));
         r.wait_width(inner, move |doc_h| {
             with(|v| v.vp.doc_h = doc_h);
-            let r = with(|v| v.r.clone());
-            r.eval(&script::restore(anchor.as_deref().unwrap_or("null")), move |y| {
-                with(|v| {
-                    v.vp.view_top = match script::decode::<f64>(y) {
-                        Some(y) => v.vp.row_nearest(y),
-                        None if old.1 > 0 => old.0 * v.vp.doc_rows() / old.1,
-                        None => 0,
-                    };
-                });
-                invalidate();
-                message(&[]);
-                draw_bar();
-                log(serde_json::json!({"ev": "relayout", "ms": now_ms() - t0}));
-                refresh_selection();
-                draw(t0);
-            });
+            relayout(anchor, Fallback::Scale { top: old.0, rows: old.1 }, t0);
         });
     });
 }
 
+/// Where a relayout puts the view when the anchored element is gone.
+#[derive(Clone, Copy)]
+enum Fallback {
+    /// Where it was (a zoom).
+    Keep,
+    /// At the same share of the document (a resize): row `top` of the `rows` rows before.
+    Scale { top: u64, rows: u64 },
+}
+
 /// A key's, an item's or a herdr action's action; a row's own (close, the find options and steps) is `row_act`'s.
 fn act(action: Action) {
-    let (item, mode, top) = with(|v| (v.item.clone(), v.mode, v.vp.view_top));
+    let place = with(|v| Place::current(&v.doc, &v.vp));
     match action {
         // Reload reads the terminal's colours and Ghostty's font again first.
-        Action::Reload => ask_terminal(move || match item {
-            Some(i) if i.url.is_some() && i.path.is_none() => {
-                with(|v| v.keep_top = Some(top));
-                fetch_link(i.url.unwrap(), true)
+        Action::Reload => ask_terminal(move || match place {
+            Some(Place { item, top, .. }) if item.path.is_none() && item.url.is_some() => {
+                with(|v| v.doc.keep_top = Some(top));
+                fetch_link(item.url.unwrap(), true)
             }
-            Some(i) => open(i, mode, Some(top)),
+            Some(p) => open(p.item, p.mode, Some(p.top)),
             None => {}
         }),
         Action::Toggle => {
-            if let Some(i) = item {
-                open(i, if mode == Mode::Rendered { Mode::Source } else { Mode::Rendered }, None);
+            if let Some(p) = place {
+                open(p.item, if p.mode == Mode::Rendered { Mode::Source } else { Mode::Rendered }, None);
             }
         }
         Action::Find => {
@@ -736,9 +650,9 @@ fn act(action: Action) {
         Action::Screenshot => screenshot(),
         Action::Browser => browser(),
         Action::Back => {
-            if let Some((i, m, t)) = with(|v| v.history.pop()) {
+            if let Some(p) = with(|v| v.history.pop()) {
                 history_changed();
-                open(i, m, Some(t));
+                open(p.item, p.mode, Some(p.top));
             }
         }
         Action::Close | Action::Case | Action::Word | Action::Regex | Action::Prev | Action::Next => {}
@@ -779,10 +693,10 @@ fn run_find() {
         draw_bar();
         draw(t0);
         // WebKit paints highlights set in the first half second after a load only later: capture again then.
-        let (since, marker) = with(|w| (now_ms() - w.loaded_at, w.marker));
+        let (since, marker) = with(|w| (now_ms() - w.doc.loaded_at, w.doc.marker));
         if since < 700.0 {
             after((700.0 - since) as u64, move || {
-                if with(|w| w.marker == marker && w.row1.find().is_some()) {
+                if with(|w| w.doc.marker == marker && w.row1.find().is_some()) {
                     invalidate();
                     draw(now_ms());
                 }
@@ -805,7 +719,7 @@ fn close_find() {
 /// Change the page zoom, keep the element at the top of the screen at the top, remember the zoom.
 fn zoom(f: impl FnOnce(u32) -> u32) {
     let (old, new) = with(|v| (v.vp.zoom, f(v.vp.zoom)));
-    if old == new || !with(|v| v.loaded) {
+    if old == new || !with(|v| v.doc.loaded) {
         return;
     }
     let _ = state::set_zoom(new);
@@ -822,19 +736,23 @@ fn zoom(f: impl FnOnce(u32) -> u32) {
         r.set_zoom(new);
         r.wait_width(inner, move |doc_h| {
             with(|v| v.vp.doc_h = doc_h);
-            restore_and_draw(anchor, t0);
+            relayout(anchor, Fallback::Keep, t0);
         });
     });
 }
 
-/// After a re-layout: put the anchored element back at the top, drop the tiles and draw.
-fn restore_and_draw(anchor: Option<String>, t0: f64) {
+/// The end of a re-layout (a resize or a zoom; the page has its new width): put the anchored element back at the top
+/// (else as `fallback` says), drop the tiles and draw.
+fn relayout(anchor: Option<String>, fallback: Fallback, t0: f64) {
     let r = with(|v| v.r.clone());
     r.eval(&script::restore(anchor.as_deref().unwrap_or("null")), move |y| {
         with(|v| {
-            if let Some(y) = script::decode::<f64>(y) {
-                v.vp.view_top = v.vp.row_nearest(y);
-            }
+            v.vp.view_top = match (script::decode::<f64>(y), fallback) {
+                (Some(y), _) => v.vp.row_nearest(y),
+                (None, Fallback::Keep) => v.vp.view_top,
+                (None, Fallback::Scale { top, rows }) if rows > 0 => top * v.vp.doc_rows() / rows,
+                (None, Fallback::Scale { .. }) => 0,
+            };
         });
         invalidate();
         message(&[]);
@@ -848,7 +766,12 @@ fn restore_and_draw(anchor: Option<String>, t0: f64) {
 /// After a re-layout the selection's rectangles are stale: ask the page for them again. Until the answer the
 /// selection is not drawn, so it never shows at its old place over the new layout.
 fn refresh_selection() {
-    if with(|v| !std::mem::take(&mut v.sel_rects).is_empty()) {
+    let had = with(|v| {
+        let had = !v.sel.rects.is_empty();
+        v.sel.begin_refresh();
+        had
+    });
+    if had {
         job(Job::Sel(SelOp::Rects));
     }
 }
@@ -857,7 +780,7 @@ fn refresh_selection() {
 /// another screenshot between its scroll and its snapshot goes first (the scrolls would mix), and no capture starts
 /// until this one is taken (`shooting`).
 fn screenshot() {
-    let (loaded, wait) = with(|v| (v.loaded, v.busy || v.shooting));
+    let (loaded, wait) = with(|v| (v.doc.loaded, v.busy || v.shooting));
     if !loaded {
         return;
     }
@@ -866,7 +789,7 @@ fn screenshot() {
     }
     let (r, top_css, h_css, doc) = with(|v| {
         v.shooting = true;
-        let doc = v.item.as_ref().map(|i| Path::new(&i.label).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).unwrap_or_default();
+        let doc = v.doc.file_name("");
         (v.r.clone(), v.vp.rows_to_css(v.vp.view_top), v.vp.rows_to_css(view_rows(v) as u64), doc)
     });
     r.eval(&script::top_source_line(top_css), move |line| {
@@ -876,7 +799,7 @@ fn screenshot() {
             Some(n) => format!("{stamp}-{doc}-L{n}.png"),
             None => format!("{stamp}-{doc}.png"),
         };
-        let (r, path) = with(|v| (v.r.clone(), v.base.join("screenshots").join(name.replace('/', "_"))));
+        let (r, path) = with(|v| (v.r.clone(), v.doc.base.join("screenshots").join(name.replace('/', "_"))));
         let shown = path.clone();
         r.snapshot_png(top_css, h_css, path, move |res| {
             with(|v| v.shooting = false);
@@ -906,26 +829,24 @@ fn toast(text: String) {
 
 /// A toast that stands for `ms`.
 fn toast_for(text: String, ms: u64) {
-    let id = with(|v| {
-        let id = v.toasts;
-        v.toasts += 1;
-        v.toast = Some((text, id));
-        id
-    });
+    let id = with(|v| v.last.show_toast(text));
     draw(now_ms());
     after(ms, move || {
-        if with(|v| v.toast.as_ref().is_some_and(|(_, shown)| *shown == id)) {
-            end_toast();
+        if with(|v| v.last.end_toast_if(id)) {
+            row_back_to_page();
         }
     });
 }
 
-/// Clear the toast's row and give it back to the page.
+/// End the toast (a click on it) and give its row back to the page.
 fn end_toast() {
-    let rows = with(|v| {
-        v.toast = None;
-        v.vp.g.rows
-    });
+    with(|v| v.last.toast = None);
+    row_back_to_page();
+}
+
+/// Clear the last row a toast stood on and draw the page there again.
+fn row_back_to_page() {
+    let rows = with(|v| v.vp.g.rows);
     out(&ansi::clear_row(rows));
     draw(now_ms());
 }
@@ -941,12 +862,11 @@ fn timestamp() -> String {
 /// A local document: its page with absolute references under `browser/`, opened in the default browser. A link:
 /// the original address.
 fn browser() {
-    let Some(item) = with(|v| v.item.clone()) else { return };
+    let Some(item) = with(|v| v.doc.item.clone()) else { return };
     let target = match (&item.path, &item.url) {
         (Some(path), _) => {
             let opts = with(|v| page_options(v, item.line));
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or("page".into());
-            let file = with(|v| v.base.join("browser").join(format!("{name}.html")));
+            let file = with(|v| v.doc.base.join("browser").join(format!("{}.html", v.doc.file_name("page"))));
             match page::browser_page(&Doc::File(path.clone()), &opts).and_then(|h| std::fs::write(&file, h)) {
                 Ok(()) => file.display().to_string(),
                 Err(e) => return herdr::notify(&format!("Cannot open in the browser: {e}")),
@@ -963,17 +883,9 @@ fn browser() {
 /// waiting at the back.
 fn job(j: Job) {
     with(|v| {
-        if !v.loaded || !v.choices.is_empty() {
-            return;
+        if v.doc.loaded && !v.choices.standing() {
+            v.pointer.push(j);
         }
-        match j {
-            Job::Hover { .. } => v.jobs.retain(|w| !matches!(w, Job::Hover { .. })),
-            Job::Sel(SelOp::Extend { .. }) if matches!(v.jobs.back(), Some(Job::Sel(SelOp::Extend { .. }))) => {
-                v.jobs.pop_back();
-            }
-            _ => {}
-        }
-        v.jobs.push_back(j);
     });
     next_job();
 }
@@ -983,12 +895,12 @@ fn job(j: Job) {
 /// loads; each reply, once handled, starts the next.
 fn next_job() {
     let next = with(|v| {
-        if v.job_running || v.busy || v.shooting || !v.loaded {
+        if v.job_running || v.busy || v.shooting || !v.doc.loaded {
             return None;
         }
-        let j = v.jobs.pop_front()?;
+        let j = v.pointer.next()?;
         v.job_running = true;
-        Some((v.r.clone(), v.marker, j))
+        Some((v.r.clone(), v.doc.marker, j))
     });
     let Some((r, marker, j)) = next else { return };
     let js = match j {
@@ -999,7 +911,7 @@ fn next_job() {
         // a reply about a page that has been replaced since is dropped
         let current = with(|v| {
             v.job_running = false;
-            v.marker == marker
+            v.doc.marker == marker
         });
         if current {
             match j {
@@ -1024,7 +936,10 @@ fn selected(op: SelOp, reply: Option<String>) {
         SelOp::Press { .. } => {}
         SelOp::Word { .. } | SelOp::Extend { .. } | SelOp::Rects | SelOp::Clear => {
             let css = script::decode::<Vec<[f64; 4]>>(reply).unwrap_or_default();
-            with(|v| v.sel_rects = overlay::rects_from_css(&css, v.vp.css_scale()));
+            with(|v| {
+                let rects = overlay::rects_from_css(&css, v.vp.css_scale());
+                v.sel.set_rects(rects);
+            });
             draw(now_ms());
         }
         SelOp::Text => {
@@ -1049,11 +964,11 @@ fn hit_href(reply: Option<String>) -> Option<String> {
 /// A hover's answer: the status row shows the link's destination, or goes when there is none.
 fn hovered(href: Option<String>) {
     let redraw = with(|v| {
-        if v.status == href {
+        if v.last.status == href {
             return None;
         }
         let was = status_shown(v);
-        v.status = href;
+        v.last.status = href;
         (was || status_shown(v)).then_some(was)
     });
     if let Some(was) = redraw {
@@ -1085,14 +1000,13 @@ fn follow(href: &str) {
         None => (text::percent_decode(rest), None),
     };
     let path = PathBuf::from(path);
-    let same_doc = with(|v| v.item.as_ref().and_then(|i| i.path.as_ref()).and_then(|p| p.parent()) == Some(path.as_path()) || v.item.as_ref().and_then(|i| i.path.as_ref()) == Some(&path));
+    let same_doc = with(|v| v.doc.item.as_ref().and_then(|i| i.path.as_ref()).and_then(|p| p.parent()) == Some(path.as_path()) || v.doc.item.as_ref().and_then(|i| i.path.as_ref()) == Some(&path));
     if let (Some(frag), true) = (fragment.as_ref(), same_doc || path.is_dir()) {
         return scroll_to_anchor(frag);
     }
     if path.is_file() {
-        let (item, mode, top) = with(|v| (v.item.clone(), v.mode, v.vp.view_top));
-        if let Some(i) = item {
-            with(|v| v.history.push((i, mode, top)));
+        if let Some(place) = with(|v| Place::current(&v.doc, &v.vp)) {
+            with(|v| v.history.push(place));
             history_changed();
         }
         open(Item { label: path.display().to_string(), path: Some(path), url: None, line: None }, Mode::Rendered, None);
@@ -1172,7 +1086,7 @@ fn close_menu() {
 
 /// A click on item `n` of the row 1 shows now.
 fn row_click(n: usize) {
-    let action = with(|v| v.row1.items(v.mode == Mode::Source, !v.history.is_empty()).get(n).map(|i| i.action));
+    let action = with(|v| v.row1.items(v.doc.mode == Mode::Source, !v.history.is_empty()).get(n).map(|i| i.action));
     if let Some(action) = action {
         row_act(action);
     }
@@ -1195,8 +1109,8 @@ fn on_key(k: Key, t: f64) {
         Key::Char('g') | Key::Home => scroll(i64::MIN / 2, t),
         Key::Char('G') | Key::End => scroll(i64::MAX / 2, t),
         Key::Esc => {
-            if with(|v| !v.sel_rects.is_empty()) {
-                job(Job::Sel(SelOp::Clear));
+            if let Some(clear) = with(|v| v.sel.clear_job()) {
+                job(clear);
             }
         }
         // `=` is `+` without shift; Backspace goes back as `h` does
@@ -1209,7 +1123,7 @@ fn on_key(k: Key, t: f64) {
                 return act(action);
             }
             if let Key::Char(c @ '1'..='9') = k {
-                let choice = with(|v| v.choices.get((c as usize).wrapping_sub('1' as usize)).cloned());
+                let choice = with(|v| v.choices.items.get((c as usize).wrapping_sub('1' as usize)).cloned());
                 if let Some(item) = choice {
                     open(item, Mode::Rendered, None);
                 }
@@ -1236,15 +1150,15 @@ fn on_mouse(m: Mouse, t: f64) {
             }
             pointer(m, (col, row), px, on_bar, t);
         }
-        MouseKind::Press if with(|v| v.toast.is_some() && row == v.vp.g.rows) => end_toast(),
+        MouseKind::Press if with(|v| v.last.toast.is_some() && row == v.vp.g.rows) => end_toast(),
         MouseKind::Press if on_bar => {
             if let Some(n) = item {
                 row_click(n);
             }
         }
         // The status row stands for the link it shows: a press on it follows that link and is no press on the page.
-        MouseKind::Press if m.button == 0 && with(|v| v.loaded && row == v.vp.g.rows && status_shown(v)) => {
-            if let Some(href) = with(|v| v.status.clone()) {
+        MouseKind::Press if m.button == 0 && with(|v| v.doc.loaded && row == v.vp.g.rows && status_shown(v)) => {
+            if let Some(href) = with(|v| v.last.status.clone()) {
                 follow(&href);
             }
         }
@@ -1260,14 +1174,14 @@ fn on_mouse(m: Mouse, t: f64) {
 fn pointer(m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
     let (gesture, (x, y), was, held, on_page) = with(|v| {
         let was = status_shown(v);
-        let held = v.gestures.held();
+        let held = v.pointer.gestures.held();
         let (x, y) = geom::page_point(px.0, px.1, v.vp.g.cell_h, FIRST_ROW, view_rows(v), v.vp.css_scale());
         let point = (x, y + v.vp.rows_to_css(v.vp.view_top));
-        let gesture = v.gestures.on(m.kind, m.button, cell, t);
+        let gesture = v.pointer.gestures.on(m.kind, m.button, cell, t);
         if on_bar && m.kind == MouseKind::Move && m.button == 3 {
             // the bar's tooltips take over from the status row
-            v.status = None;
-            v.jobs.retain(|j| !matches!(j, Job::Hover { .. }));
+            v.last.status = None;
+            v.pointer.drop_hover();
         }
         // the toast's row, and the status row while it stands, are not the page's
         let on_page = cell.1 >= FIRST_ROW && u32::from(cell.1 - FIRST_ROW) < view_rows(v);
@@ -1284,15 +1198,15 @@ fn pointer(m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
         Gesture::Extend => job(Job::Sel(SelOp::Extend { x, y })),
         Gesture::Copy => job(Job::Sel(SelOp::Text)),
         Gesture::Click => {
-            if with(|v| !v.sel_rects.is_empty()) {
-                job(Job::Sel(SelOp::Clear));
+            if let Some(clear) = with(|v| v.sel.clear_job()) {
+                job(clear);
             }
             job(Job::Click { x, y });
         }
         _ => {}
     }
     // `prefetch` waits while the button is held: start it again once it is not
-    if held && !with(|v| v.gestures.held()) {
+    if held && !with(|v| v.pointer.gestures.held()) {
         after(40, prefetch);
     }
 }
@@ -1404,14 +1318,14 @@ fn on_state(st: ViewState, first: bool) {
                 lines.push(format!("{}  {}", n + 1, item.label));
             }
             with(|v| {
-                v.choices = st.items.clone();
-                v.title = "Choose a file".into();
+                v.choices.items = st.items.clone();
+                v.doc.title = "Choose a file".into();
                 // the list covers the page: nothing the pointer did on it stands
-                v.jobs.clear();
-                v.status = None;
+                v.pointer.jobs.clear();
+                v.last.status = None;
                 // and takes its place, as a page loading does: nothing draws, captures or follows the old file until
                 // another page opens
-                v.loaded = false;
+                v.doc.loaded = false;
                 v.watcher = None;
             });
             draw_bar();

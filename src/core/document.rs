@@ -41,4 +41,12 @@ impl Document {
         self.marker += 1;
         self.marker
     }
+
+    /// The shown item's file name (the last part of its label), or `fallback` without an item or a name.
+    pub fn file_name(&self, fallback: &str) -> String {
+        self.item
+            .as_ref()
+            .and_then(|i| std::path::Path::new(&i.label).file_name())
+            .map_or_else(|| fallback.to_string(), |n| n.to_string_lossy().into_owned())
+    }
 }

@@ -2,6 +2,8 @@
 //! is a selection at all. That last is its own field (behaviour decision 6): while the rectangles are asked for again
 //! after a relayout, the empty list does not mean "no selection".
 use crate::base::geom::Rect;
+use crate::base::model::SelOp;
+use crate::core::pointer::Job;
 use crate::services::overlay::Strips;
 
 #[derive(Default)]
@@ -25,6 +27,12 @@ impl Selection {
     pub fn set_rects(&mut self, rects: Vec<Rect>) {
         self.has = !rects.is_empty();
         self.rects = rects;
+    }
+
+    /// What Esc or a click on the page sends: the selection script's clear, when there is a selection to clear (one
+    /// with rectangles).
+    pub fn clear_job(&self) -> Option<Job> {
+        (!self.rects.is_empty()).then_some(Job::Sel(SelOp::Clear))
     }
 
     pub fn clear(&mut self) {
