@@ -196,13 +196,18 @@ fn session_base(source: &str) -> PathBuf {
     dir
 }
 
-/// Raw mode, the alternate screen, a hidden cursor and mouse reporting; a panic leaves the terminal as `quit` does.
+/// Raw mode, the alternate screen, a hidden cursor and mouse reporting. A panic on the main thread (it aborts the
+/// viewer: a main-queue block cannot unwind) leaves the terminal as `quit` does; one on another thread ends only that
+/// thread, and the viewer goes on with the terminal as it was.
 fn terminal_on() {
     let raw = with(|v| v.p.tty.raw());
     *RAW.lock().unwrap() = Some(raw);
+    let main = std::thread::current().id();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        leave_terminal();
+        if std::thread::current().id() == main {
+            leave_terminal();
+        }
         previous(info);
     }));
     out(&format!("\x1b[?1049h\x1b[?25l\x1b[2J{}", ansi::MOUSE_ON));
