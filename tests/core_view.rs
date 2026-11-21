@@ -75,7 +75,9 @@ fn keys_map_to_actions_through_bar_items() {
     let notes = item("notes.md");
     let source = Call::Open { item: notes.clone(), mode: Mode::Source, keep_top: None };
     assert_eq!(key(Key::Char('v')), vec![call(source.clone())]);
-    assert_eq!(key(Key::Char('o')), vec![call(Call::Browser)]);
+    // `o` opens the browser copy; `notes.md` does not exist here, so herdr is told why (the copy itself:
+    // tests/core_pointer.rs)
+    assert!(matches!(key(Key::Char('o')).as_slice(), [Effect::Notify(_)]));
     assert_eq!(key(Key::Char('s')), vec![call(Call::Screenshot)]);
     assert_eq!(key(Key::Char('q')), vec![call(Call::Quit)]);
     // `=` is `+` without shift
@@ -107,8 +109,9 @@ fn keys_map_to_actions_through_bar_items() {
     assert_eq!(v.on_key(Key::Char('h'), t), vec![]);
     v.history.push(Place { item: item("a.md"), mode: Mode::Source, top: 7 });
     let open = Call::Open { item: item("a.md"), mode: Mode::Source, keep_top: Some(7) };
-    let back = vec![call(Call::HistoryChanged), call(open)];
-    assert_eq!(v.on_key(Key::Backspace, t), back);
+    // the bar loses Back (drawn at once), then the place left opens
+    let fx = v.on_key(Key::Backspace, t);
+    assert!(matches!(fx.as_slice(), [Effect::Write(_), o] if *o == call(open.clone())), "{fx:?}");
     assert!(v.history.is_empty());
 
     // Esc closes the zoom row; with a selection it clears that
@@ -118,7 +121,8 @@ fn keys_map_to_actions_through_bar_items() {
     assert_eq!(v.row1.row, Row1::Bar);
     v.sel.has = true;
     let Some(clear) = v.sel.clear_job() else { panic!("a selection to clear") };
-    assert_eq!(v.on_key(Key::Esc, t), vec![call(Call::Job(clear))]);
+    assert_eq!(v.on_key(Key::Esc, t), vec![call(Call::NextJob)]);
+    assert_eq!(v.pointer.jobs.back(), Some(&clear));
 
     // a digit opens its item of the choice list
     let mut v = shown();
@@ -284,18 +288,18 @@ fn hovering() -> (Viewer, Reply) {
 #[test]
 fn a_pointer_script_holds_the_lock_until_its_answer() {
     let (mut v, reply) = hovering();
-    assert_eq!(reply, Reply::Pointer { hold: v.gate.hold, marker: 1, job: Job::Hover { x: 10.0, y: 20.0 } });
+    assert_eq!(reply, Reply::Hit { hold: v.gate.hold, marker: 1, click: false });
     // a capture meanwhile does not get the lock, and the draw that wanted it is owed; a relayout waits in it
     assert!(!v.gate.try_take(Lock::Capture(0)));
     v.tiles.dirty = true;
     let req = RelayoutReq { zoom: Some(110), resize: false };
     v.gate.request_relayout(req);
-    // the answer: the lock goes, the relayout starts, the answer is the viewer's, then what was held up
+    // the answer: the lock goes, the relayout starts, the status row shows the link, then what was held up
     let answer = Some("\"file:///tmp/a.md\"".to_string());
-    let fx = v.replied(reply, answer.clone(), 30.0);
-    let job = Job::Hover { x: 10.0, y: 20.0 };
+    let fx = v.replied(reply, answer, 30.0);
     let start = call(Call::Start(Next::Relayout(req)));
-    assert_eq!(fx, vec![start, call(Call::Pointer(job, answer)), call(Call::PointerDone)]);
+    assert_eq!(fx, vec![start, call(Call::Draw(30.0)), call(Call::PointerDone)]);
+    assert_eq!(v.last.status.as_deref(), Some("file:///tmp/a.md"));
     assert_eq!(v.gate.lock, Lock::Relayout(req));
     // the owed draw runs, then the next script; with nothing owed the tiles around the view are fetched
     assert_eq!(v.pointer_done(40.0), vec![call(Call::Draw(40.0)), call(Call::NextJob)]);
@@ -322,7 +326,7 @@ fn no_pointer_script_while_the_lock_is_held_or_the_page_loads() {
     assert_eq!(v.next_job(), vec![]);
     v.doc.loaded = true;
     let fx = v.next_job();
-    let reply = Reply::Pointer { hold: v.gate.hold, marker: 1, job: Job::Sel(SelOp::Text) };
+    let reply = Reply::Sel { hold: v.gate.hold, marker: 1, op: SelOp::Text };
     assert_eq!(fx.first(), Some(&Effect::Eval(script::selection(SelOp::Text), reply)));
 }
 
@@ -347,8 +351,8 @@ fn a_held_reply_is_nudged_out_and_nothing_is_lost() {
     assert_eq!(v.gate.lock, Lock::Pointer);
     // the held answer comes out: the step ends as it would have, and the text reaches the copy
     let text = Some("\"copied words\"".to_string());
-    let fx = v.replied(reply.clone(), text.clone(), 110.0);
-    assert_eq!(fx, vec![call(Call::Pointer(Job::Sel(SelOp::Text), text)), call(Call::PointerDone)]);
+    let fx = v.replied(reply.clone(), text, 110.0);
+    assert_eq!(fx, vec![Effect::CopyText("copied words".into()), call(Call::PointerDone)]);
     assert_eq!(v.gate.lock, Lock::Free);
     // the nudges stop, and the watchdog does nothing
     assert_eq!(v.timer(Timer::Nudge { hold }, 200.0), vec![]);
@@ -368,9 +372,8 @@ fn an_answer_that_never_comes_is_nudged_until_the_step_fails_at_5_s() {
     }
     // 5 s of silence: the step fails, the lock goes, what waited starts (a hover's link is then unknown)
     let fx = v.timer(Timer::Watchdog(reply.clone()), 5000.0);
-    let job = Job::Hover { x: 10.0, y: 20.0 };
     let start = call(Call::Start(Next::Relayout(req)));
-    assert_eq!(fx, vec![start, call(Call::Pointer(job, None)), call(Call::PointerDone)]);
+    assert_eq!(fx, vec![start, call(Call::PointerDone)]);
     assert_eq!(v.gate.lock, Lock::Relayout(req));
     assert_eq!(v.pointer_done(5000.0), vec![call(Call::Draw(5000.0)), call(Call::NextJob)]);
     // the nudges stop; an answer after the failure changes nothing, the relayout keeps the lock
@@ -395,10 +398,9 @@ fn a_failed_selection_step_keeps_the_selection_for_esc() {
     assert_eq!(v.gate.lock, Lock::Free);
     // Esc then clears it on the page
     let fx = v.on_key(Key::Esc, 5100.0);
-    assert_eq!(fx, vec![call(Call::Job(Job::Sel(SelOp::Clear)))]);
-    v.pointer.push(Job::Sel(SelOp::Clear));
+    assert_eq!(fx, vec![call(Call::NextJob)]);
     let fx = v.next_job();
-    let reply = Reply::Pointer { hold: v.gate.hold, marker: 1, job: Job::Sel(SelOp::Clear) };
+    let reply = Reply::Sel { hold: v.gate.hold, marker: 1, op: SelOp::Clear };
     assert_eq!(fx.first(), Some(&Effect::Eval(script::selection(SelOp::Clear), reply)));
 }
 
@@ -415,7 +417,7 @@ fn a_late_answer_leaves_the_next_script_its_lock() {
     assert_eq!(v.replied(first, Some("null".into()), 5100.0), vec![]);
     assert_eq!(v.gate.lock, Lock::Pointer);
     let fx = v.replied(second, Some("\"text\"".into()), 5200.0);
-    assert_eq!(fx, vec![call(Call::Pointer(Job::Sel(SelOp::Text), Some("\"text\"".into()))), call(Call::PointerDone)]);
+    assert_eq!(fx, vec![Effect::CopyText("text".into()), call(Call::PointerDone)]);
     assert_eq!(v.gate.lock, Lock::Free);
 }
 

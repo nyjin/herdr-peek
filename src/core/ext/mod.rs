@@ -1,8 +1,12 @@
 //! `Viewer`'s methods, by concern: here row 1, the last row's toasts and status row, messages in the page area, keys
-//! and the bar's commands; `find` the find row; `jobs` the pointer scripts. Each returns the effects that answer it,
-//! in order.
+//! and the bar's commands; `find` the find row; `jobs` the pointer scripts; `hover` the mouse and the status row;
+//! `selection` the selection; `links` following links, Back and the browser. Each returns the effects that answer
+//! it, in order.
 pub mod find;
+pub mod hover;
 pub mod jobs;
+pub mod links;
+pub mod selection;
 
 use super::history::Place;
 use super::row1::Row1;
@@ -11,6 +15,7 @@ use crate::base::ansi;
 use crate::base::input::Key;
 use crate::base::model::{Action, Mode};
 use crate::core::last_row::Owner;
+use crate::services::page::PageOptions;
 use crate::services::widgets;
 
 /// Lines a key or a wheel notch scrolls.
@@ -31,6 +36,12 @@ impl Viewer {
     /// Whether the status row shows: it owns the last row.
     pub fn status_shown(&self) -> bool {
         self.last.owner(self.pointer.gestures.held()) == Owner::Status
+    }
+
+    /// How the shown item's page is built: the theme, the font size for the cell size and zoom, the view, and the
+    /// source line to mark.
+    pub fn page_options(&self, line: Option<u32>) -> PageOptions {
+        PageOptions { theme: self.theme.theme.clone(), font_px: self.vp.font_px(), mode: self.doc.mode, line }
     }
 
     /// Row 1: the find row while finding, the zoom row while `…` is open, else the bar; the cursor stands in the find
@@ -93,7 +104,13 @@ impl Viewer {
         match reply {
             Reply::Find { marker, t0 } => self.found(marker, t0, answer, now_ms),
             Reply::FindClear { marker } => self.find_cleared(marker, now_ms),
-            Reply::Pointer { hold, marker, job } => self.pointer_answered(hold, marker, job, answer),
+            Reply::Hit { hold, marker, click } => {
+                self.pointer_ended(hold, marker, now_ms, |v, now| v.hit_answered(click, answer, now))
+            }
+            Reply::Sel { hold, marker, op } => {
+                self.pointer_ended(hold, marker, now_ms, |v, now| v.selected(op, answer, now))
+            }
+            Reply::Anchor { marker } => self.anchored(marker, answer, now_ms),
             Reply::Nudge => Vec::new(),
         }
     }
@@ -105,7 +122,13 @@ impl Viewer {
             Timer::Toast { .. } => Vec::new(),
             Timer::FindPaint { marker } => self.find_paint(marker, now_ms),
             Timer::Nudge { hold } => self.nudge(hold),
-            Timer::Watchdog(Reply::Pointer { hold, marker, job }) => self.pointer_failed(hold, marker, job),
+            // a failed hit shows or follows nothing; a failed selection step keeps "has a selection" (decision 11)
+            Timer::Watchdog(Reply::Hit { hold, marker, click }) => {
+                self.pointer_ended(hold, marker, now_ms, |v, now| v.hit_answered(click, None, now))
+            }
+            Timer::Watchdog(Reply::Sel { hold, marker, .. }) => {
+                self.pointer_ended(hold, marker, now_ms, |v, _| v.selection_failed())
+            }
             // only steps that hold the lock set a watchdog
             Timer::Watchdog(_) => Vec::new(),
         }
@@ -138,11 +161,12 @@ impl Viewer {
             }
             Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => vec![call(Call::Zoom(action))],
             Action::Screenshot => vec![call(Call::Screenshot)],
-            Action::Browser => vec![call(Call::Browser)],
+            Action::Browser => self.browser(),
             Action::Back => match self.history.pop() {
                 Some(p) => {
-                    let open = Call::Open { item: p.item, mode: p.mode, keep_top: Some(p.top) };
-                    vec![call(Call::HistoryChanged), call(open)]
+                    let mut fx = self.history_changed();
+                    fx.push(call(Call::Open { item: p.item, mode: p.mode, keep_top: Some(p.top) }));
+                    fx
                 }
                 None => Vec::new(),
             },
@@ -196,7 +220,10 @@ impl Viewer {
             Key::Char('b') | Key::PageUp => vec![call(Call::Scroll(-page, t))],
             Key::Char('g') | Key::Home => vec![call(Call::Scroll(i64::MIN / 2, t))],
             Key::Char('G') | Key::End => vec![call(Call::Scroll(i64::MAX / 2, t))],
-            Key::Esc => self.sel.clear_job().map(|clear| vec![call(Call::Job(clear))]).unwrap_or_default(),
+            Key::Esc => match self.sel.clear_job() {
+                Some(clear) => self.job(clear),
+                None => Vec::new(),
+            },
             // `=` is `+` without shift; Backspace goes back as `h` does
             Key::Char('=') => self.act(Action::ZoomIn),
             Key::Backspace => self.act(Action::Back),

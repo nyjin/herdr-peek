@@ -2,22 +2,20 @@
 //! the hidden WebKit view and shows it as Kitty tiles below a one-row top bar. Everything runs on the main queue;
 //! an input thread and a state thread only post work to it.
 use crate::base::geom::{self, Viewport};
-use crate::base::input::{self, Gesture, Input, Key, Mouse, MouseKind};
-use crate::base::model::{self, Action, Item, Mode, SelOp, ViewState};
+use crate::base::input::{self, Input, Key, Mouse};
+use crate::base::model::{self, Action, Item, Mode, ViewState};
 use crate::base::platform::{MainLoop, Payload, Platform, Sink};
 use crate::base::{ansi, text};
 use crate::core::choices;
-use crate::core::ext::NOTCH;
 use crate::core::history::Place;
 use crate::core::last_row::Owner;
 use crate::core::lock::{Lock, Next, RelayoutReq};
-use crate::core::pointer::Job;
 use crate::core::row1;
 use crate::core::{Call, Effect, Event, Viewer as Core, FIRST_ROW};
 use crate::driver::{self, web};
 use crate::services::fetch::{self, Endpoints};
 use crate::services::overlay::{self, StripView};
-use crate::services::page::{self, Doc, PageOptions};
+use crate::services::page::{self, Doc};
 use crate::services::theme;
 use crate::services::{herdr, script, state, widgets};
 use objc2::MainThreadMarker;
@@ -30,7 +28,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const BAR_ROW: u16 = 1;
 struct Viewer {
     /// The state and its rules (`core::Viewer`).
     core: Core,
@@ -77,6 +74,10 @@ fn on_event(ev: Event) {
     match ev {
         Event::Evaluated(reply, answer) => exec(with(|v| v.core.replied(reply, answer, now_ms()))),
         Event::Timer(timer) => exec(with(|v| v.core.timer(timer, now_ms()))),
+        Event::Copied { chars, result } => {
+            log(serde_json::json!({"ev": "copy", "chars": chars, "ok": result.is_ok()}));
+            exec(with(|v| v.core.copied(result, now_ms())));
+        }
         Event::Call(c) => match c {
             Call::Draw(t) => draw(t),
             Call::Scroll(rows, t) => scroll(rows, t),
@@ -84,10 +85,6 @@ fn on_event(ev: Event) {
             Call::Reload { place, token } => reload(place, token),
             Call::Zoom(action) => zoom(move |z| row1::zoom_for(action, z).unwrap_or(z)),
             Call::Screenshot => screenshot(),
-            Call::Browser => browser(),
-            Call::HistoryChanged => history_changed(),
-            Call::Job(j) => job(j),
-            Call::Pointer(j, reply) => pointer_answer(j, reply),
             Call::Start(next) => start_next(Some(next)),
             Call::PointerDone => exec(with(|v| v.core.pointer_done(now_ms()))),
             Call::NextJob => next_job(),
@@ -250,10 +247,6 @@ fn draw_bar() {
     exec(with(|v| v.core.draw_bar()));
 }
 
-fn page_options(v: &Viewer, line: Option<u32>) -> PageOptions {
-    PageOptions { theme: v.core.theme.theme.clone(), font_px: v.core.vp.font_px(), mode: v.core.doc.mode, line }
-}
-
 fn background(v: &Viewer) -> [u8; 3] {
     let b = v.core.theme.theme.base;
     [b.0, b.1, b.2]
@@ -353,7 +346,7 @@ fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
         message(&[format!("Loading {name} ...")]);
     }
     if let Some(path) = item.path.clone() {
-        let opts = with(|v| page_options(v, item.line));
+        let opts = with(|v| v.core.page_options(item.line));
         let built = page::build(&Doc::File(path.clone()), &opts);
         let (watched, post, watch) = (path.clone(), with(|v| v.p.main.poster()), with(|v| v.p.watch.clone()));
         let w = watch.watch(
@@ -393,7 +386,7 @@ fn fetch_link(url: String, fresh: bool) {
             // the bar names the issue, page or PR rather than the last part of its address
             with(|v| v.core.doc.title = fetched.title.clone());
             draw_bar();
-            let opts = with(|v| page_options(v, None));
+            let opts = with(|v| v.core.page_options(None));
             match page::build(&Doc::Fetched(fetched), &opts) {
                 Ok(html) => load_page(html),
                 Err(e) => message(&[format!("Cannot show {url}: {e}")]),
@@ -811,12 +804,9 @@ fn relayout(anchor: Option<String>, fallback: Fallback, marker: u64, t0: f64) {
     });
 }
 
-/// After a re-layout the selection's rectangles are stale: ask the page for them again. Until the answer the
-/// selection is not drawn, so it never shows at its old place over the new layout.
+/// After a relayout or late images, ask for the selection's rectangles again (`core::Viewer::refresh_selection`).
 fn refresh_selection() {
-    if with(|v| v.core.sel.begin_refresh()) {
-        job(Job::Sel(SelOp::Rects));
-    }
+    exec(with(|v| v.core.refresh_selection()));
 }
 
 /// The screen as a PNG under `screenshots/`, copied to the clipboard; a toast says where it went. It holds the lock
@@ -877,51 +867,10 @@ fn toast(text: String) {
     exec(with(|v| v.core.toast(text, now_ms())));
 }
 
-/// A toast that stands for `ms` (`core::Viewer::toast_for`).
-fn toast_for(text: String, ms: u64) {
-    exec(with(|v| v.core.toast_for(text, ms, now_ms())));
-}
-
-/// End the toast, a click on it (`core::Viewer::end_toast`).
-fn end_toast() {
-    exec(with(|v| v.core.end_toast(now_ms())));
-}
-
 /// `YYYYMMDD-HHMMSS` in local time.
 fn timestamp() -> String {
     let t = with(|v| v.p.system.local_time());
     format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second)
-}
-
-/// A local document: its page with absolute references under `browser/`, opened in the browser (`open_target`). A
-/// link: the original address.
-fn browser() {
-    let Some(item) = with(|v| v.core.doc.item.clone()) else { return };
-    let target = match (&item.path, &item.url) {
-        (Some(path), _) => {
-            let opts = with(|v| page_options(v, item.line));
-            let file = with(|v| v.core.doc.base.join("browser").join(format!("{}.html", v.core.doc.file_name("page"))));
-            match page::browser_page(&Doc::File(path.clone()), &opts).and_then(|h| std::fs::write(&file, h)) {
-                Ok(()) => file.display().to_string(),
-                Err(e) => return herdr::notify(&format!("Cannot open in the browser: {e}")),
-            }
-        }
-        (None, Some(url)) => url.clone(),
-        _ => return,
-    };
-    open_target(target);
-}
-
-/// Queue a pointer script for the shown page; none while a page loads (the pointer meant the page that went) or
-/// while the choice list stands over it. A newer hover replaces one still waiting, and a drag's newer point one
-/// waiting at the back.
-fn job(j: Job) {
-    with(|v| {
-        if v.core.doc.loaded && !v.core.choices.standing() {
-            v.core.pointer.push(j);
-        }
-    });
-    next_job();
 }
 
 /// Run the first waiting pointer script (`core::Viewer::next_job`).
@@ -929,215 +878,14 @@ fn next_job() {
     exec(with(|v| v.core.next_job()));
 }
 
-/// A pointer script's answer for the page still shown (`Call::Pointer`): a link to a local file opens here (with
-/// history), a web address in the browser, an anchor in the same document scrolls to it; a selection script's answer
-/// is drawn or copied.
-fn pointer_answer(j: Job, reply: Option<String>) {
-    match j {
-        Job::Hover { .. } => hovered(hit_href(reply)),
-        Job::Click { .. } => {
-            if let Some(href) = hit_href(reply) {
-                follow(&href);
-            }
-        }
-        Job::Sel(op) => selected(op, reply),
-    }
-}
-
-/// A selection script's answer: the selection's new rectangles, drawn over the page, or its text, copied.
-fn selected(op: SelOp, reply: Option<String>) {
-    match op {
-        SelOp::Press { .. } => {}
-        SelOp::Word { .. } | SelOp::Extend { .. } | SelOp::Rects | SelOp::Clear => {
-            let css = script::decode::<Vec<[f64; 4]>>(reply).unwrap_or_default();
-            with(|v| {
-                let rects = overlay::rects_from_css(&css, v.core.vp.css_scale());
-                v.core.sel.set_rects(rects);
-            });
-            draw(now_ms());
-        }
-        SelOp::Text => {
-            // null without a selection, "" for an empty one: nothing to copy then
-            let text = script::decode::<Option<String>>(reply).flatten();
-            let Some(text) = text.filter(|t| !t.is_empty()) else { return };
-            let copied = with(|v| v.p.clipboard.clone()).copy_text(&text);
-            log(serde_json::json!({"ev": "copy", "chars": text.chars().count(), "ok": copied.is_ok()}));
-            match copied {
-                Ok(()) => toast_for("\u{25cf} Copied to clipboard".into(), 2000),
-                Err(e) => toast_for(format!("\u{2715} Copy failed: {e}"), 2000),
-            }
-        }
-    }
-}
-
-/// The link a `script::hit` reply names, if any.
-fn hit_href(reply: Option<String>) -> Option<String> {
-    script::decode::<Option<String>>(reply).flatten()
-}
-
-/// A hover's answer: the status row shows the link's destination, or goes when there is none.
-fn hovered(href: Option<String>) {
-    let redraw = with(|v| {
-        if v.core.last.status == href {
-            return None;
-        }
-        let was = v.core.status_shown();
-        v.core.last.status = href;
-        (was || v.core.status_shown()).then_some(was)
-    });
-    if let Some(was) = redraw {
-        redraw_status(was);
-    }
-}
-
-/// Draw again after the status row came, went or changed (`core::Viewer::redraw_status`).
-fn redraw_status(was_shown: bool) {
-    exec(with(|v| v.core.redraw_status(was_shown, now_ms())));
-}
-
-/// Open `target` (a web address, a `mailto:` link, or a page's browser copy) with the platform's opener: `$PEEK_OPEN`
-/// first, else the system's (decision 4). Off the main thread, since the opener waits for its command.
-fn open_target(target: String) {
-    let opener = with(|v| v.p.opener.clone());
-    std::thread::spawn(move || {
-        let _ = opener.open(&target);
-    });
-}
-
-fn follow(href: &str) {
-    if let Some(frag) = href.strip_prefix('#') {
-        return scroll_to_anchor(frag);
-    }
-    if text::is_web_address(href) || href.starts_with("mailto:") {
-        open_target(href.to_string());
-        return;
-    }
-    let Some(rest) = href.strip_prefix("file://") else { return };
-    let (path, fragment) = match rest.split_once('#') {
-        Some((p, f)) => (text::percent_decode(p), Some(f.to_string())),
-        None => (text::percent_decode(rest), None),
-    };
-    let path = PathBuf::from(path);
-    let shown = with(|v| v.core.doc.item.as_ref().and_then(|i| i.path.clone()));
-    let same_doc = shown.as_deref().and_then(|p| p.parent()) == Some(path.as_path()) || shown.as_ref() == Some(&path);
-    if let (Some(frag), true) = (fragment.as_ref(), same_doc || path.is_dir()) {
-        return scroll_to_anchor(frag);
-    }
-    if path.is_file() {
-        if let Some(place) = with(|v| Place::current(&v.core.doc, &v.core.vp)) {
-            with(|v| v.core.history.push(place));
-            history_changed();
-        }
-        open(Item { label: path.display().to_string(), path: Some(path), url: None, line: None }, Mode::Rendered, None);
-    }
-}
-
-/// Scroll to the element with id `frag` in the shown page.
-fn scroll_to_anchor(frag: &str) {
-    eval(&script::element_top(&text::percent_decode(frag)), |y| {
-        if let Some(y) = script::decode::<f64>(y).filter(|y| *y >= 0.0) {
-            with(|v| v.core.vp.view_top = v.core.vp.row_at(y));
-            draw(now_ms());
-        }
-    });
-}
-
-/// The bar's Back item came or went: the items moved, so the one under the pointer is no longer known.
-fn history_changed() {
-    with(|v| v.core.row1.set_hover(None));
-    draw_bar();
-}
-
-/// A click on item `n` of the row 1 shows now (`core::Viewer::row_click`).
-fn row_click(n: usize, t: f64) {
-    exec(with(|v| v.core.row_click(n, t)));
-}
-
 /// A key (`core::Viewer::on_key`).
 fn on_key(k: Key, t: f64) {
     exec(with(|v| v.core.on_key(k, t)));
 }
 
+/// A mouse report (`core::Viewer::on_mouse`).
 fn on_mouse(m: Mouse, t: f64) {
-    let (cell_w, cell_h) = with(|v| (v.core.vp.g.cell_w.max(1), v.core.vp.g.cell_h.max(1)));
-    // A report names a cell (herdr before 0.9.4 sends cells even when asked for pixels): its centre stands for the
-    // pointer, so positions move in steps of a cell.
-    let px = geom::cell_center(m.col, m.row, cell_w, cell_h);
-    let row = (px.1 / cell_h) as u16 + 1;
-    let col = (px.0 / cell_w) as u16 + 1;
-    let on_bar = row == BAR_ROW;
-    let item = if on_bar { with(|v| v.core.row1.item_at(col)) } else { None };
-    match m.kind {
-        MouseKind::WheelUp => scroll(-NOTCH, t),
-        MouseKind::WheelDown => scroll(NOTCH, t),
-        MouseKind::Move => {
-            if with(|v| v.core.row1.set_hover(item)) {
-                draw_bar();
-            }
-            pointer(m, (col, row), px, on_bar, t);
-        }
-        MouseKind::Press if with(|v| v.core.last.toast.is_some() && row == v.core.vp.g.rows) => end_toast(),
-        MouseKind::Press if on_bar => {
-            if let Some(n) = item {
-                row_click(n, t);
-            }
-        }
-        // The status row stands for the link it shows: a press on it follows that link and is no press on the page.
-        MouseKind::Press
-            if m.button == 0 && with(|v| v.core.doc.loaded && row == v.core.vp.g.rows && v.core.status_shown()) =>
-        {
-            if let Some(href) = with(|v| v.core.last.status.clone()) {
-                follow(&href);
-            }
-        }
-        MouseKind::Press | MouseKind::Release => pointer(m, (col, row), px, on_bar, t),
-    }
-}
-
-/// A press on the page, or any move or release, as a gesture (every move and release counts, so a drag that leaves
-/// the page still ends): a press starts a selection, a drag extends it, a double-click selects a word, the release
-/// after either copies it; a click takes the selection away and follows the link under it; a resting pointer asks
-/// for the link under it. Points are taken at `px`, the pixel the report stands for, on the page as it stood before
-/// the report (a drag past the page at its nearest row), in document CSS px.
-fn pointer(m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
-    let (gesture, (x, y), was, held, on_page) = with(|v| {
-        let was = v.core.status_shown();
-        let held = v.core.pointer.gestures.held();
-        let (cell_h, rows, scale) = (v.core.vp.g.cell_h, v.core.view_rows(), v.core.vp.css_scale());
-        let (x, y) = geom::page_point(px.0, px.1, cell_h, FIRST_ROW, rows, scale);
-        let point = (x, y + v.core.vp.rows_to_css(v.core.vp.view_top));
-        let gesture = v.core.pointer.gestures.on(m.kind, m.button, cell, t);
-        if on_bar && m.kind == MouseKind::Move && m.button == 3 {
-            // the bar's tooltips take over from the status row
-            v.core.last.status = None;
-            v.core.pointer.drop_hover();
-        }
-        // the toast's row, and the status row while it stands, are not the page's
-        let on_page = cell.1 >= FIRST_ROW && u32::from(cell.1 - FIRST_ROW) < v.core.view_rows();
-        (gesture, point, was, held, on_page)
-    });
-    // a press hides the status row (the page takes its row back), a release brings it back
-    if was != with(|v| v.core.status_shown()) {
-        redraw_status(was);
-    }
-    match gesture {
-        Gesture::Hover if on_page => job(Job::Hover { x, y }),
-        Gesture::Press => job(Job::Sel(SelOp::Press { x, y })),
-        Gesture::Word => job(Job::Sel(SelOp::Word { x, y })),
-        Gesture::Extend => job(Job::Sel(SelOp::Extend { x, y })),
-        Gesture::Copy => job(Job::Sel(SelOp::Text)),
-        Gesture::Click => {
-            if let Some(clear) = with(|v| v.core.sel.clear_job()) {
-                job(clear);
-            }
-            job(Job::Click { x, y });
-        }
-        _ => {}
-    }
-    // `prefetch` waits while the button is held: start it again once it is not
-    if held && !with(|v| v.core.pointer.gestures.held()) {
-        after(40, prefetch);
-    }
+    exec(with(|v| v.core.on_mouse(m, t)));
 }
 
 /// Raw input on a thread of its own; parsed input goes to the main queue. A lone escape that stays alone for

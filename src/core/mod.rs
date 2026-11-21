@@ -17,7 +17,7 @@ pub mod theme_state;
 pub mod tiles;
 
 use crate::base::geom::Viewport;
-use crate::base::model::{Action, Item, Mode};
+use crate::base::model::{Action, Item, Mode, SelOp};
 use std::path::PathBuf;
 
 /// The page's first terminal row: row 1 is the bar, the zoom row or the find row.
@@ -82,6 +82,13 @@ pub enum Effect {
     Eval(String, Reply),
     /// After `ms` milliseconds, `Event::Timer` with the timer.
     After(u64, Timer),
+    /// Copy this text to the clipboard; the result comes back as `Event::Copied`.
+    CopyText(String),
+    /// Open a web address, a mail link or a page's browser copy with the platform's opener (`$PEEK_OPEN` first), off
+    /// the main thread.
+    Open(String),
+    /// Say this in a herdr notification.
+    Notify(String),
     /// A viewer function not in core yet: the executor hands it back at once, in its place among the effects, as
     /// `Event::Call`.
     Call(Call),
@@ -93,6 +100,8 @@ pub enum Event {
     /// A script's answer (`None` when it failed), with the reply its `Effect::Eval` named.
     Evaluated(Reply, Option<String>),
     Timer(Timer),
+    /// A `CopyText` effect's result, for `chars` characters.
+    Copied { chars: usize, result: Result<(), String> },
     /// A `Call` effect, handed back for the viewer to run.
     Call(Call),
 }
@@ -105,8 +114,13 @@ pub enum Reply {
     Find { marker: u64, t0: f64 },
     /// The find highlights cleared, on the page of load `marker`.
     FindClear { marker: u64 },
-    /// Pointer script `job`'s answer, under lock hold `hold`, for the page of load `marker`.
-    Pointer { hold: u64, marker: u64, job: pointer::Job },
+    /// The hit script's answer (the link under a point), under lock hold `hold`, for the page of load `marker`: for
+    /// the status row, or to follow when it was a `click`.
+    Hit { hold: u64, marker: u64, click: bool },
+    /// The selection script's answer to `op`, under lock hold `hold`, for the page of load `marker`.
+    Sel { hold: u64, marker: u64, op: SelOp },
+    /// An anchor's top, for the page of load `marker`.
+    Anchor { marker: u64 },
     /// A no-op script sent to bring out a held answer (behaviour decision 11); its own answer is ignored.
     Nudge,
 }
@@ -127,7 +141,8 @@ pub enum Timer {
 }
 
 /// A viewer function not in core yet (`src/mac/viewer.rs`), run in its place among the effects. Each goes when its
-/// function moves into core: Task 10 the pointer's, Task 11 the document's, Task 12 the rest.
+/// function moves into core: Task 11 the document's, Task 12 the rest. `PointerDone` and `NextJob` re-enter the core
+/// after such a call, as long as `draw` is one.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
     /// `draw(t)`: put the view on screen; `t` is when the key or event that led to it came.
@@ -143,17 +158,9 @@ pub enum Call {
     Zoom(Action),
     /// `screenshot()`.
     Screenshot,
-    /// `browser()`.
-    Browser,
-    /// `history_changed()`.
-    HistoryChanged,
-    /// `job(j)`: queue a pointer script.
-    Job(pointer::Job),
-    /// A pointer script's answer, handled as its job says: `hovered`, `follow` or `selected`.
-    Pointer(pointer::Job, Option<String>),
     /// What the lock let through on a release: `start_relayout` or `start_shot`.
     Start(lock::Next),
-    /// `Viewer::pointer_done`, after the viewer has handled a pointer script's answer.
+    /// `Viewer::pointer_done`, after the calls a pointer script's answer led to have run.
     PointerDone,
     /// `Viewer::next_job`, after what came before it has run.
     NextJob,
