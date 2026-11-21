@@ -134,10 +134,46 @@ impl Viewport {
         (self.g.cell_h as f64 / self.dpr / 1.35).clamp(10.0, 28.0) as f32
     }
 
-    /// The web view's frame in points: as wide as the pane, a tile tall (the renderer adds its slack).
+    /// The web view's frame in points: as wide as the pane, a tile tall (the renderer adds the `slack`).
     pub fn frame_pt(&self) -> (f64, f64) {
         (self.css_w(), self.tile_rows() as f64 * self.g.cell_h as f64 / self.dpr)
     }
+}
+
+/// Points the view is taller than a tile at a page zoom other than 100 %. WebKit stops a scroll at whole CSS px and
+/// whole points, short of a fractional position (up to `pageZoom + 1` points short, measured at 100, 110 and 150 %),
+/// and a tile's top in CSS px is fractional at most zooms: the slack keeps the rest of the tile in view, so a capture
+/// is never cut short in the middle of the document.
+pub const SCROLL_SLACK_PT: f64 = 4.0;
+
+/// The slack at page zoom `zoom` (1.0 is 100 %): none at 100 %, which stays as it was (a tile's top is fractional there
+/// only when a tile is an odd number of device px tall).
+pub fn slack(zoom: f64) -> f64 {
+    if zoom == 1.0 { 0.0 } else { SCROLL_SLACK_PT }
+}
+
+/// The part of the view a snapshot takes, in view points from its top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Band {
+    pub offset_pt: f64,
+    pub height_pt: f64,
+}
+
+/// The band to snapshot once the view was asked to scroll to `top_css` and stopped at `scroll_y` (both CSS px): the
+/// scroll stops short of a fractional position, and near the document's end short of the end, so the band starts
+/// below the offset. One CSS px is `zoom` points; the view is `frame_h_pt` points tall (a tile and the slack). The
+/// band is a tile tall (`want_h_pt` `None`: the slack left out) or `want_h_pt` (a screenshot's height in points),
+/// either cut short where the view ends.
+pub fn band(top_css: f64, scroll_y: f64, zoom: f64, frame_h_pt: f64, want_h_pt: Option<f64>) -> Band {
+    let offset_pt = ((top_css - scroll_y) * zoom).clamp(0.0, frame_h_pt);
+    let want = want_h_pt.unwrap_or(frame_h_pt - slack(zoom));
+    Band { offset_pt, height_pt: want.min(frame_h_pt - offset_pt) }
+}
+
+/// The rows of a tile image `h_px` tall that a band fills, the tile being `tile_h_pt` points: the rest is page
+/// background (the document has ended).
+pub fn image_rows(band: &Band, tile_h_pt: f64, h_px: u32) -> usize {
+    ((band.height_pt / tile_h_pt) * h_px as f64).round() as usize
 }
 
 /// A rectangle in device pixels, `y` from the document's top.

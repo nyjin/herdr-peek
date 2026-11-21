@@ -1,7 +1,8 @@
 //! Hidden `WKWebView` with page scripts off: load a page and tell when it is ready, capture a band of it into
-//! shared memory, wait for a new width to take effect, zoom, and run peek's own scripts. Main thread only; every
-//! answer comes back through a callback on the main queue.
-use crate::services::script;
+//! shared memory or a PNG, wait for a new width to take effect, zoom, and run peek's own scripts. Main thread only;
+//! every answer comes back through a callback on the main queue.
+use crate::base::geom::{self, Band};
+use crate::services::script::{self, ReadyReply, WidthReply};
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
@@ -12,8 +13,9 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo};
 use objc2_foundation::{NSDictionary, NSError, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURL};
 use objc2_web_kit::{WKSnapshotConfiguration, WKWebView, WKWebViewConfiguration};
+use serde::Deserialize;
+use serde_json::Value;
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Run `f` on the main queue after `ms` milliseconds.
@@ -27,16 +29,26 @@ pub struct LoadInfo {
     pub top_hint: f64,
 }
 
-/// Points the view is taller than a tile at a page zoom other than 100 %. WebKit stops a scroll at whole CSS px and
-/// whole points, short of a fractional position (up to `pageZoom + 1` points short, measured at 100, 110 and 150 %),
-/// and a tile's top in CSS px is fractional at most zooms: the slack keeps the rest of the tile in view, so a capture
-/// is never cut short in the middle of the document.
-const SCROLL_SLACK_PT: f64 = 4.0;
+/// `f` as a closure that may be called again but runs `f` the first time only: WebKit holds a completion block and
+/// calls it, once, while the block has to be `Fn`.
+fn once<A>(f: impl FnOnce(A)) -> impl Fn(A) {
+    let cell = RefCell::new(Some(f));
+    move |a| {
+        let f = cell.borrow_mut().take();
+        if let Some(f) = f {
+            f(a)
+        }
+    }
+}
 
-/// The slack at page zoom `zoom`: none at 100 %, which stays as it was (a tile's top is fractional there only when a
-/// tile is an odd number of device px tall).
-fn slack(zoom: f64) -> f64 {
-    if zoom == 1.0 { 0.0 } else { SCROLL_SLACK_PT }
+/// A poll in progress (`Renderer::poll`).
+struct Poll<T> {
+    js: String,
+    every_ms: u64,
+    timeout: Duration,
+    t0: Instant,
+    decide: Box<dyn Fn(&Value) -> Option<T>>,
+    done: Box<dyn FnOnce(Result<T, Value>)>,
 }
 
 #[derive(Clone)]
@@ -57,7 +69,7 @@ impl Renderer {
     /// Size the view in points: `w_pt` wide, a tile (`tile_h_pt`) tall plus the slack of its page zoom.
     pub fn set_frame(&self, w_pt: f64, tile_h_pt: f64) {
         let zoom = unsafe { self.web.pageZoom() };
-        self.web.setFrameSize(NSSize::new(w_pt, tile_h_pt + slack(zoom)));
+        self.web.setFrameSize(NSSize::new(w_pt, tile_h_pt + geom::slack(zoom)));
     }
 
     pub fn frame(&self) -> (f64, f64) {
@@ -67,13 +79,10 @@ impl Renderer {
 
     /// Run `js` (which evaluates to a string) and hand its result to `done`.
     pub fn eval(&self, js: &str, done: impl FnOnce(Option<String>) + 'static) {
-        let done = RefCell::new(Some(done));
+        let done = once(done);
         let block = RcBlock::new(move |r: *mut AnyObject, _e: *mut NSError| {
             // Safety: peek's scripts all evaluate to a string, so a non-null result is an NSString.
-            let s = (!r.is_null()).then(|| unsafe { &*(r as *const NSString) }.to_string());
-            if let Some(f) = done.borrow_mut().take() {
-                f(s)
-            }
+            done((!r.is_null()).then(|| unsafe { &*(r as *const NSString) }.to_string()))
         });
         unsafe { self.web.evaluateJavaScript_completionHandler(&NSString::from_str(js), Some(&block)) };
     }
@@ -87,44 +96,58 @@ impl Renderer {
         // The read-access root must cover both the page and the document's folder (relative images).
         let root = NSURL::from_file_path("/").unwrap();
         unsafe { self.web.loadFileURL_allowingReadAccessToURL(&page, &root) };
-        self.poll_ready(marker, Instant::now(), Box::new(done));
-    }
-
-    fn poll_ready(&self, marker: u64, t0: Instant, done: Box<dyn FnOnce(Result<LoadInfo, String>)>) {
-        let me = self.clone();
-        self.eval(&script::ready(marker), move |s| {
-            if let Some(script::ReadyReply(true, doc_h, top_hint)) = script::decode(s) {
-                return done(Ok(LoadInfo { doc_h, top_hint }));
-            }
-            if t0.elapsed() > Duration::from_secs(30) {
-                return done(Err("the page did not finish loading in 30 s".into()));
-            }
-            let me = SendBox(me);
-            let done = SendBox(done);
-            after(3, move || {
-                let (me, done) = (me.get(), done.get());
-                me.poll_ready(marker, t0, done)
-            });
+        let ready = |v: &Value| match ReadyReply::deserialize(v) {
+            Ok(ReadyReply(true, doc_h, top_hint)) => Some(LoadInfo { doc_h, top_hint }),
+            _ => None,
+        };
+        let timeout = Duration::from_secs(30);
+        self.poll(script::ready(marker), 3, timeout, ready, move |info| {
+            done(info.map_err(|_| "the page did not finish loading in 30 s".to_string()))
         });
     }
 
-    /// After a frame or zoom change: `done(doc_h)` once the page reports `inner_width` CSS px.
+    /// After a frame or zoom change: `done(doc_h)` once the page reports `inner_width` CSS px; after 5 s with the
+    /// height of the last answer.
     pub fn wait_width(&self, inner_width: f64, done: impl FnOnce(f64) + 'static) {
-        self.poll_width(inner_width, Instant::now(), Box::new(done));
+        let width_and_height = |v: &Value| WidthReply::deserialize(v).map_or((-1.0, 0.0), |r| (r.0, r.1));
+        let at_width = move |v: &Value| {
+            let (w, doc_h) = width_and_height(v);
+            ((w - inner_width).abs() <= 1.0).then_some(doc_h)
+        };
+        self.poll(script::width_probe(), 1, Duration::from_secs(5), at_width, move |doc_h| {
+            done(doc_h.unwrap_or_else(|last| width_and_height(&last).1))
+        });
     }
 
-    fn poll_width(&self, inner_width: f64, t0: Instant, done: Box<dyn FnOnce(f64)>) {
-        let me = self.clone();
-        self.eval(&script::width_probe(), move |s| {
-            let (w, doc_h) = script::decode::<script::WidthReply>(s).map_or((-1.0, 0.0), |r| (r.0, r.1));
-            if (w - inner_width).abs() <= 1.0 || t0.elapsed() > Duration::from_secs(5) {
-                return done(doc_h);
+    /// Run `js` until `decide` takes its answer (`Some`), `every_ms` apart, and hand `done` what `decide` made; once
+    /// `timeout` has passed, `done` gets the last answer instead (`Err`). An answer that is no JSON is `null`.
+    fn poll<T: 'static>(
+        &self,
+        js: String,
+        every_ms: u64,
+        timeout: Duration,
+        decide: impl Fn(&Value) -> Option<T> + 'static,
+        done: impl FnOnce(Result<T, Value>) + 'static,
+    ) {
+        let t0 = Instant::now();
+        self.poll_step(Poll { js, every_ms, timeout, t0, decide: Box::new(decide), done: Box::new(done) });
+    }
+
+    fn poll_step<T: 'static>(&self, p: Poll<T>) {
+        let (me, js) = (self.clone(), p.js.clone());
+        self.eval(&js, move |s| {
+            let answer = script::decode::<Value>(s).unwrap_or(Value::Null);
+            if let Some(t) = (p.decide)(&answer) {
+                return (p.done)(Ok(t));
             }
-            let me = SendBox(me);
-            let done = SendBox(done);
-            after(1, move || {
-                let (me, done) = (me.get(), done.get());
-                me.poll_width(inner_width, t0, done)
+            if p.t0.elapsed() > p.timeout {
+                return (p.done)(Err(answer));
+            }
+            let every_ms = p.every_ms;
+            let (me, p) = (SendBox(me), SendBox(p));
+            after(every_ms, move || {
+                let (me, p) = (me.get(), p.get());
+                me.poll_step(p)
             });
         });
     }
@@ -132,7 +155,7 @@ impl Renderer {
     /// Set the page zoom, and the view's slack with it (the tile it holds stays as tall).
     pub fn set_zoom(&self, percent: u32) {
         let (w, h) = self.frame();
-        let tile_h = h - slack(unsafe { self.web.pageZoom() });
+        let tile_h = h - geom::slack(unsafe { self.web.pageZoom() });
         unsafe { self.web.setPageZoom(percent as f64 / 100.0) };
         self.set_frame(w, tile_h);
     }
@@ -140,67 +163,54 @@ impl Renderer {
     /// Capture the band of the page from `top_css` (CSS px; a tile tall) into a new POSIX shared memory object
     /// `shm_name` of `w_px` x `h_px` RGBA, the page background `bg` where the document has ended.
     pub fn capture(&self, top_css: f64, w_px: u32, h_px: u32, bg: [u8; 3], shm_name: String, done: impl FnOnce(Result<(), String>) + 'static) {
-        let me = self.clone();
-        let done = Rc::new(RefCell::new(Some(Box::new(done) as Box<dyn FnOnce(Result<(), String>)>)));
-        self.eval(&script::scroll_probe(top_css), move |s| {
-            let scroll_y: f64 = script::decode(s).unwrap_or(top_css);
-            // The scroll stops short of a fractional position, and near the document's end short of the end: take
-            // the band below the offset, a whole tile unless the document ends first. The scroll is in CSS px, the
-            // snapshot rect in view points: one CSS px is `pageZoom` points. `shown` points are in view below the
-            // scroll position, a tile (`vh`) and the slack.
-            let zoom = unsafe { me.web.pageZoom() };
-            let (vw, shown) = me.frame();
-            let vh = shown - slack(zoom);
-            let offset = ((top_css - scroll_y) * zoom).clamp(0.0, shown);
-            let band_h = vh.min(shown - offset);
-            let mtm = MainThreadMarker::new().unwrap();
-            let cfg = unsafe { WKSnapshotConfiguration::new(mtm) };
-            unsafe {
-                cfg.setRect(CGRect::new(CGPoint::new(0.0, offset), CGSize::new(vw, band_h.max(1.0))));
-                cfg.setSnapshotWidth(Some(&NSNumber::new_f64(vw)));
-                cfg.setAfterScreenUpdates(true);
-            }
-            let image_h_px = ((band_h / vh) * h_px as f64).round() as usize;
-            let finish = done.clone();
-            let block = RcBlock::new(move |img: *mut NSImage, _e: *mut NSError| {
-                let result = if img.is_null() {
-                    Err("snapshot failed".to_string())
-                } else {
-                    draw_into_shm(unsafe { &*img }, &shm_name, w_px as usize, h_px as usize, image_h_px, bg)
-                };
-                if let Some(f) = finish.borrow_mut().take() {
-                    f(result)
-                }
-            });
-            unsafe { me.web.takeSnapshotWithConfiguration_completionHandler(Some(&cfg), &block) };
-        });
+        let sink = move |image: &NSImage, band: &Band, tile_h_pt: f64| {
+            let rows = geom::image_rows(band, tile_h_pt, h_px);
+            draw_into_shm(image, &shm_name, w_px as usize, h_px as usize, rows, bg)
+        };
+        self.snapshot_band(top_css, None, sink, done);
     }
-}
 
-impl Renderer {
     /// Write the band of the page from `top_css`, `h_css` tall (both CSS px), as a PNG at `path` (screen pixels).
     pub fn snapshot_png(&self, top_css: f64, h_css: f64, path: std::path::PathBuf, done: impl FnOnce(Result<(), String>) + 'static) {
+        let sink = move |image: &NSImage, _: &Band, _: f64| write_png(image, &path);
+        self.snapshot_band(top_css, Some(h_css), sink, done);
+    }
+
+    /// Scroll the view's top to `top_css`, then snapshot the band below where it stopped (`geom::band`): a tile tall,
+    /// or `want_h_css` CSS px at the page zoom of that moment. `sink` gets the image, the band and the tile's height in
+    /// points; `done` its result.
+    fn snapshot_band(
+        &self,
+        top_css: f64,
+        want_h_css: Option<f64>,
+        sink: impl FnOnce(&NSImage, &Band, f64) -> Result<(), String> + 'static,
+        done: impl FnOnce(Result<(), String>) + 'static,
+    ) {
         let me = self.clone();
-        let done = RefCell::new(Some(done));
         self.eval(&script::scroll_probe(top_css), move |s| {
             let scroll_y: f64 = script::decode(s).unwrap_or(top_css);
-            // CSS px to view points, and the slack below the tile, as in `capture`
-            let (vw, shown) = me.frame();
+            // The scroll is in CSS px, the snapshot rect in view points: one CSS px is `pageZoom` points. The view is
+            // a tile and the slack tall.
             let zoom = unsafe { me.web.pageZoom() };
-            let offset = ((top_css - scroll_y) * zoom).clamp(0.0, shown);
+            let (vw, shown) = me.frame();
+            let band = geom::band(top_css, scroll_y, zoom, shown, want_h_css.map(|h| h * zoom));
+            let tile_h_pt = shown - geom::slack(zoom);
             let mtm = MainThreadMarker::new().unwrap();
             let cfg = unsafe { WKSnapshotConfiguration::new(mtm) };
             unsafe {
-                cfg.setRect(CGRect::new(CGPoint::new(0.0, offset), CGSize::new(vw, (h_css * zoom).min(shown - offset).max(1.0))));
+                let rect = CGRect::new(CGPoint::new(0.0, band.offset_pt), CGSize::new(vw, band.height_pt.max(1.0)));
+                cfg.setRect(rect);
                 cfg.setSnapshotWidth(Some(&NSNumber::new_f64(vw)));
                 cfg.setAfterScreenUpdates(true);
             }
-            let block = RcBlock::new(move |img: *mut NSImage, _e: *mut NSError| {
-                let result = if img.is_null() { Err("snapshot failed".to_string()) } else { write_png(unsafe { &*img }, &path) };
-                if let Some(f) = done.borrow_mut().take() {
-                    f(result)
-                }
+            let finish = once(move |img: *mut NSImage| {
+                let result = match unsafe { img.as_ref() } {
+                    Some(image) => sink(image, &band, tile_h_pt),
+                    None => Err("snapshot failed".to_string()),
+                };
+                done(result)
             });
+            let block = RcBlock::new(move |img: *mut NSImage, _e: *mut NSError| finish(img));
             unsafe { me.web.takeSnapshotWithConfiguration_completionHandler(Some(&cfg), &block) };
         });
     }

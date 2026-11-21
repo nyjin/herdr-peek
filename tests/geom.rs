@@ -115,3 +115,25 @@ fn viewport_max_top_and_doc_rows() {
     assert_eq!(viewport(77, 20, 100, 1001.0).max_top(29), 72);
     assert_eq!(viewport(77, 20, 100, 100.0).max_top(29), 0);
 }
+
+#[test]
+fn band_matches_the_capture_and_screenshot_arithmetic() {
+    // the slack: none at 100 %, which stays as it was; 4 points at any other zoom
+    assert_eq!(SCROLL_SLACK_PT, 4.0);
+    assert_eq!((slack(1.0), slack(1.5), slack(0.9)), (0.0, 4.0, 4.0));
+    // at 100 % the view is a tile tall: a scroll that reaches its point takes the whole tile from the top
+    assert_eq!(band(1000.0, 1000.0, 1.0, 740.0, None), Band { offset_pt: 0.0, height_pt: 740.0 });
+    // at 150 % the view is a tile and the slack tall (744 points); a scroll 2 CSS px short puts the band 3 points down,
+    // still a whole tile
+    assert_eq!(band(1000.0, 998.0, 1.5, 744.0, None), Band { offset_pt: 3.0, height_pt: 740.0 });
+    // near the document's end the scroll stops far short: the band is what is shown below the offset
+    assert_eq!(band(1000.0, 600.0, 1.5, 744.0, None), Band { offset_pt: 600.0, height_pt: 144.0 });
+    // an offset past the view is held at its bottom: nothing left to take
+    assert_eq!(band(1000.0, 0.0, 1.5, 744.0, None), Band { offset_pt: 744.0, height_pt: 0.0 });
+    // the screenshot's height (`h_css` times the zoom) is clamped the same way
+    assert_eq!(band(1000.0, 998.0, 1.5, 744.0, Some(500.0)), Band { offset_pt: 3.0, height_pt: 500.0 });
+    assert_eq!(band(1000.0, 600.0, 1.5, 744.0, Some(500.0)), Band { offset_pt: 600.0, height_pt: 144.0 });
+    // the image rows a band fills in a tile image of 1480 px: 144 of 740 points
+    assert_eq!(image_rows(&band(1000.0, 600.0, 1.5, 744.0, None), 740.0, 1480), 288);
+    assert_eq!(image_rows(&band(1000.0, 998.0, 1.5, 744.0, None), 740.0, 1480), 1480);
+}
