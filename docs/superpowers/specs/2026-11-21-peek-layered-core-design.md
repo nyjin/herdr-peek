@@ -307,7 +307,14 @@ Anything else that falls out of the new model and is not listed is a regression.
    - a fetch, a page load or a start-up retry;
    - a relayout that would wipe the list's text.
 
-   The `viewer-bugs` report found these left over.
+   The `viewer-bugs` report found these left over. Two rules come with it (ruled during Task 7's review):
+   - **Among opens, the one asked for last wins**, whichever finishes first. This covers two opens each waiting for
+     the cell size or the terminal's colours, two links each fetching, and a reload waiting for the colours. It
+     includes a second reload over an open parked during the first reload's wait: `r`, `v`, `r` reloads the shown
+     page in its old view, because the second `r` was asked for last. A reload with nothing shown yet asks for no
+     open, so the start-up open still waiting stays current.
+   - **A relayout overlapped by a page load is dropped**, because the load lays the page out again. The size and zoom
+     the relayout applied stay, so the new page is laid out with them.
 9. **Every way a page opens clears the choice list.** Today `r` on a link page reached under the list goes through
    `fetch_link` without `open_now`, so the list's state stays behind: pointer scripts stay blocked and the digits
    still follow the old list.
