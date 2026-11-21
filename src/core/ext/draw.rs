@@ -173,10 +173,10 @@ impl Viewer {
         fx
     }
 
-    /// Scroll the view by `rows` (never past the top or the last view top), for the key or wheel at `t`.
-    pub fn scroll(&mut self, rows: i64, t: f64) -> Vec<Effect> {
+    /// Scroll the view by `rows` (never past the top or the last view top), for the key or wheel read at `t_key`.
+    pub fn scroll(&mut self, rows: i64, t_key: f64, now_ms: f64) -> Vec<Effect> {
         let max_top = self.vp.max_top(self.last.scroll_rows(&self.vp.g)) as i64;
         self.vp.view_top = (self.vp.view_top as i64 + rows).clamp(0, max_top.max(0)) as u64;
-        self.draw(t, t)
+        self.draw(t_key, now_ms)
     }
 }

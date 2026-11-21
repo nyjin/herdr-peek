@@ -83,7 +83,7 @@ fn a_click_on_the_toast_ends_it_and_its_timer_then_does_nothing() {
 #[test]
 fn keys_map_to_actions_through_bar_items() {
     let t = 50.0;
-    let key = |k: Key| shown().on_key(k, t);
+    let key = |k: Key| shown().on_key(k, t, t);
     let notes = item("notes.md");
     assert_eq!(key(Key::Char('v')), opens(notes.clone(), Mode::Source, None, 1));
     // `o` opens the browser copy; `notes.md` does not exist here, so herdr is told why (the copy itself:
@@ -108,7 +108,7 @@ fn keys_map_to_actions_through_bar_items() {
     let scrolled = |k: Key| {
         let mut v = shown();
         v.vp.view_top = 100;
-        let fx = fold_draws(v.on_key(k, t));
+        let fx = fold_draws(v.on_key(k, t, t));
         (fx, v.vp.view_top)
     };
     assert_eq!(scrolled(Key::Char('j')), (vec![drew(t)], 103));
@@ -118,7 +118,7 @@ fn keys_map_to_actions_through_bar_items() {
 
     // reload takes its open token at the press (decision 8), then asks the terminal for its colours
     let mut v = shown();
-    let fx = v.on_key(Key::Char('r'), t);
+    let fx = v.on_key(Key::Char('r'), t, t);
     let place = Place { item: notes.clone(), mode: Mode::Rendered, top: 0 };
     let deadline = Effect::After(300, Timer::AskDeadline { id: 1 });
     assert_eq!(fx, vec![Effect::Write(ansi::color_query()), Effect::ReadFonts(1), deadline]);
@@ -127,27 +127,27 @@ fn keys_map_to_actions_through_bar_items() {
 
     // `/` opens the find row and draws it
     let mut v = shown();
-    let fx = v.on_key(Key::Char('/'), t);
+    let fx = v.on_key(Key::Char('/'), t, t);
     assert!(v.row1.find().is_some());
     assert!(matches!(fx.as_slice(), [Effect::Write(_)]), "{fx:?}");
 
     // `h` and Backspace go back when there is somewhere to go
     let mut v = shown();
-    assert_eq!(v.on_key(Key::Char('h'), t), vec![]);
+    assert_eq!(v.on_key(Key::Char('h'), t, t), vec![]);
     v.history.push(Place { item: item("a.md"), mode: Mode::Source, top: 7 });
     let open = opens(item("a.md"), Mode::Source, Some(7), 1);
     // the bar loses Back (drawn at once), then the place left opens
-    let fx = v.on_key(Key::Backspace, t);
+    let fx = v.on_key(Key::Backspace, t, t);
     assert!(matches!(fx.as_slice(), [Effect::Write(_), o] if *o == open[0]), "{fx:?}");
     assert!(v.history.is_empty());
 
     // Esc closes the zoom row; with a selection it clears that
     let mut v = shown();
     assert!(matches!(v.act(Action::More, t).as_slice(), [Effect::Write(_)]));
-    assert!(matches!(v.on_key(Key::Esc, t).as_slice(), [Effect::Write(_)]));
+    assert!(matches!(v.on_key(Key::Esc, t, t).as_slice(), [Effect::Write(_)]));
     assert_eq!(v.row1.row, Row1::Bar);
     v.sel.has = true;
-    let fx = v.on_key(Key::Esc, t);
+    let fx = v.on_key(Key::Esc, t, t);
     let clear = Reply::Sel { hold: v.gate.hold, marker: 1, op: SelOp::Clear };
     assert_eq!(fx.first(), Some(&Effect::Eval(script::selection(SelOp::Clear), clear)));
     assert_eq!(v.gate.lock, Lock::Pointer);
@@ -155,8 +155,8 @@ fn keys_map_to_actions_through_bar_items() {
     // a digit opens its item of the choice list
     let mut v = shown();
     v.choices.items = vec![item("a.md"), item("b.md")];
-    assert_eq!(v.on_key(Key::Char('2'), t), opens(item("b.md"), Mode::Rendered, None, 1));
-    assert_eq!(v.on_key(Key::Char('3'), t), vec![]);
+    assert_eq!(v.on_key(Key::Char('2'), t, t), opens(item("b.md"), Mode::Rendered, None, 1));
+    assert_eq!(v.on_key(Key::Char('3'), t, t), vec![]);
 }
 
 #[test]
@@ -178,8 +178,8 @@ fn row_clicks_run_the_item_under_the_pointer() {
 #[test]
 fn find_typing_evals_find_and_moves_to_the_match_row() {
     let mut v = shown();
-    v.on_key(Key::Char('/'), 0.0);
-    let fx = v.on_key(Key::Char('x'), 10.0);
+    v.on_key(Key::Char('/'), 0.0, 0.0);
+    let fx = v.on_key(Key::Char('x'), 10.0, 10.0);
     let q = FindQuery { text: "x".into(), ..FindQuery::default() };
     let [Effect::Write(_), Effect::Eval(js, reply)] = fx.as_slice() else { panic!("{fx:?}") };
     assert_eq!(js, &script::find(&q, 0));
@@ -212,8 +212,8 @@ fn find_typing_evals_find_and_moves_to_the_match_row() {
 #[test]
 fn stale_find_reply_is_dropped() {
     let mut v = shown();
-    v.on_key(Key::Char('/'), 0.0);
-    let fx = v.on_key(Key::Char('x'), 10.0);
+    v.on_key(Key::Char('/'), 0.0, 0.0);
+    let fx = v.on_key(Key::Char('x'), 10.0, 10.0);
     let Some(Effect::Eval(_, reply)) = fx.last().cloned() else { panic!("{fx:?}") };
     // another page loads before the answer
     peek::core::begin_page(&mut v.doc, &mut v.tiles);
@@ -232,10 +232,10 @@ fn find_esc_clears_and_returns_to_the_row_it_came_from() {
         if opened_from == Row1::More {
             v.act(Action::More, 0.0);
         }
-        v.on_key(Key::Char('/'), 0.0);
-        v.on_key(Key::Char('x'), 10.0);
+        v.on_key(Key::Char('/'), 0.0, 0.0);
+        v.on_key(Key::Char('x'), 10.0, 10.0);
         v.vp.view_top = 32;
-        let fx = v.on_key(Key::Esc, 30.0);
+        let fx = v.on_key(Key::Esc, 30.0, 30.0);
         assert_eq!(v.row1.row, opened_from);
         let [Effect::Write(_), Effect::Eval(js, reply)] = fx.as_slice() else { panic!("{fx:?}") };
         assert_eq!(js, &script::find_clear());
@@ -255,25 +255,25 @@ fn find_esc_clears_and_returns_to_the_row_it_came_from() {
 #[test]
 fn find_keys_step_toggle_and_edit() {
     let mut v = shown();
-    v.on_key(Key::Char('/'), 0.0);
+    v.on_key(Key::Char('/'), 0.0, 0.0);
     for c in "ab".chars() {
-        v.on_key(Key::Char(c), 0.0);
+        v.on_key(Key::Char(c), 0.0, 0.0);
     }
     // Enter and Down step on, Shift+Enter and Up back; each runs the query again from the new index
     for (k, index) in [(Key::Enter, 1), (Key::Down, 2), (Key::ShiftEnter, 1), (Key::Up, 0)] {
-        let fx = v.on_key(k.clone(), 0.0);
+        let fx = v.on_key(k.clone(), 0.0, 0.0);
         let q = FindQuery { text: "ab".into(), ..FindQuery::default() };
         let run = Effect::Eval(script::find(&q, index), Reply::Find { marker: 1, t0: 0.0 });
         assert_eq!(fx.last(), Some(&run), "{k:?}");
     }
     // Alt-w turns whole word on; Backspace edits and starts at the first match again
-    v.on_key(Key::Alt('w'), 0.0);
-    v.on_key(Key::Enter, 0.0);
-    let fx = v.on_key(Key::Backspace, 0.0);
+    v.on_key(Key::Alt('w'), 0.0, 0.0);
+    v.on_key(Key::Enter, 0.0, 0.0);
+    let fx = v.on_key(Key::Backspace, 0.0, 0.0);
     let q = FindQuery { text: "a".into(), word: true, ..FindQuery::default() };
     assert_eq!(fx.last(), Some(&Effect::Eval(script::find(&q, 0), Reply::Find { marker: 1, t0: 0.0 })));
     // page keys fall through to the page
-    assert_eq!(fold_draws(v.on_key(Key::PageDown, 0.0)), vec![drew(0.0)]);
+    assert_eq!(fold_draws(v.on_key(Key::PageDown, 0.0, 0.0)), vec![drew(0.0)]);
     assert_eq!(v.vp.view_top, 37);
 }
 
@@ -476,7 +476,7 @@ fn a_failed_selection_step_keeps_the_selection_for_esc() {
     assert!(v.sel.has);
     assert_eq!(v.gate.lock, Lock::Free);
     // Esc then clears it on the page
-    let fx = v.on_key(Key::Esc, 5100.0);
+    let fx = v.on_key(Key::Esc, 5100.0, 5100.0);
     let reply = Reply::Sel { hold: v.gate.hold, marker: 1, op: SelOp::Clear };
     assert_eq!(fx.first(), Some(&Effect::Eval(script::selection(SelOp::Clear), reply)));
 }

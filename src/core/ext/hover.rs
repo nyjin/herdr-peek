@@ -12,9 +12,9 @@ use crate::services::script;
 const BAR_ROW: u16 = 1;
 
 impl Viewer {
-    /// A mouse report, which came at `t`. A report names a cell (herdr before 0.9.4 sends cells even when asked for
-    /// pixels): its centre stands for the pointer, so positions move in steps of a cell.
-    pub fn on_mouse(&mut self, m: Mouse, t: f64) -> Vec<Effect> {
+    /// A mouse report, read at `t` and handled at `now_ms`. A report names a cell (herdr before 0.9.4 sends cells even
+    /// when asked for pixels): its centre stands for the pointer, so positions move in steps of a cell.
+    pub fn on_mouse(&mut self, m: Mouse, t: f64, now_ms: f64) -> Vec<Effect> {
         let (cell_w, cell_h) = (self.vp.g.cell_w.max(1), self.vp.g.cell_h.max(1));
         let px = geom::cell_center(m.col, m.row, cell_w, cell_h);
         let row = (px.1 / cell_h) as u16 + 1;
@@ -22,15 +22,15 @@ impl Viewer {
         let on_bar = row == BAR_ROW;
         let item = if on_bar { self.row1.item_at(col) } else { None };
         match m.kind {
-            MouseKind::WheelUp => self.scroll(-NOTCH, t),
-            MouseKind::WheelDown => self.scroll(NOTCH, t),
+            MouseKind::WheelUp => self.scroll(-NOTCH, t, now_ms),
+            MouseKind::WheelDown => self.scroll(NOTCH, t, now_ms),
             MouseKind::Move => {
                 let mut fx = if self.row1.set_hover(item) { self.draw_bar() } else { Vec::new() };
-                fx.extend(self.pointer(m, (col, row), px, on_bar, t));
+                fx.extend(self.pointer(m, (col, row), px, on_bar, t, now_ms));
                 fx
             }
-            MouseKind::Press if self.last.toast.is_some() && row == self.vp.g.rows => self.end_toast(t),
-            MouseKind::Press if on_bar => item.map_or_else(Vec::new, |n| self.row_click(n, t)),
+            MouseKind::Press if self.last.toast.is_some() && row == self.vp.g.rows => self.end_toast(now_ms),
+            MouseKind::Press if on_bar => item.map_or_else(Vec::new, |n| self.row_click(n, now_ms)),
             // The status row stands for the link it shows: a press on it follows that link and is no press on the page.
             MouseKind::Press if m.button == 0 && self.doc.loaded && row == self.vp.g.rows && self.status_shown() => {
                 match self.last.status.clone() {
@@ -38,7 +38,7 @@ impl Viewer {
                     None => Vec::new(),
                 }
             }
-            MouseKind::Press | MouseKind::Release => self.pointer(m, (col, row), px, on_bar, t),
+            MouseKind::Press | MouseKind::Release => self.pointer(m, (col, row), px, on_bar, t, now_ms),
         }
     }
 
@@ -46,8 +46,17 @@ impl Viewer {
     /// the page still ends): a press starts a selection, a drag extends it, a double-click selects a word, the release
     /// after either copies it; a click takes the selection away and follows the link under it; a resting pointer asks
     /// for the link under it. Points are taken at `px`, the pixel the report stands for, on the page as it stood before
-    /// the report (a drag past the page at its nearest row), in document CSS px.
-    fn pointer(&mut self, m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) -> Vec<Effect> {
+    /// the report (a drag past the page at its nearest row), in document CSS px. Gestures are timed by `t`, when the
+    /// report was read.
+    fn pointer(
+        &mut self,
+        m: Mouse,
+        cell: (u16, u16),
+        px: (u32, u32),
+        on_bar: bool,
+        t: f64,
+        now_ms: f64,
+    ) -> Vec<Effect> {
         let was = self.status_shown();
         let held = self.pointer.gestures.held();
         let (cell_h, rows, scale) = (self.vp.g.cell_h, self.view_rows(), self.vp.css_scale());
@@ -64,7 +73,7 @@ impl Viewer {
         let mut fx = Vec::new();
         // a press hides the status row (the page takes its row back), a release brings it back
         if was != self.status_shown() {
-            fx.extend(self.redraw_status(was, t));
+            fx.extend(self.redraw_status(was, now_ms));
         }
         match gesture {
             Gesture::Hover if on_page => fx.extend(self.job(Job::Hover { x, y })),

@@ -274,10 +274,11 @@ impl Viewer {
         }
     }
 
-    /// A key, which came at `t`: the find row's first while it is open, then Esc on the zoom row, then the page's
-    /// keys, then the bar's and the zoom row's as their items name them, then a choice list's digits.
-    pub fn on_key(&mut self, k: Key, t: f64) -> Vec<Effect> {
-        if let Some(fx) = self.on_find_key(&k, t) {
+    /// A key, read at `t` and handled at `now_ms`: the find row's first while it is open, then Esc on the zoom row,
+    /// then the page's keys, then the bar's and the zoom row's as their items name them, then a choice list's digits.
+    /// A scroll's draw counts its `key_to_written` from `t`; what the key starts counts from `now_ms`, as on base.
+    pub fn on_key(&mut self, k: Key, t: f64, now_ms: f64) -> Vec<Effect> {
+        if let Some(fx) = self.on_find_key(&k, now_ms) {
             return fx;
         }
         if k == Key::Esc && self.row1.row == Row1::More {
@@ -286,24 +287,24 @@ impl Viewer {
         let page = (self.view_rows() as i64 - 2).max(1);
         match k {
             Key::Char('q') => vec![call(Call::Quit)],
-            Key::Char('j') | Key::Down => self.scroll(NOTCH, t),
-            Key::Char('k') | Key::Up => self.scroll(-NOTCH, t),
-            Key::Char(' ') | Key::PageDown => self.scroll(page, t),
-            Key::Char('b') | Key::PageUp => self.scroll(-page, t),
-            Key::Char('g') | Key::Home => self.scroll(i64::MIN / 2, t),
-            Key::Char('G') | Key::End => self.scroll(i64::MAX / 2, t),
+            Key::Char('j') | Key::Down => self.scroll(NOTCH, t, now_ms),
+            Key::Char('k') | Key::Up => self.scroll(-NOTCH, t, now_ms),
+            Key::Char(' ') | Key::PageDown => self.scroll(page, t, now_ms),
+            Key::Char('b') | Key::PageUp => self.scroll(-page, t, now_ms),
+            Key::Char('g') | Key::Home => self.scroll(i64::MIN / 2, t, now_ms),
+            Key::Char('G') | Key::End => self.scroll(i64::MAX / 2, t, now_ms),
             Key::Esc => match self.sel.clear_job() {
                 Some(clear) => self.job(clear),
                 None => Vec::new(),
             },
             // `=` is `+` without shift; Backspace goes back as `h` does
-            Key::Char('=') => self.act(Action::ZoomIn, t),
-            Key::Backspace => self.act(Action::Back, t),
+            Key::Char('=') => self.act(Action::ZoomIn, now_ms),
+            Key::Backspace => self.act(Action::Back, now_ms),
             k => {
                 // the bar's and the zoom row's keys, as their items name them (in either view, Back included)
                 let items: Vec<_> = widgets::bar_items(false, true).into_iter().chain(widgets::more_items()).collect();
                 if let Some(action) = widgets::key_action(&items, &k) {
-                    return self.act(action, t);
+                    return self.act(action, now_ms);
                 }
                 let Key::Char(c @ '1'..='9') = k else { return Vec::new() };
                 match self.choices.items.get((c as usize).wrapping_sub('1' as usize)) {

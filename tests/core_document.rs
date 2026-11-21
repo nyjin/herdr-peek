@@ -275,7 +275,7 @@ fn wheel_stops_at_the_last_row_owner() {
     let mut v = shown(&e);
     let wheel = |v: &mut Viewer, n: usize| {
         for _ in 0..n {
-            v.on_mouse(Mouse { kind: MouseKind::WheelDown, button: 65, col: 60, row: 20 }, 1.0);
+            v.on_mouse(Mouse { kind: MouseKind::WheelDown, button: 65, col: 60, row: 20 }, 1.0, 1.0);
         }
     };
     wheel(&mut v, 300);
@@ -287,9 +287,36 @@ fn wheel_stops_at_the_last_row_owner() {
     wheel(&mut v, 1);
     assert_eq!(v.vp.view_top, 562);
     // and back up to the top, a notch at a time
-    let fx = v.on_mouse(Mouse { kind: MouseKind::WheelUp, button: 64, col: 60, row: 20 }, 3.0);
+    let fx = v.on_mouse(Mouse { kind: MouseKind::WheelUp, button: 64, col: 60, row: 20 }, 3.0, 3.0);
     assert_eq!(v.vp.view_top, 559);
     assert_eq!(logged(&fx, "draw").unwrap()["top"], 559);
+}
+
+#[test]
+fn key_driven_work_counts_from_when_the_key_is_handled() {
+    // as on base: a capture's and a relayout's start, and a find's, are the time the main loop handles the key (15);
+    // only a draw's `key_to_written` counts from when the key was read (10)
+    let e = env();
+    let mut v = shown(&e);
+    v.tiles.ready.clear();
+    let fx = v.on_key(Key::Char('j'), 10.0, 15.0);
+    let (_, probe) = eval_for(&fx, |r| matches!(r, Reply::TileProbe { .. }));
+    assert!(matches!(probe, Reply::TileProbe { t0: 15.0, then: AfterTile::Draw(10.0), .. }), "{probe:?}");
+    let wheel = Mouse { kind: MouseKind::WheelDown, button: 65, col: 60, row: 20 };
+    let mut v = shown(&e);
+    v.tiles.ready.clear();
+    let fx = v.on_mouse(wheel, 10.0, 15.0);
+    let (_, probe) = eval_for(&fx, |r| matches!(r, Reply::TileProbe { .. }));
+    assert!(matches!(probe, Reply::TileProbe { t0: 15.0, then: AfterTile::Draw(10.0), .. }), "{probe:?}");
+    let mut v = shown(&e);
+    let fx = v.on_key(Key::Char('+'), 10.0, 15.0);
+    let (_, anchor) = eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
+    assert!(matches!(anchor, Reply::ScrollAnchor(Relayout { t0: 15.0, .. })), "{anchor:?}");
+    let mut v = shown(&e);
+    v.on_key(Key::Char('/'), 10.0, 15.0);
+    let fx = v.on_key(Key::Char('x'), 10.0, 15.0);
+    let (_, find) = eval_for(&fx, |r| matches!(r, Reply::Find { .. }));
+    assert!(matches!(find, Reply::Find { t0: 15.0, .. }), "{find:?}");
 }
 
 #[test]
@@ -298,7 +325,7 @@ fn zoom_keeps_the_anchor_and_merges_repeated_presses() {
     let mut v = shown(&e);
     v.vp.view_top = 30;
     // the first press starts a relayout at once: the element at the top is read at the old zoom
-    let fx = v.on_key(Key::Char('+'), 10.0);
+    let fx = v.on_key(Key::Char('+'), 10.0, 10.0);
     assert_eq!(fx[0], Effect::SaveZoom(160));
     let (js, anchor) = eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
     assert_eq!(js, script::scroll_anchor(v.vp.rows_to_css(30)));
@@ -310,8 +337,8 @@ fn zoom_keeps_the_anchor_and_merges_repeated_presses() {
         None
     ));
     // two more presses while it runs step from the zoom asked for last and wait as one relayout, the latest zoom
-    assert_eq!(v.on_key(Key::Char('+'), 11.0), vec![Effect::SaveZoom(170)]);
-    assert_eq!(v.on_key(Key::Char('+'), 12.0), vec![Effect::SaveZoom(180)]);
+    assert_eq!(v.on_key(Key::Char('+'), 11.0, 11.0), vec![Effect::SaveZoom(170)]);
+    assert_eq!(v.on_key(Key::Char('+'), 12.0, 12.0), vec![Effect::SaveZoom(180)]);
     assert_eq!(v.gate.relayout, Some(RelayoutReq { zoom: Some(180), resize: false }));
     // the anchor: the zoom takes effect in the viewport and the web view together, then the page's width is polled
     let fx = v.replied(anchor, Some("[12,0.25]".into()), 20.0);
@@ -421,11 +448,11 @@ fn choice_list_blocks_draws_and_digits_open() {
     assert!(!v.doc.loaded && v.choices.standing());
     // the page under it is inert: no draw, no capture, no pointer script
     assert_eq!(v.draw(1.0, 1.0), vec![]);
-    assert_eq!(v.on_key(Key::Char('j'), 2.0), vec![]);
-    assert_eq!(v.on_mouse(Mouse { kind: MouseKind::Move, button: 3, col: 30, row: 10 }, 3.0), vec![]);
+    assert_eq!(v.on_key(Key::Char('j'), 2.0, 2.0), vec![]);
+    assert_eq!(v.on_mouse(Mouse { kind: MouseKind::Move, button: 3, col: 30, row: 10 }, 3.0, 3.0), vec![]);
     assert!(v.pointer.jobs.is_empty());
     // a digit opens its file
-    let fx = v.on_key(Key::Char('2'), 4.0);
+    let fx = v.on_key(Key::Char('2'), 4.0, 4.0);
     let ask = OpenAsk { item: other, mode: Mode::Rendered, keep_top: None, token: v.doc.asked, tries: 0 };
     assert_eq!(fx, vec![Effect::Measure(Measure::Open(ask))]);
 }
@@ -442,14 +469,14 @@ fn reload_toggle_and_back_under_the_list_do_what_they_did() {
     let mut v = shown(&e);
     v.vp.view_top = 9;
     list(&mut v);
-    let fx = v.on_key(Key::Char('r'), 1.0);
+    let fx = v.on_key(Key::Char('r'), 1.0, 1.0);
     assert_eq!(fx, asks(1));
     let fx = v.timer(Timer::AskDeadline { id: 1 }, 301.0);
     let Some(Effect::Measure(Measure::Open(ask))) = fx.last() else { panic!("{fx:?}") };
     assert_eq!((ask.item.path.as_deref(), ask.mode, ask.keep_top), (Some(e.doc.as_path()), Mode::Rendered, Some(9)));
     let mut v = shown(&e);
     list(&mut v);
-    let Some(Effect::Measure(Measure::Open(ask))) = v.on_key(Key::Char('v'), 1.0).pop() else { panic!() };
+    let Some(Effect::Measure(Measure::Open(ask))) = v.on_key(Key::Char('v'), 1.0, 1.0).pop() else { panic!() };
     assert_eq!((ask.mode, ask.keep_top), (Mode::Source, None));
     let fx = v.measured(Measure::Open(ask), reading(G), 2.0);
     assert!(matches!(fx.last(), Some(Effect::Load { .. })), "{fx:?}");
@@ -457,7 +484,7 @@ fn reload_toggle_and_back_under_the_list_do_what_they_did() {
     let mut v = shown(&e);
     v.history.push(peek::core::history::Place { item: item_at(Path::new("/a.md")), mode: Mode::Rendered, top: 4 });
     list(&mut v);
-    let Some(Effect::Measure(Measure::Open(ask))) = v.on_key(Key::Char('h'), 1.0).pop() else { panic!() };
+    let Some(Effect::Measure(Measure::Open(ask))) = v.on_key(Key::Char('h'), 1.0, 1.0).pop() else { panic!() };
     assert_eq!((ask.item.label.as_str(), ask.keep_top), ("/a.md", Some(4)));
     // a link page: once the theme is built, `r` fetches it again, fresh, for the press's open; the list is done, and
     // the view goes back to the old top once the page loads (decision 9)
@@ -467,7 +494,7 @@ fn reload_toggle_and_back_under_the_list_do_what_they_did() {
     v.vp.view_top = 7;
     list(&mut v);
     let before = v.doc.asked;
-    assert_eq!(v.on_key(Key::Char('r'), 1.0), asks(1));
+    assert_eq!(v.on_key(Key::Char('r'), 1.0, 1.0), asks(1));
     let token = v.doc.asked;
     assert_ne!(token, before);
     assert!(v.choices.standing());
@@ -496,7 +523,7 @@ fn late_fetch_after_the_choice_list_is_dropped() {
     assert_eq!(v.fetched(1, url.clone(), fetched.clone(), 2.0), vec![]);
     assert_eq!(v.doc.title, "Choose a file");
     // a fetch for the open asked for last shows its page under its title
-    let fx = v.on_key(Key::Char('1'), 3.0);
+    let fx = v.on_key(Key::Char('1'), 3.0, 3.0);
     let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
     v.measured(m.clone(), reading(G), 4.0);
     let link = Item { label: url.clone(), path: None, url: Some(url.clone()), line: None };
@@ -517,7 +544,7 @@ fn reload_queries_the_theme_then_reopens_at_the_same_place() {
     finish_capture(&mut v, &fx, 4.0);
     v.vp.view_top = 12;
     // r asks the terminal for its colours and reads the fonts
-    let fx = v.on_key(Key::Char('r'), 10.0);
+    let fx = v.on_key(Key::Char('r'), 10.0, 10.0);
     assert_eq!(fx, asks(1));
     // an open meanwhile waits for the answer
     let fx = v.open(item_at(&e.doc), Mode::Rendered, None);
@@ -541,7 +568,7 @@ fn reload_queries_the_theme_then_reopens_at_the_same_place() {
     let fx = load(&mut v, item_at(&e.doc), None);
     finish_capture(&mut v, &fx, 4.0);
     v.vp.view_top = 12;
-    v.on_key(Key::Char('r'), 10.0);
+    v.on_key(Key::Char('r'), 10.0, 10.0);
     v.on_attributes();
     let fx = v.fonts_read(1, vec![], 3.0);
     let Some(Effect::Measure(m @ Measure::Open(ask))) = fx.last() else { panic!("{fx:?}") };
@@ -602,7 +629,7 @@ fn late_images_capture_the_tiles_again() {
 fn screenshot_saves_copies_and_toasts() {
     let e = env();
     let mut v = shown(&e);
-    let fx = v.on_key(Key::Char('s'), 1.0);
+    let fx = v.on_key(Key::Char('s'), 1.0, 1.0);
     let (js, line) = eval_for(&fx, |r| matches!(r, Reply::ShotLine { .. }));
     assert_eq!(js, script::top_source_line(0.0));
     assert_eq!(v.gate.lock, Lock::Shot);

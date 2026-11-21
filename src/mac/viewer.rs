@@ -234,12 +234,14 @@ fn resized() {
 
 /// A key (`core::Viewer::on_key`).
 fn on_key(k: Key, t: f64) {
-    exec(with(|v| v.core.on_key(k, t)));
+    let now = now_ms();
+    exec(with(|v| v.core.on_key(k, t, now)));
 }
 
 /// A mouse report (`core::Viewer::on_mouse`).
 fn on_mouse(m: Mouse, t: f64) {
-    exec(with(|v| v.core.on_mouse(m, t)));
+    let now = now_ms();
+    exec(with(|v| v.core.on_mouse(m, t, now)));
 }
 
 /// An OSC answer from the terminal (`core::Viewer::on_osc`).

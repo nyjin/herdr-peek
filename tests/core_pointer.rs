@@ -75,20 +75,20 @@ fn drag_extends_then_copies_on_release_with_a_toast() {
     let mut v = shown();
     // the press starts a selection where it lands
     let (x, y) = point(10, 6);
-    let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Press, 0, 10, 6), 0.0));
+    let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Press, 0, 10, 6), 0.0, 0.0));
     assert_eq!(js, script::selection(SelOp::Press { x, y }));
     assert_eq!(reply, Reply::Sel { hold: v.gate.hold, marker: 1, op: SelOp::Press { x, y } });
     assert_eq!(v.replied(reply, Some("null".into()), 10.0), vec![call(Call::PointerDone)]);
     // the drag extends it; the page's rectangles come back in CSS px and are drawn in device px
     let (x, y) = point(20, 6);
-    let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Move, 0, 20, 6), 20.0));
+    let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Move, 0, 20, 6), 20.0, 20.0));
     assert_eq!(js, script::selection(SelOp::Extend { x, y }));
     let fx = v.replied(reply, Some("[[10,20,100,18]]".into()), 30.0);
     assert_eq!(fold_draws(fx), vec![drew(30.0), call(Call::PointerDone)]);
     assert_eq!(v.sel.rects, vec![Rect { x: 30.0, y: 60.0, w: 300.0, h: 54.0 }]);
     assert!(v.sel.has);
     // the release asks for the text; the tiles around the view are fetched again now the button is up
-    let fx = v.on_mouse(mouse(MouseKind::Release, 0, 20, 6), 40.0);
+    let fx = v.on_mouse(mouse(MouseKind::Release, 0, 20, 6), 40.0, 40.0);
     let (js, reply) = only_script(&fx[..3]);
     assert_eq!(fx[3..], [Effect::After(40, Timer::Prefetch)]);
     assert_eq!(js, script::selection(SelOp::Text));
@@ -103,11 +103,11 @@ fn drag_extends_then_copies_on_release_with_a_toast() {
     let failed = "\u{2715} Copy failed: the clipboard refused the text";
     assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some(failed));
     // an empty selection copies nothing
-    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Press, 0, 30, 9), 3000.0));
+    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Press, 0, 30, 9), 3000.0, 3000.0));
     v.replied(reply, Some("null".into()), 3010.0);
-    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Move, 0, 31, 9), 3020.0));
+    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Move, 0, 31, 9), 3020.0, 3020.0));
     v.replied(reply, Some("[]".into()), 3030.0);
-    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 31, 9), 3040.0));
+    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 31, 9), 3040.0, 3040.0));
     assert_eq!(v.replied(reply, Some("\"\"".into()), 3050.0), vec![call(Call::PointerDone)]);
 }
 
@@ -116,19 +116,19 @@ fn double_click_selects_a_word() {
     let mut v = shown();
     let (x, y) = point(12, 8);
     // a first click: press and release in one cell follow the link under it, if any
-    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Press, 0, 12, 8), 0.0));
+    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Press, 0, 12, 8), 0.0, 0.0));
     v.replied(reply, Some("null".into()), 5.0);
-    let (js, reply) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 12, 8), 50.0));
+    let (js, reply) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 12, 8), 50.0, 50.0));
     assert_eq!(js, script::hit(x, y));
     assert_eq!(v.replied(reply, Some("null".into()), 60.0), vec![call(Call::PointerDone)]);
     // a second press in the same cell within the system's interval selects the word
-    let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Press, 0, 12, 8), 200.0));
+    let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Press, 0, 12, 8), 200.0, 200.0));
     assert_eq!(js, script::selection(SelOp::Word { x, y }));
     let fx = v.replied(reply, Some("[[40,60,30,18]]".into()), 210.0);
     assert_eq!(fold_draws(fx), vec![drew(210.0), call(Call::PointerDone)]);
     assert!(v.sel.has);
     // its release copies it
-    let (js, _) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 12, 8), 260.0));
+    let (js, _) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 12, 8), 260.0, 260.0));
     assert_eq!(js, script::selection(SelOp::Text));
 }
 
@@ -137,7 +137,7 @@ fn hover_shows_the_status_row_unless_held_or_toasted() {
     let mut v = shown();
     // a resting pointer asks for the link under it
     let (x, y) = point(5, 3);
-    let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Move, 3, 5, 3), 0.0));
+    let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Move, 3, 5, 3), 0.0, 0.0));
     assert_eq!(js, script::hit(x, y));
     assert_eq!(reply, Reply::Hit { hold: v.gate.hold, marker: 1, click: false });
     let fx = v.replied(reply, Some("\"https://example.com/a\"".into()), 10.0);
@@ -145,16 +145,16 @@ fn hover_shows_the_status_row_unless_held_or_toasted() {
     assert!(v.status_shown());
     assert_eq!(v.view_rows(), 38);
     // the same link again changes nothing
-    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Move, 3, 6, 3), 20.0));
+    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Move, 3, 6, 3), 20.0, 20.0));
     assert_eq!(v.replied(reply, Some("\"https://example.com/a\"".into()), 30.0), vec![call(Call::PointerDone)]);
     // a press hides it (the page takes its row back, cleared first); the release brings it back
-    let fx = fold_draws(v.on_mouse(mouse(MouseKind::Press, 0, 40, 10), 40.0));
+    let fx = fold_draws(v.on_mouse(mouse(MouseKind::Press, 0, 40, 10), 40.0, 40.0));
     let clear = Effect::Write(format!("{}{}", ansi::clear_row(40), ansi::caret(None)));
     assert_eq!(fx[..2], [clear, drew(40.0)]);
     assert!(!v.status_shown());
     let (_, reply) = ran(&fx);
     v.replied(reply, Some("null".into()), 45.0);
-    let fx = fold_draws(v.on_mouse(mouse(MouseKind::Release, 0, 40, 10), 50.0));
+    let fx = fold_draws(v.on_mouse(mouse(MouseKind::Release, 0, 40, 10), 50.0, 50.0));
     assert_eq!(fx[0], drew(50.0));
     let (_, click) = ran(&fx);
     assert!(v.status_shown());
@@ -166,7 +166,7 @@ fn hover_shows_the_status_row_unless_held_or_toasted() {
     v.replied(click, Some("null".into()), 65.0);
     v.last.status = Some("https://example.com/a".into());
     v.pointer.push(peek::core::pointer::Job::Hover { x: 1.0, y: 1.0 });
-    v.on_mouse(mouse(MouseKind::Move, 3, 70, 1), 70.0);
+    v.on_mouse(mouse(MouseKind::Move, 3, 70, 1), 70.0, 70.0);
     assert_eq!(v.last.status, None);
     assert!(v.pointer.jobs.is_empty());
 }
@@ -176,9 +176,9 @@ fn click_on_a_link_opens_or_pushes_history_and_back_returns() {
     let dir = common::Temp::new();
     let other = common::write_file(&dir.root, "other.md", "# Other\n");
     let click = |v: &mut Viewer, answer: &str| {
-        let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Press, 0, 5, 3), 0.0));
+        let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Press, 0, 5, 3), 0.0, 0.0));
         v.replied(reply, Some("null".into()), 1.0);
-        let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 5, 3), 2.0));
+        let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 5, 3), 2.0, 2.0));
         assert!(matches!(reply, Reply::Hit { click: true, .. }));
         v.replied(reply, Some(answer.into()), 3.0)
     };
@@ -205,7 +205,7 @@ fn click_on_a_link_opens_or_pushes_history_and_back_returns() {
     assert!(matches!(fx.as_slice(), [Effect::Write(_), o, p] if *o == open && *p == call(Call::PointerDone)), "{fx:?}");
     assert!(!v.history.is_empty());
     // Back returns to it
-    let fx = v.on_key(Key::Char('h'), 20.0);
+    let fx = v.on_key(Key::Char('h'), 20.0, 20.0);
     let notes = item_at(common::nowhere().join("notes.md"));
     let ask = OpenAsk { item: notes, mode: Mode::Rendered, keep_top: Some(12), token: 2, tries: 0 };
     let back = Effect::Measure(Measure::Open(ask));
@@ -221,18 +221,19 @@ fn click_on_a_link_opens_or_pushes_history_and_back_returns() {
     // the status row stands for its link: a press on it follows that link
     let mut v = shown();
     v.last.status = Some("https://example.com/c".into());
-    assert_eq!(v.on_mouse(mouse(MouseKind::Press, 0, 3, 40), 30.0), vec![Effect::Open("https://example.com/c".into())]);
+    let fx = v.on_mouse(mouse(MouseKind::Press, 0, 3, 40), 30.0, 30.0);
+    assert_eq!(fx, vec![Effect::Open("https://example.com/c".into())]);
 }
 
 #[test]
 fn pointer_job_waits_while_a_capture_holds_the_lock() {
     let mut v = shown();
     assert!(v.gate.try_take(Lock::Capture(0)));
-    assert_eq!(v.on_mouse(mouse(MouseKind::Move, 3, 5, 3), 0.0), vec![]);
+    assert_eq!(v.on_mouse(mouse(MouseKind::Move, 3, 5, 3), 0.0, 0.0), vec![]);
     assert_eq!(v.next_job(), vec![]);
     assert_eq!(v.pointer.jobs.len(), 1);
     // a newer hover replaces the one waiting
-    v.on_mouse(mouse(MouseKind::Move, 3, 9, 3), 10.0);
+    v.on_mouse(mouse(MouseKind::Move, 3, 9, 3), 10.0, 10.0);
     assert_eq!(v.pointer.jobs.len(), 1);
     // the capture lets go: the script runs, for the newer point
     v.gate.release();
@@ -242,18 +243,18 @@ fn pointer_job_waits_while_a_capture_holds_the_lock() {
     // nothing is queued while a page loads or the choice list stands over it
     let mut v = shown();
     v.doc.loaded = false;
-    v.on_mouse(mouse(MouseKind::Move, 3, 5, 3), 0.0);
+    v.on_mouse(mouse(MouseKind::Move, 3, 5, 3), 0.0, 0.0);
     assert!(v.pointer.jobs.is_empty());
     v.doc.loaded = true;
     v.choices.items = vec![item_at(common::nowhere().join("a.md")), item_at(common::nowhere().join("b.md"))];
-    v.on_mouse(mouse(MouseKind::Move, 3, 7, 3), 10.0);
+    v.on_mouse(mouse(MouseKind::Move, 3, 7, 3), 10.0, 10.0);
     assert!(v.pointer.jobs.is_empty());
 }
 
 #[test]
 fn stale_pointer_reply_is_dropped() {
     let mut v = shown();
-    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Move, 3, 5, 3), 0.0));
+    let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Move, 3, 5, 3), 0.0, 0.0));
     // another page loads before the answer: the lock still goes, the answer is not shown
     peek::core::begin_page(&mut v.doc, &mut v.tiles);
     let fx = v.replied(reply, Some("\"https://example.com/a\"".into()), 10.0);
@@ -291,21 +292,21 @@ fn selection_rects_follow_a_relayout() {
 #[test]
 fn wheel_bar_and_toast_clicks() {
     let mut v = shown();
-    assert_eq!(fold_draws(v.on_mouse(mouse(MouseKind::WheelDown, 0, 50, 10), 5.0)), vec![drew(5.0)]);
+    assert_eq!(fold_draws(v.on_mouse(mouse(MouseKind::WheelDown, 0, 50, 10), 5.0, 5.0)), vec![drew(5.0)]);
     assert_eq!(v.vp.view_top, 3);
-    assert_eq!(fold_draws(v.on_mouse(mouse(MouseKind::WheelUp, 0, 50, 10), 6.0)), vec![drew(6.0)]);
+    assert_eq!(fold_draws(v.on_mouse(mouse(MouseKind::WheelUp, 0, 50, 10), 6.0, 6.0)), vec![drew(6.0)]);
     assert_eq!(v.vp.view_top, 0);
     // a click on the toast ends it
     v.toast("\u{25cf} Copied to clipboard".into(), 0.0);
-    let fx = v.on_mouse(mouse(MouseKind::Press, 0, 10, 40), 7.0);
+    let fx = v.on_mouse(mouse(MouseKind::Press, 0, 10, 40), 7.0, 7.0);
     assert_eq!(fold_draws(fx), vec![Effect::Write(ansi::clear_row(40)), drew(7.0)]);
     assert!(v.last.toast.is_none());
     // row 1: hovering an item draws the row; a press runs the item (the bar's Find at columns 78-86)
     v.draw_bar();
-    let fx = v.on_mouse(mouse(MouseKind::Move, 3, 80, 1), 8.0);
+    let fx = v.on_mouse(mouse(MouseKind::Move, 3, 80, 1), 8.0, 8.0);
     assert!(matches!(fx.first(), Some(Effect::Write(_))), "{fx:?}");
     assert_eq!(v.row1.hover, Some(1));
-    v.on_mouse(mouse(MouseKind::Press, 0, 80, 1), 9.0);
+    v.on_mouse(mouse(MouseKind::Press, 0, 80, 1), 9.0, 9.0);
     assert!(v.row1.find().is_some());
 }
 
