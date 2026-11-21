@@ -1,0 +1,44 @@
+//! The shown document and its loads.
+use crate::base::model::{Item, Mode};
+use std::path::PathBuf;
+
+pub struct Document {
+    pub item: Option<Item>,
+    pub mode: Mode,
+    /// What the bar shows at its left: the file's name, a fetched page's title, or a message.
+    pub title: String,
+    /// The number of the latest page load: a reply about an older load is stale.
+    pub marker: u64,
+    /// The latest load is on screen (and nothing, such as the choice list, stands over it).
+    pub loaded: bool,
+    /// The page file the latest load wrote under `base`'s `pages/`.
+    pub page_file: Option<PathBuf>,
+    /// The row to show once the load is done (reload, back, file changes), instead of the page's top hint.
+    pub keep_top: Option<u64>,
+    /// When the latest load finished, in ms since the viewer started.
+    pub loaded_at: f64,
+    /// `/tmp/peek-<uid>/<project>/<session>`: pages, browser copies and screenshots live under it.
+    pub base: PathBuf,
+}
+
+impl Document {
+    pub fn new(base: PathBuf) -> Document {
+        Document {
+            item: None,
+            mode: Mode::Rendered,
+            title: "peek".into(),
+            marker: 0,
+            loaded: false,
+            page_file: None,
+            keep_top: None,
+            loaded_at: 0.0,
+            base,
+        }
+    }
+
+    /// A new page load: the marker moves on, and the new one is returned for the load's reply to carry.
+    pub fn begin_load(&mut self) -> u64 {
+        self.marker += 1;
+        self.marker
+    }
+}

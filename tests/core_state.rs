@@ -1,0 +1,288 @@
+//! The viewer's sub-states: each test pins a rule the viewer follows today (the formulas copied from
+//! `src/mac/viewer.rs` at the base of this task) or one of the spec's behaviour decisions.
+use peek::base::geom::{self, Geometry, Rect, Viewport, TILE_BUDGET};
+use peek::base::model::{Item, Mode, SelOp};
+use peek::core::choices::Choices;
+use peek::core::document::Document;
+use peek::core::history::{History, Place};
+use peek::core::last_row::{LastRow, Owner};
+use peek::core::lock::{Gate, Lock, Next, RelayoutReq};
+use peek::core::pointer::{Job, Pointer};
+use peek::core::selection::Selection;
+use peek::core::theme_state::ThemeState;
+use peek::core::tiles::Tiles;
+use peek::core::FIRST_ROW;
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
+
+/// A 120 x 40 pane of 10 x 20 px cells at dpr 2 and 100 %, a document `doc_h` CSS px tall, the view at row `top`.
+fn viewport(doc_h: f64, top: u64) -> Viewport {
+    Viewport { g: G, dpr: 2.0, zoom: 100, doc_h, view_top: top }
+}
+
+#[test]
+fn toast_ids_never_repeat_and_an_old_timer_ends_nothing() {
+    let mut last = LastRow::default();
+    let first = last.show_toast("Screenshot saved".into());
+    let second = last.show_toast("Copied to clipboard".into());
+    assert_ne!(first, second);
+    // the first toast's timer runs out while the second stands: nothing ends
+    assert!(!last.end_toast_if(first));
+    assert_eq!(last.toast.as_ref().map(|t| t.text.as_str()), Some("Copied to clipboard"));
+    assert!(last.end_toast_if(second));
+    assert!(last.toast.is_none());
+    // a later toast never takes an earlier id, so the second's timer, run again, ends nothing
+    let third = last.show_toast("again".into());
+    assert!(third != first && third != second);
+    assert!(!last.end_toast_if(second));
+    assert!(last.toast.is_some());
+}
+
+#[test]
+fn last_row_owner_matches_todays_view_and_scroll_rows() {
+    // the viewer's view_rows, scroll_rows and status_shown at this task's base, with FIRST_ROW 2
+    let view_rows = |toast: bool, status: bool, held: bool, rows: u16| {
+        let last = (toast || (status && !held)) as u16;
+        rows.saturating_sub(2 - 1 + last).max(1) as u32
+    };
+    let scroll_rows = |toast: bool, rows: u16| rows.saturating_sub(2 - 1 + toast as u16).max(1) as u32;
+    let status_shown = |toast: bool, status: bool, held: bool| status && !toast && !held;
+    assert_eq!(FIRST_ROW, 2);
+    for rows in [1u16, 2, 3, 40] {
+        let g = Geometry { rows, ..G };
+        for toast in [false, true] {
+            for status in [false, true] {
+                for held in [false, true] {
+                    let mut last = LastRow::default();
+                    if toast {
+                        last.show_toast("toast".into());
+                    }
+                    if status {
+                        last.status = Some("https://x/".into());
+                    }
+                    let case = format!("rows {rows} toast {toast} status {status} held {held}");
+                    assert_eq!(last.view_rows(&g, held), view_rows(toast, status, held, rows), "{case}");
+                    assert_eq!(last.scroll_rows(&g), scroll_rows(toast, rows), "{case}");
+                    assert_eq!(last.owner(held) == Owner::Status, status_shown(toast, status, held), "{case}");
+                    // draw's inline copy: the toast, else the status while the button is not held, else the page
+                    let drawn = match (toast, status && !held) {
+                        (true, _) => Owner::Toast,
+                        (false, true) => Owner::Status,
+                        (false, false) => Owner::Page,
+                    };
+                    assert_eq!(last.owner(held), drawn, "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn draw_plan_captures_the_first_missing_tile_then_places_all() {
+    let mut tiles = Tiles::default();
+    // 39 rows on screen from row 120, across tiles 0 and 1 (131 rows each)
+    let vp = viewport(10_000.0, 120);
+    let t = geom::tile_rows(&G, TILE_BUDGET) as u64;
+    let rows = 39;
+    let layout = geom::layout(120, rows, t as u32, FIRST_ROW, tiles.generation);
+    let shown: Vec<u64> = layout.iter().map(|(tile, _)| *tile).collect();
+    assert_eq!(shown, vec![0, 1]);
+    // nothing ready: capture the first tile the view shows, place nothing yet
+    let plan = tiles.plan(&vp, rows, FIRST_ROW);
+    assert_eq!((plan.capture, plan.place.len(), plan.unplace.len()), (Some(shown[0]), 0, 0));
+    // with the first ready, the next missing one
+    tiles.ready.insert(shown[0]);
+    assert_eq!(tiles.plan(&vp, rows, FIRST_ROW).capture, Some(shown[1]));
+    // all ready: place every one, as the layout says
+    tiles.ready.extend(shown.iter().copied());
+    let plan = tiles.plan(&vp, rows, FIRST_ROW);
+    assert_eq!(plan.capture, None);
+    assert_eq!(plan.place, layout);
+    // a new layout: its images replace the old ones, which are unplaced
+    let old: Vec<u32> = layout.iter().map(|(_, p)| p.image).collect();
+    tiles.invalidate();
+    assert!(tiles.ready.is_empty());
+    tiles.ready.extend(shown.iter().copied());
+    let plan = tiles.plan(&vp, rows, FIRST_ROW);
+    let mut gone = plan.unplace.clone();
+    gone.sort();
+    let mut want = old.clone();
+    want.sort();
+    assert_eq!(gone, want);
+    assert!(plan.place.iter().all(|(_, p)| !old.contains(&p.image)));
+    // the view never reaches past the document: a short one shows its rows only
+    let short = viewport(100.0, 0);
+    let plan = tiles.plan(&short, rows, FIRST_ROW);
+    assert_eq!(plan.place.iter().map(|(_, p)| p.rows).sum::<u32>(), short.doc_rows() as u32);
+}
+
+#[test]
+fn prefetch_evicts_far_tiles_and_takes_the_nearest_missing() {
+    // 131-row tiles, the view's 39 rows from row 5240 (tile 40). Today's prefetch keeps a screen above and three
+    // below (tiles 39..=40), evicts tiles more than two tiles beyond (below 37, above 42), and takes the first missing
+    // tile from the view's down to the last kept, else the nearest missing above.
+    assert_eq!(geom::tile_rows(&G, TILE_BUDGET), 131);
+    let vp = viewport(1_000_000.0, 40 * 131);
+    let mut tiles = Tiles::default();
+    tiles.ready.extend([0, 36, 37, 39, 42, 43, 50]);
+    let plan = tiles.prefetch(&vp, 39);
+    let mut evicted = plan.evict.clone();
+    evicted.sort();
+    assert_eq!(evicted, vec![0, 36, 43, 50]);
+    assert_eq!(tiles.ready, HashSet::from([37, 39, 42]), "evicted tiles are no longer ready");
+    assert_eq!(plan.capture, Some(40));
+    // the view's tile ready, the one above missing
+    tiles.ready.insert(40);
+    tiles.ready.remove(&39);
+    assert_eq!(tiles.prefetch(&vp, 39).capture, Some(39));
+    tiles.ready.insert(39);
+    assert_eq!(tiles.prefetch(&vp, 39).capture, None);
+}
+
+#[test]
+fn lock_queues_relayouts_merging_them_latest_zoom_wins() {
+    let mut gate = Gate::default();
+    assert!(gate.try_take(Lock::Capture(3)));
+    assert_eq!(gate.lock, Lock::Capture(3));
+    // while the capture holds the lock, nothing else takes it, and relayout requests merge (decision 5)
+    assert!(!gate.try_take(Lock::Pointer) && !gate.try_take(Lock::Relayout) && !gate.try_take(Lock::Shot));
+    gate.request_relayout(RelayoutReq { zoom: Some(110), resize: false });
+    gate.request_relayout(RelayoutReq { zoom: None, resize: true });
+    gate.request_relayout(RelayoutReq { zoom: Some(120), resize: false });
+    assert_eq!(gate.relayout, Some(RelayoutReq { zoom: Some(120), resize: true }));
+    // the release starts the one merged relayout, which holds the lock in turn
+    assert_eq!(gate.release(), Some(Next::Relayout(RelayoutReq { zoom: Some(120), resize: true })));
+    assert_eq!((gate.lock, gate.relayout), (Lock::Relayout, None));
+    assert_eq!(gate.release(), None);
+    assert_eq!(gate.lock, Lock::Free);
+}
+
+#[test]
+fn released_lock_starts_relayout_before_shot() {
+    let mut gate = Gate::default();
+    assert!(gate.try_take(Lock::Pointer));
+    gate.request_shot();
+    gate.request_relayout(RelayoutReq { zoom: Some(90), resize: false });
+    assert_eq!(gate.release(), Some(Next::Relayout(RelayoutReq { zoom: Some(90), resize: false })));
+    assert_eq!(gate.release(), Some(Next::Shot));
+    assert_eq!(gate.lock, Lock::Shot);
+    assert_eq!(gate.release(), None);
+    // captures and pointer jobs resume after
+    assert!(gate.try_take(Lock::Capture(0)));
+    assert_eq!(gate.release(), None);
+    // with nothing held, a waiting shot goes before a capture or a pointer job, and a release starts it
+    gate.request_shot();
+    assert!(!gate.try_take(Lock::Capture(1)) && !gate.try_take(Lock::Pointer));
+    assert_eq!(gate.release(), Some(Next::Shot));
+    assert_eq!((gate.lock, gate.shot), (Lock::Shot, false));
+    // a waiting relayout goes before a shot even when the shot asks to take the lock itself
+    gate.release();
+    gate.request_relayout(RelayoutReq { zoom: None, resize: true });
+    assert!(!gate.try_take(Lock::Shot));
+    assert_eq!(gate.release(), Some(Next::Relayout(RelayoutReq { zoom: None, resize: true })));
+}
+
+#[test]
+fn jobs_coalesce_hover_and_extend() {
+    let mut p = Pointer::new(500.0);
+    p.push(Job::Hover { x: 1.0, y: 1.0 });
+    p.push(Job::Sel(SelOp::Press { x: 1.0, y: 1.0 }));
+    p.push(Job::Hover { x: 2.0, y: 2.0 });
+    // a newer hover replaces the one still waiting, wherever it stood
+    assert_eq!(p.jobs.iter().filter(|j| matches!(j, Job::Hover { .. })).count(), 1);
+    assert_eq!(p.jobs.back(), Some(&Job::Hover { x: 2.0, y: 2.0 }));
+    // a drag's newer point replaces one waiting at the back only
+    p.push(Job::Sel(SelOp::Extend { x: 3.0, y: 3.0 }));
+    p.push(Job::Sel(SelOp::Extend { x: 4.0, y: 4.0 }));
+    assert_eq!(p.jobs.back(), Some(&Job::Sel(SelOp::Extend { x: 4.0, y: 4.0 })));
+    assert_eq!(p.jobs.len(), 3);
+    p.push(Job::Click { x: 5.0, y: 5.0 });
+    p.push(Job::Sel(SelOp::Extend { x: 6.0, y: 6.0 }));
+    assert_eq!(p.jobs.len(), 5, "an extend behind a click waits its turn");
+    // first in, first out
+    assert_eq!(p.next(), Some(Job::Sel(SelOp::Press { x: 1.0, y: 1.0 })));
+}
+
+#[test]
+fn selection_survives_a_refresh() {
+    let r = |y: f64| Rect { x: 0.0, y, w: 10.0, h: 20.0 };
+    let mut sel = Selection::default();
+    assert!(!sel.has && !sel.begin_refresh(), "no selection: nothing to ask for again");
+    sel.set_rects(vec![r(0.0)]);
+    assert!(sel.has);
+    // a relayout: the rectangles are asked for again and not drawn meanwhile, but the selection is still there
+    // (decision 6), so Esc or a click can clear it
+    assert!(sel.begin_refresh());
+    assert!(sel.rects.is_empty() && sel.has);
+    sel.set_rects(vec![r(40.0)]);
+    assert_eq!((sel.rects.len(), sel.has), (1, true));
+    // cleared during a refresh
+    assert!(sel.begin_refresh());
+    sel.clear();
+    assert!(!sel.has && sel.rects.is_empty());
+    // a reply with no rectangles is no selection
+    sel.set_rects(vec![r(0.0)]);
+    sel.set_rects(Vec::new());
+    assert!(!sel.has);
+}
+
+#[test]
+fn history_push_pop_places() {
+    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
+    let mut h = History::default();
+    assert!(h.is_empty() && h.pop().is_none());
+    h.push(Place { item: item("/a.md"), mode: Mode::Rendered, top: 12 });
+    h.push(Place { item: item("/b.rs"), mode: Mode::Source, top: 300 });
+    assert!(!h.is_empty());
+    assert_eq!(h.pop(), Some(Place { item: item("/b.rs"), mode: Mode::Source, top: 300 }));
+    assert_eq!(h.pop(), Some(Place { item: item("/a.md"), mode: Mode::Rendered, top: 12 }));
+    assert!(h.is_empty());
+}
+
+#[test]
+fn begin_load_moves_the_marker_on() {
+    let mut doc = Document::new(PathBuf::from("/tmp/session"));
+    assert_eq!((doc.marker, doc.loaded, doc.title.as_str()), (0, false, "peek"));
+    assert_eq!(doc.begin_load(), 1);
+    assert_eq!(doc.begin_load(), 2);
+    assert_eq!(doc.marker, 2);
+}
+
+#[test]
+fn theme_waiters_run_once_the_query_is_done() {
+    // today's ask_terminal and finish_asking: a query in flight takes later waiters along; all run once, when the
+    // theme is built
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let mut theme = ThemeState::new(true);
+    let waiter = |n: u32| {
+        let ran = ran.clone();
+        Box::new(move || ran.borrow_mut().push(n)) as Box<dyn FnOnce()>
+    };
+    let id = theme.ask(waiter(1)).expect("a new query");
+    assert_eq!(theme.ask(waiter(2)), None, "joins the one in flight");
+    assert!(theme.finish(None).is_none(), "neither fonts nor colours yet");
+    let built = theme.finish(Some(id)).expect("the deadline ends it");
+    assert_eq!(built.answered, 0);
+    for f in built.waiters {
+        f();
+    }
+    assert_eq!(*ran.borrow(), vec![1, 2]);
+    assert!(theme.theme.dark, "no background answered: the system's appearance decides");
+    // late fonts fold into the theme built without them
+    theme.fonts(id, vec!["Jetendard".into()]);
+    assert_eq!(theme.theme.code_fonts, vec!["Jetendard".to_string()]);
+}
+
+#[test]
+fn choices_stand_while_they_hold_items() {
+    let mut choices = Choices::default();
+    assert!(!choices.standing());
+    choices.items = vec![Item { label: "a".into(), path: None, url: None, line: None }];
+    assert!(choices.standing());
+    choices.items.clear();
+    assert!(!choices.standing());
+}
