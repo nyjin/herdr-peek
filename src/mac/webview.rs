@@ -55,10 +55,8 @@ impl WebView for MacWebView {
 
     fn eval(&self, js: &str, done: Box<dyn FnOnce(Option<String>)>) {
         let done = once(done);
-        let block = RcBlock::new(move |r: *mut AnyObject, _e: *mut NSError| {
-            // Safety: peek's scripts all evaluate to a string, so a non-null result is an NSString.
-            done((!r.is_null()).then(|| unsafe { &*(r as *const NSString) }.to_string()))
-        });
+        // Safety: WebKit passes the result object, or null, for the length of the call.
+        let block = RcBlock::new(move |r: *mut AnyObject, _e: *mut NSError| done(reply_text(unsafe { r.as_ref() })));
         unsafe { self.web.evaluateJavaScript_completionHandler(&NSString::from_str(js), Some(&block)) };
     }
 
@@ -117,6 +115,12 @@ impl WebView for MacWebView {
         let block = RcBlock::new(move |img: *mut NSImage, _e: *mut NSError| finish(img));
         unsafe { self.web.takeSnapshotWithConfiguration_completionHandler(Some(&cfg), &block) };
     }
+}
+
+/// A script's answer as text. Every page script evaluates to a string; any other result (a number, an object) or
+/// none reads as no answer, as a failed eval does.
+pub fn reply_text(reply: Option<&AnyObject>) -> Option<String> {
+    reply?.downcast_ref::<NSString>().map(|s| s.to_string())
 }
 
 fn write_png(image: &NSImage, path: &std::path::Path) -> Result<(), String> {
