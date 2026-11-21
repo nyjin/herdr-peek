@@ -202,6 +202,8 @@ underlined field with the terminal cursor (a blinking bar) after the query and a
 field. While the row is open, keys go to the field as in an editor's focused find box: `Enter` and Down step to the
 next match, `Shift-Enter` (`CSI 13;2u` or `CSI 27;2;13~`) and Up to the previous one, Backspace edits, `Esc` closes;
 PgUp, PgDn, Home, End and the wheel scroll the page. Placing tiles moves the cursor, so every draw puts it back.
+Every switch between the bar, the zoom row and the find row forgets the hovered item: a page that opens while the find
+row shows closes it, and no item is hovered until the pointer moves.
 
 ## Find
 
