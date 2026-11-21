@@ -10,6 +10,7 @@ use peek::base::geom::{self, Geometry, Viewport};
 use peek::base::input::{Key, Mouse, MouseKind};
 use peek::base::model::{Action, Fetched, Item, Mode, ViewState};
 use peek::base::platform::{LocalTime, Payload, Sink};
+use peek::core::ext::jobs::NUDGE_JS;
 use peek::core::lock::{Lock, RelayoutReq};
 use peek::core::{AfterTile, Call, Effect, Fallback, Measure, OpenAsk, Reading, Reply, Timer, Viewer};
 use peek::services::{page, script};
@@ -177,7 +178,9 @@ fn load_draws_captures_and_transmits() {
     assert_eq!(rect, [0.0, 0.0, w_pt, tile_h_pt]);
     assert_eq!(out, (1200, v.vp.tile_rows() * 20));
     assert_eq!(sink, Sink::Tile);
-    assert_eq!(tile, Reply::Tile { hold, generation, tile: 0, then: AfterTile::Draw(20.0), t0: 20.0 });
+    // the snapshot is the capture's next step, under a hold of its own
+    assert_ne!(v.gate.hold, hold);
+    assert_eq!(tile, Reply::Tile { hold: v.gate.hold, generation, tile: 0, then: AfterTile::Draw(20.0), t0: 20.0 });
     // the pixels: transmitted under the tile's image id, the lock let go, and the view placed
     let payload = Payload::Shm { name: "peek-shm".into(), w: out.0, h: out.1 };
     let fx = v.snapshotted(tile, Ok(payload.clone()), 30.0);
@@ -641,4 +644,152 @@ fn selection_is_asked_for_again_after_a_relayout() {
     let fx = quiet(v.replied(rects, Some("[[1,1,10,10]]".into()), 4.0));
     assert_eq!(v.sel.rects, vec![peek::base::geom::Rect { x: 3.2, y: 3.2, w: 32.0, h: 32.0 }]);
     assert!(fx.contains(&Effect::Call(Call::PointerDone)), "{fx:?}");
+}
+
+// Behaviour decision 11 for the other holders of the lock: a script a capture, a screenshot or a relayout waits on is
+// nudged while its answer is held; a snapshot is not; 5 s of silence fails the step. Each step has its own lock
+// hold, so the step before's late answer, nudges and watchdog change nothing.
+
+/// What a nudge for lock hold `hold` sends: the no-op script, and the next nudge in 100 ms.
+fn nudge(hold: u64) -> Vec<Effect> {
+    vec![Effect::Eval(NUDGE_JS.into(), Reply::Nudge), Effect::After(100, Timer::Nudge { hold })]
+}
+
+/// `fx` is a script under lock hold `v.gate.hold`, and nothing else: its eval, its nudge in 100 ms, its watchdog in
+/// 5 s. Its reply.
+fn held(v: &Viewer, fx: &[Effect]) -> Reply {
+    let [Effect::Eval(_, reply), Effect::After(100, Timer::Nudge { hold }), Effect::After(5000, Timer::Watchdog(w))] =
+        fx
+    else {
+        panic!("{fx:?}")
+    };
+    assert_eq!((*hold, w), (v.gate.hold, reply));
+    reply.clone()
+}
+
+/// `fx` is a snapshot under lock hold `v.gate.hold` and its watchdog in 5 s, no nudge. Its reply.
+fn snapped(v: &Viewer, fx: &[Effect]) -> Reply {
+    let [Effect::Snapshot { reply, .. }, Effect::After(5000, Timer::Watchdog(w))] = fx else { panic!("{fx:?}") };
+    assert_eq!(w, reply);
+    assert!(matches!(reply, Reply::Tile { hold, .. } | Reply::Png { hold, .. } if *hold == v.gate.hold));
+    reply.clone()
+}
+
+#[test]
+fn a_held_capture_probe_is_nudged_and_a_silent_snapshot_fails_at_5_s() {
+    let e = env();
+    let mut v = shown(&e);
+    v.tiles.ready.clear();
+    let fx = v.draw(1.0, 1.0);
+    let probe = held(&v, &fx);
+    let first = v.gate.hold;
+    assert_eq!(v.timer(Timer::Nudge { hold: first }, 100.0), nudge(first));
+    // the held answer comes out: the snapshot, a step of its own
+    let fx = v.replied(probe.clone(), Some("0".into()), 105.0);
+    let tile = snapped(&v, &fx);
+    assert_ne!(v.gate.hold, first);
+    assert_eq!(v.timer(Timer::Nudge { hold: first }, 200.0), vec![]);
+    assert_eq!(v.timer(Timer::Watchdog(probe), 5000.0), vec![]);
+    // a resize waits; the snapshot stays silent: the capture fails, logged, and the relayout starts
+    assert_eq!(v.resized(300.0), vec![]);
+    let fx = v.timer(Timer::Watchdog(tile.clone()), 5105.0);
+    assert_eq!(logged(&fx, "error").unwrap()["error"], "no answer in 5 s");
+    eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
+    assert!(matches!(v.gate.lock, Lock::Relayout(_)));
+    assert!(!v.tiles.ready.contains(&0));
+    // its pixels, coming after that, are freed
+    let payload = Payload::Shm { name: "late".into(), w: 1, h: 1 };
+    assert_eq!(v.snapshotted(tile, Ok(payload.clone()), 6000.0), vec![Effect::Discard(payload)]);
+}
+
+#[test]
+fn a_silent_capture_probe_gives_the_capture_up_and_the_draw_asks_again() {
+    let e = env();
+    let mut v = shown(&e);
+    v.tiles.ready.clear();
+    let fx = v.draw(1.0, 1.0);
+    let probe = held(&v, &fx);
+    let fx = v.timer(Timer::Watchdog(probe.clone()), 5001.0);
+    assert_eq!(logged(&fx, "error").unwrap()["what"], "capture");
+    // the lock went, and the draw the capture was for captures the tile again, under a new hold
+    let (_, again) = eval_for(&fx, |r| matches!(r, Reply::TileProbe { tile: 0, .. }));
+    assert_ne!(again, probe);
+    // the first probe's late answer changes nothing
+    assert_eq!(v.replied(probe, Some("0".into()), 5100.0), vec![]);
+    assert_eq!(v.gate.lock, Lock::Capture(0));
+}
+
+#[test]
+fn a_silent_screenshot_step_fails_with_a_toast() {
+    let e = env();
+    // the line probe never answers
+    let mut v = shown(&e);
+    let fx = v.screenshot(1.0);
+    let line = held(&v, &fx);
+    let first = v.gate.hold;
+    assert_eq!(v.timer(Timer::Nudge { hold: first }, 100.0), nudge(first));
+    v.timer(Timer::Watchdog(line.clone()), 5001.0);
+    assert_eq!(v.last.toast.as_ref().unwrap().text, "\u{2715} Screenshot failed: no answer in 5 s");
+    assert_eq!(v.gate.lock, Lock::Free);
+    assert_eq!(v.replied(line, Some("\"3\"".into()), 5100.0), vec![]);
+    // the scroll probe is a step of its own, nudged; the snapshot's silence fails the screenshot too
+    let mut v = shown(&e);
+    let fx = v.screenshot(1.0);
+    let line = held(&v, &fx);
+    let first = v.gate.hold;
+    let fx = v.replied(line.clone(), Some("null".into()), 2.0);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(m.clone(), reading(G), 3.0);
+    let probe = held(&v, &fx);
+    assert!(matches!(probe, Reply::ShotProbe { .. }));
+    assert_eq!(v.timer(Timer::Nudge { hold: first }, 100.0), vec![]);
+    assert_eq!(v.timer(Timer::Watchdog(line), 5000.0), vec![]);
+    let fx = v.replied(probe.clone(), Some("0".into()), 4.0);
+    let png = snapped(&v, &fx);
+    assert_eq!(v.timer(Timer::Watchdog(probe), 5003.0), vec![]);
+    v.timer(Timer::Watchdog(png.clone()), 5004.0);
+    assert_eq!(v.last.toast.as_ref().unwrap().text, "\u{2715} Screenshot failed: no answer in 5 s");
+    assert_eq!(v.gate.lock, Lock::Free);
+    // the PNG written after that is not copied (the file stays where it was written)
+    let Reply::Png { path, .. } = &png else { unreachable!() };
+    assert_eq!(v.snapshotted(png.clone(), Ok(Payload::Png(path.clone())), 6000.0), vec![]);
+}
+
+#[test]
+fn a_silent_relayout_step_goes_on_without_its_answer() {
+    let e = env();
+    let mut v = shown(&e);
+    v.vp.view_top = 30;
+    // the anchor never answers: at 5 s the relayout goes on without one, so the zoom still applies
+    let fx = v.act(Action::ZoomIn, 1.0);
+    assert_eq!(fx[0], Effect::SaveZoom(160));
+    let anchor = held(&v, &fx[1..]);
+    let first = v.gate.hold;
+    assert_eq!(v.timer(Timer::Nudge { hold: first }, 100.0), nudge(first));
+    let fx = v.timer(Timer::Watchdog(anchor.clone()), 5001.0);
+    assert_eq!((fx[0].clone(), v.vp.zoom), (Effect::SetZoom(160), 160));
+    let (_, width) = eval_for(&fx, |r| matches!(r, Reply::Width { relayout, .. } if relayout.anchor.is_none()));
+    // the width poll is a step of its own: the anchor's nudges stop, and its late answer changes nothing
+    assert_ne!(v.gate.hold, first);
+    assert_eq!(v.timer(Timer::Nudge { hold: first }, 5100.0), vec![]);
+    assert_eq!(v.replied(anchor, Some("[1,0]".into()), 5100.0), vec![]);
+    // the restore never answers either: the view stays where it was (a zoom's fallback), and the relayout ends
+    let fx = v.replied(width, Some("[375,4000]".into()), 5200.0);
+    let restore = held(&v, &fx);
+    let fx = v.timer(Timer::Watchdog(restore.clone()), 10_201.0);
+    assert!(logged(&fx, "relayout").is_some());
+    assert_eq!(v.vp.view_top, 30);
+    assert_eq!(v.replied(restore, Some("900".into()), 10_300.0), vec![]);
+    assert_eq!(v.vp.view_top, 30);
+    // an anchor that did answer: its watchdog, firing during the restore, changes nothing
+    let mut v = shown(&e);
+    let fx = v.act(Action::ZoomIn, 1.0);
+    let anchor = held(&v, &fx[1..]);
+    let fx = v.replied(anchor.clone(), Some("[1,0]".into()), 2.0);
+    let (_, width) = eval_for(&fx, |r| matches!(r, Reply::Width { .. }));
+    let fx = v.replied(width, Some("[375,4000]".into()), 3.0);
+    held(&v, &fx);
+    let hold = v.gate.hold;
+    assert_eq!(v.timer(Timer::Watchdog(anchor), 5001.0), vec![]);
+    assert_eq!((v.gate.hold, matches!(v.gate.lock, Lock::Relayout(_))), (hold, true));
 }

@@ -10,6 +10,21 @@ use crate::services::script;
 /// string, as every page script does (the web view reads any other answer as none).
 pub const NUDGE_JS: &str = "'0'";
 
+/// A script a lock holder waits on, under lock hold `hold`: its eval, a nudge once it has gone `NUDGE_MS`
+/// unanswered (`Viewer::nudge`), and its failure after `WATCHDOG_MS` of silence (decision 11).
+pub(super) fn held_eval(js: String, reply: Reply, hold: u64) -> Vec<Effect> {
+    vec![
+        Effect::Eval(js, reply.clone()),
+        Effect::After(NUDGE_MS, Timer::Nudge { hold }),
+        Effect::After(WATCHDOG_MS, Timer::Watchdog(reply)),
+    ]
+}
+
+/// A snapshot a lock holder waits on: no nudge (none was seen held), only its failure after `WATCHDOG_MS`.
+pub(super) fn held_snapshot(snapshot: Effect, reply: Reply) -> Vec<Effect> {
+    vec![snapshot, Effect::After(WATCHDOG_MS, Timer::Watchdog(reply))]
+}
+
 impl Viewer {
     /// Queue a pointer script for the shown page; none while a page loads (the pointer meant the page that went) or
     /// while the choice list stands over it. A newer hover replaces one still waiting, and a drag's newer point one
@@ -36,11 +51,7 @@ impl Viewer {
             Job::Click { x, y } => (script::hit(x, y), Reply::Hit { hold, marker, click: true }),
             Job::Sel(op) => (script::selection(op), Reply::Sel { hold, marker, op }),
         };
-        vec![
-            Effect::Eval(js, reply.clone()),
-            Effect::After(NUDGE_MS, Timer::Nudge { hold }),
-            Effect::After(WATCHDOG_MS, Timer::Watchdog(reply)),
-        ]
+        held_eval(js, reply, hold)
     }
 
     /// While lock hold `hold`'s script is unanswered, send a no-op script after it (WebKit sometimes holds an answer

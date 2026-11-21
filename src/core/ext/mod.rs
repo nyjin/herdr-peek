@@ -25,6 +25,7 @@ use crate::base::input::Key;
 use crate::base::model::{Action, Mode};
 use crate::base::platform::Payload;
 use crate::core::last_row::Owner;
+use crate::core::lock::SILENT;
 use crate::services::page::PageOptions;
 use crate::services::widgets;
 
@@ -179,6 +180,19 @@ impl Viewer {
             Timer::Watchdog(Reply::Sel { hold, marker, .. }) => {
                 self.pointer_ended(hold, marker, now_ms, |v, _| v.selection_failed())
             }
+            // a failed capture step gives the capture up: logged, and its tile asked for again by what it was for
+            Timer::Watchdog(Reply::TileProbe { hold, generation, tile, then, t0, .. })
+            | Timer::Watchdog(Reply::Tile { hold, generation, tile, then, t0 }) => {
+                self.tile_snapped(hold, generation, tile, then, t0, Err(SILENT.into()), now_ms)
+            }
+            // a failed screenshot step ends the screenshot, which says so
+            Timer::Watchdog(Reply::ShotLine { hold, .. } | Reply::ShotProbe { hold, .. } | Reply::Png { hold, .. }) => {
+                self.shot_failed(hold, SILENT, now_ms)
+            }
+            // a failed relayout step goes on as if it had answered nothing (no anchor: the fallback's place), so the
+            // new size and zoom still apply
+            Timer::Watchdog(Reply::ScrollAnchor(relayout)) => self.anchor_read(relayout, None, now_ms),
+            Timer::Watchdog(Reply::Restore(relayout)) => self.restored(relayout, None, now_ms),
             // only steps that hold the lock set a watchdog
             Timer::Watchdog(_) => Vec::new(),
             Timer::Ready { marker } => self.poll_ready(marker),

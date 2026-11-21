@@ -1,6 +1,7 @@
 //! The screenshot: the screen as a PNG under `screenshots/`, copied to the clipboard, with a toast saying where it
 //! went. It holds the lock from its line probe to its snapshot: it waits its turn behind whatever holds it (the
 //! scrolls would mix), each request is its own screenshot, and nothing else scrolls the view until it is taken.
+use super::jobs::{held_eval, held_snapshot};
 use super::log;
 use crate::base::platform::{LocalTime, Payload, Sink};
 use crate::base::text;
@@ -32,8 +33,8 @@ impl Viewer {
         }
         let doc = self.doc.file_name("");
         let (top_css, h_css) = (self.vp.rows_to_css(self.vp.view_top), self.vp.rows_to_css(self.view_rows() as u64));
-        let reply = Reply::ShotLine { hold: self.gate.hold, top_css, h_css, doc };
-        vec![Effect::Eval(script::top_source_line(top_css), reply)]
+        let hold = self.gate.hold;
+        held_eval(script::top_source_line(top_css), Reply::ShotLine { hold, top_css, h_css, doc }, hold)
     }
 
     /// The line probe's answer: the file is named with the local time (`measured`).
@@ -53,7 +54,7 @@ impl Viewer {
     }
 
     /// The screenshot's name, `YYYYMMDD-HHMMSS-<doc>[-L<line>].png` in local time: the view is scrolled to its top
-    /// again before the snapshot (`shot_probed`).
+    /// again before the snapshot (`shot_probed`), the screenshot's next step.
     pub(super) fn shot_named(
         &mut self,
         hold: u64,
@@ -63,16 +64,20 @@ impl Viewer {
         line: Option<String>,
         t: LocalTime,
     ) -> Vec<Effect> {
+        if !self.gate.holds(hold) {
+            return Vec::new();
+        }
+        let hold = self.gate.step();
         let stamp = format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second);
         let name = match line {
             Some(n) => format!("{stamp}-{doc}-L{n}.png"),
             None => format!("{stamp}-{doc}.png"),
         };
         let path = self.doc.base.join("screenshots").join(name.replace('/', "_"));
-        vec![Effect::Eval(script::scroll_probe(top_css), Reply::ShotProbe { hold, top_css, h_css, path })]
+        held_eval(script::scroll_probe(top_css), Reply::ShotProbe { hold, top_css, h_css, path }, hold)
     }
 
-    /// The scroll probe's answer: snapshot the view's rows below where it stopped, into the PNG.
+    /// The scroll probe's answer: snapshot the view's rows below where it stopped, into the PNG (the last step).
     pub(super) fn shot_probed(
         &mut self,
         hold: u64,
@@ -84,14 +89,15 @@ impl Viewer {
         if !self.gate.holds(hold) {
             return Vec::new();
         }
+        let hold = self.gate.step();
         let scroll_y = script::decode(answer).unwrap_or(top_css);
         let rect = self.band_rect(top_css, scroll_y, Some(h_css));
-        let (bg, sink) = (self.background(), Sink::Png(path.clone()));
-        vec![Effect::Snapshot { rect, out: (0, 0), bg, sink, reply: Reply::Png { hold, path } }]
+        let (bg, sink, reply) = (self.background(), Sink::Png(path.clone()), Reply::Png { hold, path });
+        held_snapshot(Effect::Snapshot { rect, out: (0, 0), bg, sink, reply: reply.clone() }, reply)
     }
 
     /// The PNG written, or why not: the lock goes; a saved PNG is copied (`png_copied` has the result), a failure
-    /// toasts its cause.
+    /// toasts its cause. A PNG written after its step failed is left where it is, uncopied.
     pub(super) fn png_snapped(
         &mut self,
         hold: u64,
@@ -99,17 +105,25 @@ impl Viewer {
         result: Result<Payload, String>,
         now_ms: f64,
     ) -> Vec<Effect> {
+        match result {
+            Ok(_) if self.gate.holds(hold) => {
+                let mut fx = self.release(now_ms);
+                fx.push(Effect::CopyPng(path));
+                fx
+            }
+            Ok(_) => Vec::new(),
+            Err(e) => self.shot_failed(hold, &e, now_ms),
+        }
+    }
+
+    /// A step of the screenshot under lock hold `hold` failed (`cause`): the lock goes, and the toast says why.
+    pub(super) fn shot_failed(&mut self, hold: u64, cause: &str, now_ms: f64) -> Vec<Effect> {
         if !self.gate.holds(hold) {
             return Vec::new();
         }
         let mut fx = self.release(now_ms);
-        match result {
-            Ok(_) => fx.push(Effect::CopyPng(path)),
-            Err(e) => {
-                fx.extend(self.toast(format!("\u{2715} Screenshot failed: {e}"), now_ms));
-                fx.extend(self.next_job());
-            }
-        }
+        fx.extend(self.toast(format!("\u{2715} Screenshot failed: {cause}"), now_ms));
+        fx.extend(self.next_job());
         fx
     }
 

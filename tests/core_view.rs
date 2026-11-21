@@ -91,14 +91,15 @@ fn keys_map_to_actions_through_bar_items() {
     assert!(matches!(key(Key::Char('o')).as_slice(), [Effect::Notify(_)]));
     // `s` starts a screenshot at once, its line probe at the view's top
     let fx = key(Key::Char('s'));
-    assert!(matches!(fx.as_slice(), [Effect::Eval(js, Reply::ShotLine { .. })] if *js == script::top_source_line(0.0)));
+    let line = script::top_source_line(0.0);
+    assert!(matches!(fx.as_slice(), [Effect::Eval(js, Reply::ShotLine { .. }), ..] if *js == line), "{fx:?}");
     assert_eq!(key(Key::Char('q')), vec![call(Call::Quit)]);
     // `=` is `+` without shift; a zoom starts its relayout at once and keeps the zoom for the next viewer
     let zooms = [('+', Action::ZoomIn), ('=', Action::ZoomIn), ('-', Action::ZoomOut), ('0', Action::ZoomReset)];
     for (c, action) in zooms {
         let zoom = row1::zoom_for(action, 150);
         let fx = key(Key::Char(c));
-        let [Effect::SaveZoom(saved), Effect::Eval(_, Reply::ScrollAnchor(r))] = fx.as_slice() else {
+        let [Effect::SaveZoom(saved), Effect::Eval(_, Reply::ScrollAnchor(r)), ..] = fx.as_slice() else {
             panic!("{fx:?}")
         };
         assert_eq!((Some(*saved), r.req), (zoom, RelayoutReq { zoom, resize: false }), "{c}");
@@ -195,7 +196,7 @@ fn find_typing_evals_find_and_moves_to_the_match_row() {
     // the highlights changed the page: tiles again, the bar, then the view, timed from the key (its first tile is
     // captured)
     assert_eq!(v.tiles.generation, generation + 1);
-    let [Effect::Write(_), Effect::Eval(js, Reply::TileProbe { tile: 0, then, .. }), Effect::After(680, paint)] =
+    let [Effect::Write(_), Effect::Eval(js, Reply::TileProbe { tile: 0, then, .. }), .., Effect::After(680, paint)] =
         fx.as_slice()
     else {
         panic!("{fx:?}")
@@ -243,7 +244,7 @@ fn find_esc_clears_and_returns_to_the_row_it_came_from() {
         let generation = v.tiles.generation;
         let fx = v.replied(reply.clone(), None, 40.0);
         assert_eq!(v.tiles.generation, generation + 1);
-        let [Effect::Write(_), Effect::Eval(_, Reply::TileProbe { then, .. })] = fx.as_slice() else {
+        let [Effect::Write(_), Effect::Eval(_, Reply::TileProbe { then, .. }), ..] = fx.as_slice() else {
             panic!("{fx:?}")
         };
         assert_eq!(*then, AfterTile::Draw(40.0));
@@ -315,6 +316,17 @@ fn running(job: Job) -> (Viewer, Reply) {
     (v, reply.clone())
 }
 
+/// A relayout's first step at the view's top, under lock hold `hold`: its anchor script, nudged after 100 ms, failed
+/// after 5 s.
+fn anchor_read(hold: u64, relayout: Relayout) -> Vec<Effect> {
+    let anchor = Reply::ScrollAnchor(relayout);
+    vec![
+        Effect::Eval(script::scroll_anchor(0.0), anchor.clone()),
+        Effect::After(100, Timer::Nudge { hold }),
+        Effect::After(5000, Timer::Watchdog(anchor)),
+    ]
+}
+
 /// A hover's script, started.
 fn hovering() -> (Viewer, Reply) {
     running(Job::Hover { x: 10.0, y: 20.0 })
@@ -334,8 +346,7 @@ fn a_pointer_script_holds_the_lock_until_its_answer() {
     let answer = Some("\"file:///tmp/a.md\"".to_string());
     let fx = v.replied(reply, answer, 30.0);
     let relayout = Relayout { hold: v.gate.hold, req, fallback: Fallback::Keep, marker: 1, t0: 30.0, anchor: None };
-    let start = Effect::Eval(script::scroll_anchor(0.0), Reply::ScrollAnchor(relayout));
-    assert_eq!(fx, vec![start, call(Call::PointerDone)]);
+    assert_eq!(fx, [anchor_read(v.gate.hold, relayout), vec![call(Call::PointerDone)]].concat());
     assert_eq!(v.last.status.as_deref(), Some("file:///tmp/a.md"));
     assert_eq!(v.gate.lock, Lock::Relayout(req));
     // once the lock is free, the owed draw runs, then the next script; with nothing owed the tiles around the view
@@ -439,8 +450,7 @@ fn an_answer_that_never_comes_is_nudged_until_the_step_fails_at_5_s() {
     let fx = v.timer(Timer::Watchdog(reply.clone()), 5000.0);
     let fallback = Fallback::Scale { top: 0, rows: 600 };
     let relayout = Relayout { hold: v.gate.hold, req, fallback, marker: 1, t0: 5000.0, anchor: None };
-    let start = Effect::Eval(script::scroll_anchor(0.0), Reply::ScrollAnchor(relayout));
-    assert_eq!(fx, vec![start, call(Call::PointerDone)]);
+    assert_eq!(fx, [anchor_read(v.gate.hold, relayout), vec![call(Call::PointerDone)]].concat());
     assert_eq!(v.gate.lock, Lock::Relayout(req));
     // the owed draw stays owed while the relayout holds the lock
     assert_eq!(v.pointer_done(5000.0), vec![]);

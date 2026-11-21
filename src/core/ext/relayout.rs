@@ -1,6 +1,7 @@
 //! The relayout after a resize or a zoom (one for both, D14): asked for through the lock, it reads the element at the
 //! view's top, applies the new size and zoom, waits for the page's new width, and puts the element back at the top.
 //! Also the lock's release and start, which hand it to the relayout or the screenshot that waited.
+use super::jobs::held_eval;
 use super::log_since;
 use crate::base::geom::Geometry;
 use crate::base::model::Action;
@@ -78,7 +79,7 @@ impl Viewer {
         };
         let (hold, marker) = (self.gate.hold, self.doc.marker);
         let relayout = Relayout { hold, req, fallback, marker, t0: now_ms, anchor: None };
-        vec![Effect::Eval(script::scroll_anchor(top_css), Reply::ScrollAnchor(relayout))]
+        held_eval(script::scroll_anchor(top_css), Reply::ScrollAnchor(relayout), hold)
     }
 
     /// A relayout without its page: the pane's new size (`size`, a resize's measure) and the zoom apply, the bar is
@@ -114,8 +115,9 @@ impl Viewer {
     }
 
     /// The relayout's size applied: its zoom takes effect (until now every conversion used the zoom the page still
-    /// had), and the page's width is polled until it has the new one.
-    pub(super) fn relayout_sized(&mut self, relayout: Relayout, now_ms: f64) -> Vec<Effect> {
+    /// had), and the page's width is polled until it has the new one, a step of its own.
+    pub(super) fn relayout_sized(&mut self, mut relayout: Relayout, now_ms: f64) -> Vec<Effect> {
+        relayout.hold = self.gate.step();
         let mut fx = self.apply_zoom(relayout.req);
         // with page zoom the page's own width is the frame width divided by the zoom
         let inner = self.vp.inner_width();
@@ -128,7 +130,7 @@ impl Viewer {
     }
 
     /// The width poll's answer: at the new width (or after `WIDTH_MS`, with the last answer's height) the page's
-    /// height is taken and the anchored element is looked up; else asked again `WIDTH_EVERY_MS` later.
+    /// height is taken and the anchored element is looked up (the last step); else asked again `WIDTH_EVERY_MS` later.
     pub(super) fn width_answered(
         &mut self,
         relayout: Relayout,
@@ -145,8 +147,9 @@ impl Viewer {
             return fx;
         }
         self.vp.doc_h = doc_h;
-        let anchor = relayout.anchor.clone();
-        vec![Effect::Eval(script::restore(anchor.as_deref().unwrap_or("null")), Reply::Restore(relayout))]
+        let hold = self.gate.step();
+        let js = script::restore(relayout.anchor.as_deref().unwrap_or("null"));
+        held_eval(js, Reply::Restore(Relayout { hold, ..relayout }), hold)
     }
 
     /// The end of a relayout (the page has its new width): put the anchored element back at the top (else as the

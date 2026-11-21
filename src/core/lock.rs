@@ -47,13 +47,16 @@ pub const NUDGE_MS: u64 = 100;
 /// How long a step that holds the lock (a script or a snapshot) may stay silent, nudges and all, before it counts as
 /// failed (behaviour decision 11).
 pub const WATCHDOG_MS: u64 = 5000;
+/// Why a step failed after `WATCHDOG_MS` (a capture's log line, a screenshot's toast).
+pub const SILENT: &str = "no answer in 5 s";
 
 /// Not `Clone`: a copy released would free nothing.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Gate {
     pub lock: Lock,
-    /// The number of the latest hold: it moves on each time the lock is taken and never repeats, so an answer or a
-    /// watchdog about an earlier hold is told apart from the current holder's.
+    /// The number of the latest hold: it moves on each time the lock is taken and with each step its holder waits on
+    /// (`step`), and never repeats, so an answer, a nudge or a watchdog about an earlier hold is told apart from the
+    /// current step's.
     pub hold: u64,
     /// A relayout waiting for the lock: every request since the last one started, merged.
     pub relayout: Option<RelayoutReq>,
@@ -124,6 +127,14 @@ impl Gate {
             _ => None,
         };
         self.relayout.and_then(|req| req.zoom).or(running)
+    }
+
+    /// The holder moves on to its next step: a capture from its scroll probe to its snapshot, a screenshot from its
+    /// line probe to its scroll probe to its snapshot, a relayout from its anchor to its width poll to its restore.
+    /// The new hold, so the step before's late answer, nudges and watchdog change nothing. Only the holder calls this.
+    pub fn step(&mut self) -> u64 {
+        self.hold += 1;
+        self.hold
     }
 
     /// Whether hold `hold` still has the lock: false once it was released, and so once a newer hold took it.

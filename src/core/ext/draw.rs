@@ -1,5 +1,6 @@
 //! The page's tiles on screen: the draw (placing the captured tiles, after capturing a missing one), a tile's capture
 //! (its scroll probe, the band's snapshot, the pixels to the terminal), the idle prefetch around the view, and scrolls.
+use super::jobs::{held_eval, held_snapshot};
 use super::{log, log_since};
 use crate::base::geom;
 use crate::base::platform::{Payload, Sink};
@@ -72,10 +73,11 @@ impl Viewer {
     fn capture(&mut self, tile: u64, then: AfterTile, now_ms: f64) -> Vec<Effect> {
         let (hold, generation, top_css) = (self.gate.hold, self.tiles.generation, self.vp.tile_top_css(tile));
         let probe = Reply::TileProbe { hold, generation, tile, top_css, then, t0: now_ms };
-        vec![Effect::Eval(script::scroll_probe(top_css), probe)]
+        held_eval(script::scroll_probe(top_css), probe, hold)
     }
 
-    /// A tile's scroll probe answered: snapshot the band below where the view stopped, a tile tall.
+    /// A tile's scroll probe answered: snapshot the band below where the view stopped, a tile tall (the capture's next
+    /// step).
     pub(super) fn tile_probed(
         &mut self,
         hold: u64,
@@ -89,11 +91,13 @@ impl Viewer {
         if !self.gate.holds(hold) {
             return Vec::new();
         }
+        let hold = self.gate.step();
         let scroll_y = script::decode(answer).unwrap_or(top_css);
         let rect = self.band_rect(top_css, scroll_y, None);
         let out = (self.vp.width_px(), self.vp.tile_rows() * self.vp.g.cell_h);
         let reply = Reply::Tile { hold, generation, tile, then, t0 };
-        vec![Effect::Snapshot { rect, out, bg: self.background(), sink: Sink::Tile, reply }]
+        let snapshot = Effect::Snapshot { rect, out, bg: self.background(), sink: Sink::Tile, reply: reply.clone() };
+        held_snapshot(snapshot, reply)
     }
 
     /// The part of the view to snapshot once a scroll to `top_css` stopped at `scroll_y` (`geom::band`): the view is
@@ -112,8 +116,9 @@ impl Viewer {
         [b.0, b.1, b.2]
     }
 
-    /// A tile's snapshot: its pixels go to the terminal while its layout is current, else they are freed; a failure
-    /// is logged with its cause. Then the lock goes and what the capture was for runs.
+    /// A tile's snapshot, or a step of its capture that failed (`result` says why): its pixels go to the terminal while
+    /// its layout is current, else they are freed; a failure is logged with its cause. Then the lock goes and what the
+    /// capture was for runs (a draw captures a tile still missing again).
     pub(super) fn tile_snapped(
         &mut self,
         hold: u64,
