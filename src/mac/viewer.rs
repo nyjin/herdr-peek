@@ -316,9 +316,8 @@ fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
         v.doc.mode = mode;
         v.doc.item = Some(item.clone());
         v.doc.title = v.doc.file_name(&item.label);
-        v.choices.items.clear();
+        choices::page_opens(&mut v.choices, &mut v.doc, keep_top);
         v.row1.close_find();
-        v.doc.keep_top = keep_top;
         v.watcher = None;
         v.doc.title.clone()
     });
@@ -716,7 +715,8 @@ fn act(action: Action) {
         // Reload reads the terminal's colours and Ghostty's font again first.
         Action::Reload => ask_terminal(move || match place {
             Some(Place { item, top, .. }) if item.path.is_none() && item.url.is_some() => {
-                with(|v| v.doc.keep_top = Some(top));
+                // fetched again without `open_now`: the list, if it stood, is done as well (decision 9)
+                with(|v| choices::page_opens(&mut v.choices, &mut v.doc, Some(top)));
                 fetch_link(item.url.unwrap(), true)
             }
             Some(p) => open(p.item, p.mode, Some(p.top)),

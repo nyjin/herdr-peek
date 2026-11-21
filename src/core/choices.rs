@@ -18,6 +18,14 @@ impl Choices {
     }
 }
 
+/// A page opens, whichever way: an item, a digit, a toggle, a reload, Back, a file change, or a link's reload, which
+/// fetches again without `open_now`. The list, if it stood, is done (decision 9), and the view goes to `keep_top` once
+/// the page is loaded.
+pub fn page_opens(choices: &mut Choices, doc: &mut Document, keep_top: Option<u64>) {
+    choices.items.clear();
+    doc.keep_top = keep_top;
+}
+
 /// The list shows (several files matched). It covers the page and takes its place, as a page loading does: the page
 /// is unloaded, so nothing draws, captures or runs pointer scripts until another page opens; and nothing the pointer
 /// did on it stands: its waiting scripts, the status row and the selection (decision 7). It starts a new page epoch

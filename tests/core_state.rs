@@ -508,3 +508,18 @@ fn choice_list_moves_the_load_epoch_on() {
     assert!(tiles.ready.is_empty());
     assert!(choices.standing() && !doc.loaded);
 }
+
+#[test]
+fn opening_any_page_clears_the_choice_list() {
+    // decision 9: every way a page opens ends the list. On main `r` on a link page under the list fetched again without
+    // `open_now`, so the list stayed: pointer scripts stayed blocked and the digits followed the old list
+    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
+    let mut choices = Choices { items: vec![item("/a.md"), item("/b.md")] };
+    let mut doc = Document::new(PathBuf::from("/tmp/session"));
+    choices::page_opens(&mut choices, &mut doc, Some(40));
+    assert!(!choices.standing());
+    assert_eq!(doc.keep_top, Some(40), "the view goes back there once the page is loaded");
+    choices.items = vec![item("/a.md"), item("/b.md")];
+    choices::page_opens(&mut choices, &mut doc, None);
+    assert!(!choices.standing() && doc.keep_top.is_none());
+}
