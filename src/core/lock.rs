@@ -2,6 +2,7 @@
 //! to its snapshot, a pointer script for its eval, a screenshot from its line probe to its snapshot, a relayout from
 //! its scroll-and-anchor to its restore) holds it, and nothing else that depends on the scroll runs meanwhile.
 //! Requests that come while it is held queue; none is dropped (behaviour decision 5).
+use crate::base::geom::Viewport;
 
 /// Who holds the lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,17 @@ pub enum Lock {
 pub struct RelayoutReq {
     pub zoom: Option<u32>,
     pub resize: bool,
+}
+
+impl RelayoutReq {
+    /// The relayout's zoom takes effect: the viewport's (every conversion's) here, and the web view's through the zoom
+    /// returned, which the caller gives it in the same step (behaviour decision 3). `None` when the request asks for
+    /// no zoom.
+    pub fn apply_zoom(self, vp: &mut Viewport) -> Option<u32> {
+        let zoom = self.zoom?;
+        vp.zoom = zoom;
+        Some(zoom)
+    }
 }
 
 /// What a release starts.

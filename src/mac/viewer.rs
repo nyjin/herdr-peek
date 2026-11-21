@@ -636,12 +636,11 @@ fn start_relayout(req: RelayoutReq) {
         if req.resize {
             apply_geometry();
         }
-        if let Some(z) = req.zoom {
-            with(|v| {
-                v.vp.zoom = z;
+        with(|v| {
+            if let Some(z) = req.apply_zoom(&mut v.vp) {
                 v.r.set_zoom(z);
-            });
-        }
+            }
+        });
         draw_bar();
         release();
         return next_job();
@@ -653,9 +652,6 @@ fn start_relayout(req: RelayoutReq) {
             true => Fallback::Scale { top: v.vp.view_top, rows: v.vp.doc_rows() },
             false => Fallback::Keep,
         };
-        if let Some(z) = req.zoom {
-            v.vp.zoom = z;
-        }
         (v.r.clone(), top_css, fallback)
     });
     let t0 = now_ms();
@@ -663,11 +659,15 @@ fn start_relayout(req: RelayoutReq) {
         if req.resize {
             apply_geometry();
         }
-        // with page zoom the page's own width is the frame width divided by the zoom
-        let (r, inner) = with(|v| (v.r.clone(), v.vp.inner_width()));
-        if let Some(z) = req.zoom {
-            r.set_zoom(z);
-        }
+        let (r, inner) = with(|v| {
+            // the new zoom takes effect in the viewport and the web view together (decision 3): until now every
+            // conversion used the zoom the page still had
+            if let Some(z) = req.apply_zoom(&mut v.vp) {
+                v.r.set_zoom(z);
+            }
+            // with page zoom the page's own width is the frame width divided by the zoom
+            (v.r.clone(), v.vp.inner_width())
+        });
         r.wait_width(inner, move |doc_h| {
             with(|v| v.vp.doc_h = doc_h);
             relayout(anchor, fallback, t0);

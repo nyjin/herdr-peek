@@ -229,6 +229,9 @@ file.
 `pageZoom`, 50-200 % in 10 % steps, remembered in the state folder; the element at the top of the screen stays at the
 top. Measured re-layout 38-40 ms plus capture. Each press steps from the zoom asked for last; presses made while a
 relayout runs merge into the next one, so `+` pressed three times quickly lays out twice (at 110 % and then 130 %).
+The viewer's zoom, which every conversion uses, changes in the same step as the web view's, once the relayout has read
+the element at the top (changed 2026-11-21, behaviour decision 3 of the layered-core design: before, it changed at the
+press, so for the length of that read the conversions used a zoom the page did not have yet).
 
 At zoom Z % one CSS px is Z / 100 view points, while scroll positions, the document's height and client rects stay in
 CSS px: every conversion between device px (or rows) and CSS px uses the device pixel ratio × the zoom (fixed

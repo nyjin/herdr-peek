@@ -429,3 +429,22 @@ fn zoom_presses_step_from_the_zoom_last_asked_for() {
     assert_eq!(gate.release(), None);
     assert_eq!(gate.zoom_asked(), None, "applied: the viewport's zoom is the one");
 }
+
+#[test]
+fn zoom_and_its_scale_change_together() {
+    // decision 3: the viewport's zoom changes only in the step that also gives the web view its zoom, when the
+    // relayout applies it; until then every conversion uses the zoom the page still has
+    let mut gate = Gate::default();
+    let mut vp = viewport(5000.0, 10);
+    let at_100 = vp.css_scale();
+    gate.request_relayout(RelayoutReq { zoom: Some(150), resize: false });
+    let Some(Next::Relayout(req)) = gate.start() else { panic!("the relayout starts on a free lock") };
+    assert_eq!((vp.zoom, vp.css_scale()), (100, at_100), "asked for and started: the page is still at 100 %");
+    assert_eq!(req.apply_zoom(&mut vp), Some(150), "the web view's zoom, from the same step");
+    assert_eq!(vp.zoom, 150);
+    assert_eq!(vp.css_scale(), Viewport { zoom: 150, ..viewport(5000.0, 10) }.css_scale());
+    assert_ne!(vp.css_scale(), at_100);
+    // a resize alone changes no zoom
+    assert_eq!(RelayoutReq { zoom: None, resize: true }.apply_zoom(&mut vp), None);
+    assert_eq!(vp.zoom, 150);
+}
