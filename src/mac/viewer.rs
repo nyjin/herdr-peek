@@ -709,7 +709,7 @@ fn resized() {
     }
     let (r, top_css) = with(|v| (v.r.clone(), v.vp.rows_to_css(v.vp.view_top)));
     let t0 = now_ms();
-    r.eval(&format!("window.scrollTo(0, {top_css}); {}", script::anchor()), move |anchor| {
+    r.eval(&script::scroll_anchor(top_css), move |anchor| {
         apply_geometry();
         // with page zoom the page's own width is the frame width divided by the zoom
         let (r, inner) = with(|v| (v.r.clone(), v.vp.inner_width()));
@@ -845,7 +845,7 @@ fn zoom(f: impl FnOnce(u32) -> u32) {
         (v.r.clone(), top_css)
     });
     let t0 = now_ms();
-    r.eval(&format!("window.scrollTo(0, {top_css}); {}", script::anchor()), move |anchor| {
+    r.eval(&script::scroll_anchor(top_css), move |anchor| {
         // the width this zoom gives, whatever zoom a later press has asked for since
         let (r, inner) = with(|v| (v.r.clone(), Viewport { zoom: new, ..v.vp }.inner_width()));
         r.set_zoom(new);
@@ -898,8 +898,7 @@ fn screenshot() {
         let doc = v.item.as_ref().map(|i| Path::new(&i.label).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).unwrap_or_default();
         (v.r.clone(), v.vp.rows_to_css(v.vp.view_top), v.vp.rows_to_css(view_rows(v) as u64), doc)
     });
-    let line_js = format!("window.scrollTo(0, {top_css}); (() => {{ const e = document.elementFromPoint(40, 4); const tr = e && e.closest('tr[id^=L]'); return JSON.stringify(tr ? tr.id.slice(1) : null); }})()");
-    r.eval(&line_js, move |line| {
+    r.eval(&script::top_source_line(top_css), move |line| {
         let line = script::decode::<Option<String>>(line).flatten();
         let stamp = timestamp();
         let name = match line {
@@ -1132,9 +1131,7 @@ fn follow(href: &str) {
 /// Scroll to the element with id `frag` in the shown page.
 fn scroll_to_anchor(frag: &str) {
     let r = with(|v| v.r.clone());
-    let id = serde_json::to_string(&text::percent_decode(frag)).unwrap();
-    let js = format!("(() => {{ const e = document.getElementById({id}); return JSON.stringify(e ? e.getBoundingClientRect().top + window.scrollY : -1); }})()");
-    r.eval(&js, |y| {
+    r.eval(&script::element_top(&text::percent_decode(frag)), |y| {
         if let Some(y) = script::decode::<f64>(y).filter(|y| *y >= 0.0) {
             with(|v| v.vp.view_top = v.vp.row_at(y));
             draw(now_ms());

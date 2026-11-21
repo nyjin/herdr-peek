@@ -4,6 +4,7 @@ use crate::base::color::Rgb;
 use crate::base::model::{Fetched, Mode};
 use crate::base::text::esc;
 use crate::services::filekind::{kind_of, syntax_for, FileKind, SYNTAXES};
+use crate::services::script::dom;
 use crate::services::theme::{css_code_fonts, PageTheme};
 use pulldown_cmark::{html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::{Captures, Regex};
@@ -84,8 +85,8 @@ fn page(doc: &Doc, opts: &PageOptions, absolute: bool) -> io::Result<String> {
             Ok(template(opts, &name, "", IMAGE_CSS, "image", &body))
         }
         (FileKind::Markdown, Mode::Rendered) => {
-            let body = markdown(&read_text(&path)?, absolute.then_some(folder.as_str()));
-            let head = if absolute { String::new() } else { format!(r#"<base href="{folder}">"#) };
+            let text = read_text(&path)?;
+            let (head, body) = references(absolute, &folder, false, |base| markdown(&text, base));
             Ok(template(opts, &name, &head, PROSE_CSS, "prose", &body))
         }
         (FileKind::Html, Mode::Rendered) => Ok(html_file_page(&read_text(&path)?, &folder, opts, absolute)),
@@ -98,6 +99,19 @@ fn read_text(path: &Path) -> io::Result<String> {
     let bytes = fs::read(path)?;
     let text = String::from_utf8_lossy(&bytes);
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
+/// The one place the viewer's page and the browser copy differ in how they reach what lies around the document
+/// (`base`: its folder or its web address). The viewer's page lies in the pages folder: its references stay as written
+/// and a `<base>` leads them to `base`, unless the document brings its own (`own_base`). The browser copy gets no
+/// `<base>`, which would send the page's own `#...` links to `base`: `body` is handed `base` to make every reference
+/// absolute against. Returns the `<base>` for the head (or nothing) and the body.
+fn references(absolute: bool, base: &str, own_base: bool, body: impl FnOnce(Option<&str>) -> String) -> (String, String) {
+    if absolute {
+        return (String::new(), body(Some(base)));
+    }
+    let tag = if own_base { String::new() } else { format!(r#"<base href="{}">"#, esc(base)) };
+    (tag, body(None))
 }
 
 fn template(opts: &PageOptions, title: &str, head: &str, css: &str, class: &str, body: &str) -> String {
@@ -164,15 +178,21 @@ header.fetched h1 { margin: 0 0 .3em; padding: 0; border: none; }
 header.fetched p { margin: 0; font-size: .85em; color: var(--subtext0); }
 ";
 
-const SOURCE_CSS: &str = "\
-body.source { line-height: 1.5; tab-size: 4; }
-table.source { border-collapse: collapse; width: 100%; }
-td.n { color: var(--overlay0); text-align: right; padding: 0 1em 0 .6em; user-select: none; vertical-align: top; \
-width: 1%; white-space: nowrap; }
-td.c { white-space: pre-wrap; word-break: break-all; padding-right: .6em; }
-tr.hit { background: var(--surface1); }
-tr.note td.c { color: var(--subtext0); font-style: italic; font-family: -apple-system, sans-serif; padding: .4em 0; }
-";
+/// The source view's styles, on its DOM (`script::dom`).
+static SOURCE_CSS: LazyLock<String> = LazyLock::new(|| {
+    let (source, hit, note, num, code) = (dom::SOURCE, dom::HIT, dom::NOTE, dom::NUM, dom::CODE);
+    format!(
+        "\
+body.source {{ line-height: 1.5; tab-size: 4; }}
+table.{source} {{ border-collapse: collapse; width: 100%; }}
+td.{num} {{ color: var(--overlay0); text-align: right; padding: 0 1em 0 .6em; user-select: none; vertical-align: top; \
+width: 1%; white-space: nowrap; }}
+td.{code} {{ white-space: pre-wrap; word-break: break-all; padding-right: .6em; }}
+tr.{hit} {{ background: var(--surface1); }}
+tr.{note} td.{code} {{ color: var(--subtext0); font-style: italic; font-family: -apple-system, sans-serif; padding: .4em 0; }}
+"
+    )
+});
 
 const IMAGE_CSS: &str = "\
 body.image { display: flex; justify-content: center; align-items: flex-start; box-sizing: border-box; \
@@ -282,18 +302,13 @@ fn html_file_page(text: &str, folder: &str, opts: &PageOptions, absolute: bool) 
     static HEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<head(\s[^>]*)?>").unwrap());
     static HTML: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<html(\s[^>]*)?>").unwrap());
     static DOCTYPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*<!doctype[^>]*>").unwrap());
-    let (text, mut add) = if absolute {
-        (rebase_attrs(text, folder), String::from(r#"<meta charset="utf-8">"#))
-    } else {
-        let mut add = String::from(r#"<meta charset="utf-8">"#);
-        if !HAS_BASE.is_match(text) {
-            write!(add, r#"<base href="{folder}">"#).unwrap();
-        }
-        (text.to_string(), add)
-    };
+    let (base, text) = references(absolute, folder, HAS_BASE.is_match(text), |base| match base {
+        Some(base) => rebase_attrs(text, base),
+        None => text.to_string(),
+    });
     // An HTML file keeps its own stylesheets, images and fonts from anywhere; scripts and plugins never run, also in
     // the copy opened in a browser.
-    add.push_str(HTML_FILE_CSP);
+    let mut add = format!(r#"<meta charset="utf-8">{base}{HTML_FILE_CSP}"#);
     if !absolute {
         write!(add, "<style>\n{}</style>", find_css(&opts.theme)).unwrap();
     }
@@ -310,11 +325,10 @@ fn fetched_page(f: &Fetched, opts: &PageOptions, absolute: bool) -> String {
         esc(&f.title),
         at = esc(&f.fetched_at),
     );
-    let (head, body) = if absolute {
-        (String::new(), rebase_attrs(&f.html, &f.url))
-    } else {
-        (format!(r#"<base href="{url}">"#), f.html.clone())
-    };
+    let (head, body) = references(absolute, &f.url, false, |base| match base {
+        Some(base) => rebase_attrs(&f.html, base),
+        None => f.html.clone(),
+    });
     template(opts, &f.title, &head, PROSE_CSS, "prose", &format!("{header}\n{body}"))
 }
 
@@ -332,9 +346,12 @@ fn source_page(text: &str, syntax: Option<&SyntaxReference>, title: &str, opts: 
         if n == HIGHLIGHT_LINES + 1 && hl.take().is_some() {
             write!(
                 rows,
-                "<tr class=\"note\"><td class=\"n\"></td><td class=\"c\">Highlighting stops at line {}; \
+                "<tr class=\"{note}\"><td class=\"{num}\"></td><td class=\"{code}\">Highlighting stops at line {}; \
                  the lines after it are plain text.</td></tr>",
-                thousands(HIGHLIGHT_LINES)
+                thousands(HIGHLIGHT_LINES),
+                note = dom::NOTE,
+                num = dom::NUM,
+                code = dom::CODE,
             )
             .unwrap();
         }
@@ -346,11 +363,12 @@ fn source_page(text: &str, syntax: Option<&SyntaxReference>, title: &str, opts: 
             cell.clear();
             cell.push_str(&esc(line.trim_end_matches(['\n', '\r'])));
         }
-        let hit = if mark == Some(n) { r#" class="hit""# } else { "" };
-        write!(rows, r#"<tr id="L{n}"{hit}><td class="n">{n}</td><td class="c">{cell}</td></tr>"#).unwrap();
+        let hit = if mark == Some(n) { format!(r#" class="{}""#, dom::HIT) } else { String::new() };
+        let (line, num, code) = (dom::LINE, dom::NUM, dom::CODE);
+        write!(rows, r#"<tr id="{line}{n}"{hit}><td class="{num}">{n}</td><td class="{code}">{cell}</td></tr>"#).unwrap();
     }
-    let body = format!(r#"<table class="source"><tbody>{rows}</tbody></table>"#);
-    template(opts, title, "", SOURCE_CSS, "source", &body)
+    let body = format!(r#"<table class="{}"><tbody>{rows}</tbody></table>"#, dom::SOURCE);
+    template(opts, title, "", &SOURCE_CSS, "source", &body)
 }
 
 fn highlight_line(h: &mut HighlightLines, line: &str, out: &mut String) -> Result<(), syntect::Error> {

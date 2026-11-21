@@ -115,7 +115,7 @@ impl Renderer {
 
     fn poll_width(&self, inner_width: f64, t0: Instant, done: Box<dyn FnOnce(f64)>) {
         let me = self.clone();
-        self.eval("JSON.stringify([window.innerWidth, document.documentElement.scrollHeight])", move |s| {
+        self.eval(&script::width_probe(), move |s| {
             let (w, doc_h) = script::decode::<script::WidthReply>(s).map_or((-1.0, 0.0), |r| (r.0, r.1));
             if (w - inner_width).abs() <= 1.0 || t0.elapsed() > Duration::from_secs(5) {
                 return done(doc_h);
@@ -142,7 +142,7 @@ impl Renderer {
     pub fn capture(&self, top_css: f64, w_px: u32, h_px: u32, bg: [u8; 3], shm_name: String, done: impl FnOnce(Result<(), String>) + 'static) {
         let me = self.clone();
         let done = Rc::new(RefCell::new(Some(Box::new(done) as Box<dyn FnOnce(Result<(), String>)>)));
-        self.eval(&format!("window.scrollTo(0, {top_css}); JSON.stringify(window.scrollY)"), move |s| {
+        self.eval(&script::scroll_probe(top_css), move |s| {
             let scroll_y: f64 = script::decode(s).unwrap_or(top_css);
             // The scroll stops short of a fractional position, and near the document's end short of the end: take
             // the band below the offset, a whole tile unless the document ends first. The scroll is in CSS px, the
@@ -182,7 +182,7 @@ impl Renderer {
     pub fn snapshot_png(&self, top_css: f64, h_css: f64, path: std::path::PathBuf, done: impl FnOnce(Result<(), String>) + 'static) {
         let me = self.clone();
         let done = RefCell::new(Some(done));
-        self.eval(&format!("window.scrollTo(0, {top_css}); JSON.stringify(window.scrollY)"), move |s| {
+        self.eval(&script::scroll_probe(top_css), move |s| {
             let scroll_y: f64 = script::decode(s).unwrap_or(top_css);
             // CSS px to view points, and the slack below the tile, as in `capture`
             let (vw, shown) = me.frame();

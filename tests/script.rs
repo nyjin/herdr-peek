@@ -5,7 +5,8 @@
 //! against the spec's copy table (plan task 8).
 use peek::base::model::{FindQuery, SelOp};
 use peek::services::script::{
-    anchor, decode, find, find_clear, hit, images_pending, ready, restore, selection, FindReply, ReadyReply, WidthReply,
+    anchor, decode, element_top, find, find_clear, hit, images_pending, ready, restore, scroll_anchor, scroll_probe,
+    selection, top_source_line, width_probe, FindReply, ReadyReply, WidthReply,
 };
 use serde_json::{json, Value};
 
@@ -82,9 +83,10 @@ fn hit_returns_closest_anchor_href() {
     let s = hit(12.5, 40.0);
     assert_replies_json(&s);
     assert_eq!(args(&s), json!({"x": 12.5, "y": 40.0}));
-    // The point is in document px: the script scrolls it into the viewport, then tests it there.
-    assert!(s.contains("window.scrollTo(0, Math.max(0, a.y - window.innerHeight / 2))"));
-    assert!(s.contains("document.elementFromPoint(a.x, a.y - window.scrollY)"));
+    // The point is in document px: the script scrolls it into the viewport (the shared `intoView`), then tests it
+    // there.
+    assert!(s.contains("window.scrollTo(0, Math.max(0, y - window.innerHeight / 2)); return y - window.scrollY;"));
+    assert!(s.contains("document.elementFromPoint(a.x, intoView(a.y))"));
     assert!(s.contains(".closest('a[href]')"));
     // An in-page link resolves against <base> (the document's folder), so its raw "#..." is returned instead.
     assert!(s.contains("getAttribute('href')") && s.contains("startsWith('#')"));
@@ -100,7 +102,7 @@ fn ready_checks_marker_and_ready_state() {
     assert!(s.contains("location.search === a.search"));
     assert!(s.contains("document.readyState === 'complete'"));
     assert!(s.contains("scrollHeight"));
-    assert!(s.contains("tr.hit"), "the marked source line gives the top hint");
+    assert!(s.contains("querySelector(DOM.hit)") && s.contains(r#""hit":"tr.hit""#), "the marked source line gives the top hint");
 }
 
 #[test]
@@ -165,10 +167,9 @@ fn selection_scripts_carry_their_arguments() {
         assert_eq!(a["op"], json!(name));
         assert!(a.get("top").is_none() && a.get("x").is_none() && a.get("y").is_none(), "{name}");
     }
-    // Points are in document px, scrolled into the viewport (as `hit` does) only where a point is taken.
+    // Points are in document px, scrolled into the viewport (`intoView`, as `hit` does) only where a point is taken.
     let s = selection(SelOp::Rects);
-    assert!(s.contains("window.scrollTo(0, Math.max(0, a.y - window.innerHeight / 2))"), "{s}");
-    assert!(s.contains("const y = a.y - window.scrollY") && s.contains("caretRangeFromPoint(a.x, y)"), "{s}");
+    assert!(s.contains("const y = intoView(a.y)") && s.contains("caretRangeFromPoint(a.x, y)"), "{s}");
     assert!(s.contains("peekSel"), "{s}");
     assert!(!s.contains("a.top"), "{s}");
 }
@@ -190,7 +191,8 @@ fn selection_in_the_source_view_never_takes_line_numbers() {
     // the source view's own text whenever the selection touches its table, wherever its ends lie
     assert!(s.contains("range.intersectsNode(table)"), "{s}");
     // an end on a line number stands for that line's code: its start, or its end
-    assert!(s.contains("closest('td.n')") && s.contains("querySelector('td.c')"), "{s}");
+    assert!(s.contains("closest(DOM.num)") && s.contains("querySelector(DOM.code)"), "{s}");
+    assert!(s.contains(r#""num":"td.n""#) && s.contains(r#""code":"td.c""#), "{s}");
     // below or above all text WebKit may answer with the body itself: that is the document's end or start
     assert!(s.contains("document.body") && s.contains("lastElementChild"), "{s}");
 }
@@ -212,4 +214,24 @@ fn replies_decode_from_script_json() {
     assert_eq!((width, height), (333.0, 4000.5));
     assert_eq!(decode::<Vec<[f64; 4]>>(Some("[[1,2,3,4.5]]".into())), Some(vec![[1.0, 2.0, 3.0, 4.5]]));
     assert_eq!(decode::<f64>(Some("12.5".into())), Some(12.5));
+}
+
+#[test]
+fn inline_scripts_take_their_values_as_json() {
+    let s = element_top("a\"b");
+    assert_replies_json(&s);
+    assert_eq!(args(&s), json!({"id": "a\"b"}));
+    assert!(s.contains("document.getElementById(a.id)"), "{s}");
+    for (s, name) in [(scroll_anchor(120.5), "scroll_anchor"), (scroll_probe(120.5), "scroll_probe"), (top_source_line(120.5), "top_source_line")] {
+        assert_replies_json(&s);
+        assert_eq!(args(&s), json!({"top": 120.5}), "{name}");
+        assert!(s.contains("window.scrollTo(0, a.top)"), "{name}: {s}");
+    }
+    assert!(scroll_anchor(0.0).contains("elementFromPoint(window.innerWidth / 2, y)"), "the anchor after the scroll");
+    assert!(top_source_line(0.0).contains("closest(DOM.line)") && top_source_line(0.0).contains(r#""line":"tr[id^=L]""#));
+    // a top that is no number scrolls to 0, and never reaches the script as a bare word
+    assert_eq!(args(&scroll_probe(f64::NAN)), json!({"top": 0.0}));
+    let w = width_probe();
+    assert_replies_json(&w);
+    assert!(w.contains("[window.innerWidth, document.documentElement.scrollHeight]"), "{w}");
 }

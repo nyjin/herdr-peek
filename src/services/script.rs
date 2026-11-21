@@ -1,6 +1,7 @@
-//! Scripts peek runs in the page through `evaluateJavaScript` (page scripts are off). Each evaluates to a JSON
-//! string. A script that takes arguments has the shape `(function (a) { ... })(<JSON>)`: the body is a constant
-//! and everything that comes from outside (query text, coordinates, marker) is a JSON value, never code.
+//! Every script peek runs in the page through `evaluateJavaScript` (page scripts are off). Each evaluates to a JSON
+//! string and has the shape `(function (a) { <helpers> <body> })(<JSON>)`: the body is a constant, the helpers are
+//! the snippets the scripts share (`HELPERS`), and everything that comes from outside (query text, coordinates,
+//! marker, an element id) is the JSON value `a`, never code. Replies are read with `decode`.
 //!
 //! The selection (`selection`) lives in the page as `window.peekSel`, a DOM `Range` and its anchor that only peek's
 //! script knows: nothing in the page is painted for it. The script answers with the text's rectangles, which peek
@@ -9,6 +10,50 @@
 use crate::base::model::{FindQuery, SelOp};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::LazyLock;
+
+/// The source view's DOM, as `page` writes it and the scripts read it: a `<table class="source">` of one
+/// `<tr id="L<n>">` per line (the marked line also `class="hit"`), each a `<td class="n">` line number and a
+/// `<td class="c">` of code, and past the highlighting limit a `<tr class="note">` that is no line of the file.
+pub mod dom {
+    /// The table's class.
+    pub const SOURCE: &str = "source";
+    /// The start of a line row's id: line 12 is `L12`.
+    pub const LINE: &str = "L";
+    /// The marked line's class.
+    pub const HIT: &str = "hit";
+    /// The note row's class.
+    pub const NOTE: &str = "note";
+    /// The line number cell's class.
+    pub const NUM: &str = "n";
+    /// The code cell's class.
+    pub const CODE: &str = "c";
+}
+
+/// What every script starts with: `DOM`, the source view's selectors (from `dom`), and the snippets several scripts
+/// share.
+static HELPERS: LazyLock<String> = LazyLock::new(|| {
+    let selectors = json!({
+        "source": format!("table.{}", dom::SOURCE),
+        "line": format!("tr[id^={}]", dom::LINE),
+        "lineId": dom::LINE,
+        "hit": format!("tr.{}", dom::HIT),
+        "note": format!("tr.{}", dom::NOTE),
+        "num": format!("td.{}", dom::NUM),
+        "code": format!("td.{}", dom::CODE),
+    });
+    format!("const DOM = {selectors};\n{SHARED}")
+});
+
+const SHARED: &str = r#"// Find's marks: every match, and the current one.
+const unmark = () => { CSS.highlights.delete('peek-find'); CSS.highlights.delete('peek-cur'); };
+// A document point at `y` (CSS px from the document's top) scrolled into the viewport, half a viewport down where the
+// document allows (the view may not reach it: near the end, or a pane taller than the view); its y in the viewport.
+const intoView = (y) => { window.scrollTo(0, Math.max(0, y - window.innerHeight / 2)); return y - window.scrollY; };
+// The element a DOM point lies in: the node itself, or a text node's parent.
+const elementOf = (node) => node.nodeType === 1 ? node : node.parentElement;
+"#;
 
 /// A script's reply as `T`: `None` when there is none (the script failed) or it is not a `T`. A script's own `null` is
 /// an answer: decode it as an `Option`.
@@ -36,13 +81,11 @@ const WORD_CHAR: &str = r"[\p{L}\p{M}\p{N}_]";
 /// its own span); a line break stands between blocks. `window.peekFind` keeps the text (collected once per page:
 /// page scripts are off, so the DOM does not change), the last query's matches, and the marked window: at most
 /// `LIMIT` matches around the current one are marked, and stepping inside that window only moves the current mark.
-const FIND: &str = r#"function (a) {
-  const LIMIT = 10000;
+const FIND: &str = r#"  const LIMIT = 10000;
   const SKIP = 'script, style, noscript, template, td.n';
   const BLOCK = 'address, article, aside, blockquote, body, dd, details, div, dl, dt, fieldset, figcaption, figure, '
     + 'footer, form, h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, ol, p, pre, section, summary, table, td, '
     + 'th, tr, ul';
-  const unmark = () => { CSS.highlights.delete('peek-find'); CSS.highlights.delete('peek-cur'); };
   let st = window.peekFind;
   if (!st) {
     const nodes = [], starts = [], parts = [];
@@ -95,63 +138,51 @@ const FIND: &str = r#"function (a) {
   const strong = new Highlight(cur);
   strong.priority = 1;
   CSS.highlights.set('peek-cur', strong);
-  return JSON.stringify([count, i, Math.round(cur.getBoundingClientRect().top + window.scrollY)]);
-}"#;
+  return JSON.stringify([count, i, Math.round(cur.getBoundingClientRect().top + window.scrollY)]);"#;
 
 /// Removes the marks and forgets the query; the page's collected text stays for the next search.
-const FIND_CLEAR: &str = "(() => { CSS.highlights.delete('peek-find'); CSS.highlights.delete('peek-cur'); \
-                          const st = window.peekFind; if (st) { st.src = null; st.ms = []; st.all = null; } \
-                          return JSON.stringify(null); })()";
+const FIND_CLEAR: &str = r#"unmark();
+const st = window.peekFind;
+if (st) { st.src = null; st.ms = []; st.all = null; }
+return JSON.stringify(null);"#;
 
-const HIT: &str = r#"function (a) {
-  // The view may not reach the document point (near the end, or a pane taller than the view): scroll it in first.
-  window.scrollTo(0, Math.max(0, a.y - window.innerHeight / 2));
-  const e = document.elementFromPoint(a.x, a.y - window.scrollY);
+const HIT: &str = r#"  const e = document.elementFromPoint(a.x, intoView(a.y));
   const link = e && e.closest('a[href]');
   if (!link) return JSON.stringify(null);
   const raw = link.getAttribute('href');
   if (raw.startsWith('#')) return JSON.stringify(raw);
-  try { return JSON.stringify(new URL(raw, document.baseURI).href); } catch (err) { return JSON.stringify(raw); }
-}"#;
+  try { return JSON.stringify(new URL(raw, document.baseURI).href); } catch (err) { return JSON.stringify(raw); }"#;
 
 /// The first element under the middle of the viewport, scanning down from the top past margins; the offset is how
 /// far the viewport top lies into it, as a fraction of its height, so it survives a re-layout.
-const ANCHOR: &str = r#"(() => {
-  const all = document.getElementsByTagName('*');
+const ANCHOR: &str = r#"  const all = document.getElementsByTagName('*');
   for (let y = 1; y < window.innerHeight; y += 8) {
     const e = document.elementFromPoint(window.innerWidth / 2, y);
     if (!e || e === document.body || e === document.documentElement) continue;
     const r = e.getBoundingClientRect();
     if (r.height > 0) return JSON.stringify([Array.prototype.indexOf.call(all, e), -r.top / r.height]);
   }
-  return JSON.stringify([-1, 0]);
-})()"#;
+  return JSON.stringify([-1, 0]);"#;
 
-const RESTORE: &str = r#"function (a) {
-  const e = document.getElementsByTagName('*')[a[0]];
+const RESTORE: &str = r#"  const e = document.getElementsByTagName('*')[a[0]];
   if (!e) return JSON.stringify(null);
   const r = e.getBoundingClientRect();
-  return JSON.stringify(Math.max(0, Math.round(r.top + window.scrollY + a[1] * r.height)));
-}"#;
+  return JSON.stringify(Math.max(0, Math.round(r.top + window.scrollY + a[1] * r.height)));"#;
 
 /// The top hint puts the marked source line a third of the way down the viewport.
-const READY: &str = r#"function (a) {
-  const d = document.documentElement, hit = document.querySelector('tr.hit');
+const READY: &str = r#"  const d = document.documentElement, hit = document.querySelector(DOM.hit);
   const ready = location.search === a.search && document.readyState === 'complete';
   const y = hit ? hit.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3 : 0;
-  return JSON.stringify([ready, d ? d.scrollHeight : 0, Math.max(0, Math.round(y))]);
-}"#;
+  return JSON.stringify([ready, d ? d.scrollHeight : 0, Math.max(0, Math.round(y))]);"#;
 
 /// The selection: `window.peekSel = { anchor, range }`, a point and a `Range` that only this script touches. Points
 /// come in document px; the point ops scroll their point into the viewport and take `caretRangeFromPoint` there;
 /// when it finds nothing the state stays as it is. Replies: rectangles
 /// `[[x, y, w, h], ...]` in document CSS px (`word`, `extend`, `rects`), the text or null (`text`), null otherwise.
-const SEL: &str = r#"function (a) {
-  const st = window.peekSel || (window.peekSel = { anchor: null, range: null });
+const SEL: &str = r#"  const st = window.peekSel || (window.peekSel = { anchor: null, range: null });
   // The document point, scrolled into the viewport first as `hit` does; only the point ops scroll.
   const point = () => {
-    window.scrollTo(0, Math.max(0, a.y - window.innerHeight / 2));
-    const y = a.y - window.scrollY;
+    const y = intoView(a.y);
     const r = document.caretRangeFromPoint(a.x, y);
     if (!r) return null;
     // Below or above all text WebKit may answer with the body itself, even with its start under the last line (in
@@ -167,9 +198,9 @@ const SEL: &str = r#"function (a) {
   // In the source view a line number is no text: an end of the selection on one stands for that line's code, from
   // its start (`atEnd` false) or to its end.
   const code = (p, atEnd) => {
-    const el = p.node.nodeType === 1 ? p.node : p.node.parentElement;
-    const n = el && el.closest('td.n');
-    const c = n && n.parentElement.querySelector('td.c');
+    const el = elementOf(p.node);
+    const n = el && el.closest(DOM.num);
+    const c = n && n.parentElement.querySelector(DOM.code);
     return c ? { node: c, offset: atEnd ? c.childNodes.length : 0 } : p;
   };
   // Not painted and not copied: line numbers, and the source view's note row (it is not a file line).
@@ -202,13 +233,13 @@ const SEL: &str = r#"function (a) {
     const range = st.range;
     const rows = Array.prototype.slice.call(table.rows);
     const rowOf = (node, fallback) => {
-      const el = node.nodeType === 1 ? node : node.parentElement;
+      const el = elementOf(node);
       const tr = el && el.closest('tr');
       return tr && rows.indexOf(tr) >= 0 ? rows.indexOf(tr) : fallback;
     };
     const lines = [];
     for (let i = rowOf(range.startContainer, 0); i <= rowOf(range.endContainer, rows.length - 1); i++) {
-      const cell = rows[i].classList.contains('note') ? null : rows[i].querySelector('td.c');
+      const cell = rows[i].matches(DOM.note) ? null : rows[i].querySelector(DOM.code);
       if (!cell) continue;
       // the range ends before this cell, or starts after it
       if (range.comparePoint(cell, 0) > 0 || range.comparePoint(cell, cell.childNodes.length) < 0) continue;
@@ -273,7 +304,7 @@ const SEL: &str = r#"function (a) {
       if (!range) return JSON.stringify(null);
       // the source view's lines whenever the selection touches its table, wherever its ends lie (a selection that
       // reaches past the file's end ends at the body)
-      const table = document.querySelector('table.source');
+      const table = document.querySelector(DOM.source);
       if (table && range.intersectsNode(table)) return JSON.stringify(sourceText(table));
       // Safari's own rendering of the text: select the range, read it, and empty the selection again
       const sel = window.getSelection();
@@ -287,14 +318,33 @@ const SEL: &str = r#"function (a) {
       st.anchor = null;
       st.range = null;
       return JSON.stringify(null);
-  }
-}"#;
+  }"#;
 
 const IMAGES_PENDING: &str =
-    "(() => JSON.stringify(Array.prototype.filter.call(document.images, (i) => !i.complete).length))()";
+    "return JSON.stringify(Array.prototype.filter.call(document.images, (i) => !i.complete).length);";
 
-fn call(body: &str, args: &serde_json::Value) -> String {
-    format!("({body})({args})")
+/// The view's top to `a.top` (CSS px), then where it stopped: WebKit stops short of a fractional position, and of
+/// the document's end.
+const SCROLL_PROBE: &str = "window.scrollTo(0, a.top);\nreturn JSON.stringify(window.scrollY);";
+
+/// The view's top to `a.top`, then the source line at its top left, as text (`"12"`), or null.
+const TOP_SOURCE_LINE: &str = r#"window.scrollTo(0, a.top);
+const e = document.elementFromPoint(40, 4);
+const tr = e && e.closest(DOM.line);
+return JSON.stringify(tr ? tr.id.slice(DOM.lineId.length) : null);"#;
+
+const ELEMENT_TOP: &str = r#"const e = document.getElementById(a.id);
+return JSON.stringify(e ? e.getBoundingClientRect().top + window.scrollY : -1);"#;
+
+const WIDTH_PROBE: &str = "return JSON.stringify([window.innerWidth, document.documentElement.scrollHeight]);";
+
+fn call(body: &str, args: &Value) -> String {
+    format!("(function (a) {{\n{}{body}\n}})({args})", *HELPERS)
+}
+
+/// A number as JSON: NaN and infinity are not JSON, so they become 0 rather than null or a bare word in the script.
+fn num(v: f64) -> f64 {
+    if v.is_finite() { v } else { 0.0 }
 }
 
 /// The regular expression source for a query: the text itself when `regex` is set, else the text with its regex
@@ -325,57 +375,84 @@ fn source(q: &FindQuery) -> String {
 /// carries it normalised. `y` is the current match's top in document CSS px.
 pub fn find(q: &FindQuery, index: i64) -> String {
     let flags = if q.case { "gu" } else { "gui" };
-    call(FIND, &serde_json::json!({ "src": source(q), "flags": flags, "index": index }))
+    call(FIND, &json!({ "src": source(q), "flags": flags, "index": index }))
 }
 
 pub fn find_clear() -> String {
-    FIND_CLEAR.to_string()
+    call(FIND_CLEAR, &Value::Null)
 }
 
 /// The `href` of the link under the document point (CSS px from the document's top left), or `null`. The script
 /// scrolls the point into the viewport first. A link within the page (`#...`) comes back as written; any other is
 /// resolved to an absolute URL.
 pub fn hit(x_css: f64, y_doc: f64) -> String {
-    call(HIT, &serde_json::json!({ "x": x_css, "y": y_doc }))
+    call(HIT, &json!({ "x": x_css, "y": y_doc }))
 }
 
 /// `[element index, offset]` of the element at the top of the viewport, to keep the reading position: the index
 /// among `document.getElementsByTagName('*')`, the offset a fraction of its height. `[-1, 0]` if none.
 pub fn anchor() -> String {
-    ANCHOR.to_string()
+    call(ANCHOR, &Value::Null)
+}
+
+/// `anchor()` once the view's top is scrolled to `top_css` (CSS px).
+pub fn scroll_anchor(top_css: f64) -> String {
+    call(&format!("window.scrollTo(0, a.top);\n{ANCHOR}"), &json!({ "top": num(top_css) }))
 }
 
 /// The scroll y that puts the element from `anchor()` back at the top, or `null` when it is gone. Anything that is
 /// not an `anchor()` reply gives `null`.
 pub fn restore(anchor_json: &str) -> String {
     match decode::<(i64, f64)>(Some(anchor_json.to_string())) {
-        Some((index, offset)) if index >= 0 && offset.is_finite() => call(RESTORE, &serde_json::json!([index, offset])),
+        Some((index, offset)) if index >= 0 && offset.is_finite() => call(RESTORE, &json!([index, offset])),
         _ => "JSON.stringify(null)".to_string(),
     }
 }
 
 /// `[ready, scrollHeight, topHint]`: ready when the page URL carries `?peek=<marker>` and `readyState` is complete.
 pub fn ready(marker: u64) -> String {
-    call(READY, &serde_json::json!({ "search": format!("?peek={marker}") }))
+    call(READY, &json!({ "search": format!("?peek={marker}") }))
 }
 
 /// Number of images not finished loading.
 pub fn images_pending() -> String {
-    IMAGES_PENDING.to_string()
+    call(IMAGES_PENDING, &Value::Null)
+}
+
+/// Scroll the view's top to `top_css` (CSS px) and tell where it stopped (`f64`, CSS px): a capture's or a
+/// screenshot's first step.
+pub fn scroll_probe(top_css: f64) -> String {
+    call(SCROLL_PROBE, &json!({ "top": num(top_css) }))
+}
+
+/// The screenshot's line probe: scroll the view's top to `top_css`, then the source line at its top left
+/// (`Option<String>`), which names the screenshot.
+pub fn top_source_line(top_css: f64) -> String {
+    call(TOP_SOURCE_LINE, &json!({ "top": num(top_css) }))
+}
+
+/// The top in document CSS px of the element whose id is `id` (`f64`), or -1 when there is none: where a link to
+/// `#id` scrolls.
+pub fn element_top(id: &str) -> String {
+    call(ELEMENT_TOP, &json!({ "id": id }))
+}
+
+/// `WidthReply`: the page's own width, which tells when a frame or zoom change has taken effect, and its height.
+pub fn width_probe() -> String {
+    call(WIDTH_PROBE, &Value::Null)
 }
 
 /// The selection script doing `op`. The point ops (`Press`, `Word`, `Extend`) scroll their point into the viewport
 /// first; the others do not scroll (rectangles come back in document CSS px either way). A coordinate that is not
 /// finite is sent as 0.
 pub fn selection(op: SelOp) -> String {
-    let n = |v: f64| if v.is_finite() { v } else { 0.0 };
     let args = match op {
-        SelOp::Press { x, y } => serde_json::json!({ "op": "press", "x": n(x), "y": n(y) }),
-        SelOp::Word { x, y } => serde_json::json!({ "op": "word", "x": n(x), "y": n(y) }),
-        SelOp::Extend { x, y } => serde_json::json!({ "op": "extend", "x": n(x), "y": n(y) }),
-        SelOp::Rects => serde_json::json!({ "op": "rects" }),
-        SelOp::Text => serde_json::json!({ "op": "text" }),
-        SelOp::Clear => serde_json::json!({ "op": "clear" }),
+        SelOp::Press { x, y } => json!({ "op": "press", "x": num(x), "y": num(y) }),
+        SelOp::Word { x, y } => json!({ "op": "word", "x": num(x), "y": num(y) }),
+        SelOp::Extend { x, y } => json!({ "op": "extend", "x": num(x), "y": num(y) }),
+        SelOp::Rects => json!({ "op": "rects" }),
+        SelOp::Text => json!({ "op": "text" }),
+        SelOp::Clear => json!({ "op": "clear" }),
     };
     call(SEL, &args)
 }
