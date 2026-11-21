@@ -25,7 +25,7 @@ Everything in the repository is English: code, comments, UI strings, docs, commi
 ## Checks
 
 Run `cargo test` before committing. CI (`.github/workflows/check.yml`) runs it on Linux and macOS for branches and
-pull requests.
+pull requests. `scripts/test-linux.sh` runs it on Linux locally (`rust:1-bookworm` on the `colima` Docker context).
 
 ## Releases
 
