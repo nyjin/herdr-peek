@@ -192,6 +192,7 @@ impl Viewer {
             // a failed relayout step goes on as if it had answered nothing (no anchor: the fallback's place), so the
             // new size and zoom still apply
             Timer::Watchdog(Reply::ScrollAnchor(relayout)) => self.anchor_read(relayout, None, now_ms),
+            Timer::Watchdog(Reply::Width { relayout, .. }) => self.width_failed(relayout, now_ms),
             Timer::Watchdog(Reply::Restore(relayout)) => self.restored(relayout, None, now_ms),
             // only steps that hold the lock set a watchdog
             Timer::Watchdog(_) => Vec::new(),

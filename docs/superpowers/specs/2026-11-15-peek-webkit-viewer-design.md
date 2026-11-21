@@ -205,9 +205,9 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
   what waited starts, a later answer is dropped, and a failed selection step still counts as a selection for Esc
   and clicks (since 2026-11-22, behaviour decision 11 of the layered-core design: the held answer froze the
   viewer). The other holders' scripts are nudged the same way (a capture's scroll probe, a screenshot's line and
-  scroll probes, a relayout's anchor and restore) and fail after 5 s, as their snapshots do: a failed capture is
-  logged and its tile asked for again, a failed screenshot says so in a toast, and a failed relayout step goes on
-  without its answer, so the new size and zoom still apply (since 2026-11-22).
+  scroll probes, a relayout's anchor, width poll and restore) and fail after 5 s, as their snapshots do: a failed
+  capture is logged and its tile asked for again, a failed screenshot says so in a toast, and a failed relayout step
+  goes on without its answer, so the new size and zoom still apply (since 2026-11-22).
 - Default keys: `j`/`k`/↑/↓ a few lines, `space`/`b`/PgDn/PgUp a screen, `g`/`G` top/bottom, `/` find (keys on the
   find row: "Top bar"), `r` reload, `v` rendered/source (was `t` until 2026-11-17), `+`/`-`/`0` zoom in/out/reset,
   `s` screenshot, `o` open in browser, `h`/Backspace back, `q` close.

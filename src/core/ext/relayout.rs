@@ -121,16 +121,27 @@ impl Viewer {
         let mut fx = self.apply_zoom(relayout.req);
         // with page zoom the page's own width is the frame width divided by the zoom
         let inner = self.vp.inner_width();
-        fx.extend(self.poll_width(relayout, inner, now_ms));
+        fx.extend(self.start_width_poll(relayout, inner, now_ms));
         fx
     }
 
+    /// The width poll is one step, under `relayout`'s hold: its first script is nudged while unanswered and the step
+    /// fails after 5 s of silence (`width_failed`), as any step's; its later scripts go while the step lasts.
+    fn start_width_poll(&mut self, relayout: Relayout, inner: f64, since: f64) -> Vec<Effect> {
+        let hold = relayout.hold;
+        held_eval(script::width_probe(), Reply::Width { relayout, inner, since }, hold)
+    }
+
+    /// Ask the page for its width again, while the width poll's step lasts.
     pub(super) fn poll_width(&mut self, relayout: Relayout, inner: f64, since: f64) -> Vec<Effect> {
+        if !self.gate.holds(relayout.hold) {
+            return Vec::new();
+        }
         vec![Effect::Eval(script::width_probe(), Reply::Width { relayout, inner, since })]
     }
 
     /// The width poll's answer: at the new width (or after `WIDTH_MS`, with the last answer's height) the page's
-    /// height is taken and the anchored element is looked up (the last step); else asked again `WIDTH_EVERY_MS` later.
+    /// height is taken (`width_done`); else asked again `WIDTH_EVERY_MS` later. Dropped once its step has failed.
     pub(super) fn width_answered(
         &mut self,
         relayout: Relayout,
@@ -139,10 +150,29 @@ impl Viewer {
         answer: Option<String>,
         now_ms: f64,
     ) -> Vec<Effect> {
+        if !self.gate.holds(relayout.hold) {
+            return Vec::new();
+        }
         let (w, doc_h) = script::decode::<WidthReply>(answer).map_or((-1.0, 0.0), |r| (r.0, r.1));
         if (w - inner).abs() > 1.0 && now_ms - since <= WIDTH_MS {
             return vec![Effect::After(WIDTH_EVERY_MS, Timer::Width { relayout, inner, since })];
         }
+        self.width_done(relayout, doc_h, now_ms)
+    }
+
+    /// The width poll silent for `lock::WATCHDOG_MS` (behaviour decision 11): it ends as its own timeout does, with
+    /// the page's height as it was, since no answer gave a new one.
+    pub(super) fn width_failed(&mut self, relayout: Relayout, now_ms: f64) -> Vec<Effect> {
+        if !self.gate.holds(relayout.hold) {
+            return Vec::new();
+        }
+        let doc_h = self.vp.doc_h;
+        self.width_done(relayout, doc_h, now_ms)
+    }
+
+    /// The page has its new width (or the poll gave up): its height is `doc_h`, and the anchored element is looked
+    /// up (the last step).
+    fn width_done(&mut self, relayout: Relayout, doc_h: f64, now_ms: f64) -> Vec<Effect> {
         if let Some(fx) = self.relayout_stale(relayout.marker, now_ms) {
             return fx;
         }

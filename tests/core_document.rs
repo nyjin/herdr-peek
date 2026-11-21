@@ -793,3 +793,27 @@ fn a_silent_relayout_step_goes_on_without_its_answer() {
     assert_eq!(v.timer(Timer::Watchdog(anchor), 5001.0), vec![]);
     assert_eq!((v.gate.hold, matches!(v.gate.lock, Lock::Relayout(_))), (hold, true));
 }
+
+#[test]
+fn a_silent_width_poll_goes_on_at_5_s_with_the_height_it_had() {
+    // the width poll's timeout counts only from an answer: a held one froze the relayout. Its first script is nudged
+    // as any step's, and 5 s of silence ends the poll as its timeout does, with the height the page had
+    let e = env();
+    let mut v = shown(&e);
+    let fx = v.act(Action::ZoomIn, 1.0);
+    let anchor = held(&v, &fx[1..]);
+    let fx = v.replied(anchor, Some("[1,0]".into()), 2.0);
+    assert_eq!(fx[0], Effect::SetZoom(160));
+    let width = held(&v, &fx[1..]);
+    let hold = v.gate.hold;
+    assert_eq!(v.timer(Timer::Nudge { hold }, 102.0), nudge(hold));
+    let fx = v.timer(Timer::Watchdog(width.clone()), 5002.0);
+    assert_eq!(v.vp.doc_h, 4000.0);
+    let restore = held(&v, &fx);
+    assert!(matches!(restore, Reply::Restore(_)));
+    // the poll's late answer and a poll still pending change nothing
+    assert_eq!(v.replied(width.clone(), Some("[375,9000]".into()), 5100.0), vec![]);
+    let Reply::Width { relayout, inner, since } = width else { unreachable!() };
+    assert_eq!(v.timer(Timer::Width { relayout, inner, since }, 5101.0), vec![]);
+    assert_eq!(v.vp.doc_h, 4000.0);
+}

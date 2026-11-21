@@ -335,15 +335,17 @@ Anything else that falls out of the new model and is not listed is a regression.
       new with every take of the lock and with every step its holder waits on). A failed selection step leaves
       "has a selection" set, since the page may still hold one, so Esc or a click still clears it.
 
-    The load poll (30 s) and `wait_width` (5 s) keep their own timeouts. Pointer scripts have this since Task 9.
-    Since Task 11 the other holders do too: a capture's scroll probe, a screenshot's line probe and scroll probe,
-    and a relayout's anchor and restore are nudged and fail at 5 s; a snapshot (a tile's or a screenshot's) is not
-    nudged, as none was seen held, and fails at 5 s. Each step a holder waits on has a hold of its own
-    (`Gate::step`), so the step before's late answer, nudges and watchdog change nothing, and a snapshot's pixels
-    that come after it failed are freed. A failed capture step gives the capture up (logged; the draw asks for its
-    tile again); a failed screenshot step ends the screenshot with a toast saying why (a PNG written after that stays
-    on disk, uncopied); a failed relayout step goes on as if it had answered nothing (no anchor: the fallback's
-    place), so the new size and zoom still apply.
+    The load poll keeps its own 30 s. The width poll between a relayout's anchor and its restore is a step too: its
+    own 5 s count only from an answer, so a held one froze the relayout; now its scripts are nudged, and 5 s of
+    silence ends the poll as its timeout does, with the page's height as it was. Pointer scripts have this since
+    Task 9. Since Task 11 the other holders do too: a capture's scroll probe, a screenshot's line probe and scroll
+    probe, and a relayout's anchor, width poll and restore are nudged and fail at 5 s; a snapshot (a tile's or a
+    screenshot's) is not nudged, as none was seen held, and fails at 5 s. Each step a holder waits on has a hold of
+    its own (`Gate::step`), so the step before's late answer, nudges and watchdog change nothing, and a snapshot's
+    pixels that come after it failed are freed. A failed capture step gives the capture up (logged; the draw asks for
+    its tile again); a failed screenshot step ends the screenshot with a toast saying why (a PNG written after that
+    stays on disk, uncopied); a failed relayout step goes on as if it had answered nothing (no anchor: the
+    fallback's place), so the new size and zoom still apply.
 
 ## Duplication to remove (beyond the goals list)
 
