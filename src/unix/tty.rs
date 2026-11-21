@@ -108,34 +108,41 @@ impl UnixTty {
     }
 }
 
-/// Raw mode on stdin until dropped: restores the settings found.
-struct Raw(Option<libc::termios>);
+/// A terminal mode on stdin until dropped: restores the mode found.
+struct Mode(libc::termios);
 
-impl Drop for Raw {
-    fn drop(&mut self) {
-        if let Some(t) = &self.0 {
-            // SAFETY: restores the settings read in `raw`.
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, t) };
+impl Mode {
+    /// Changes stdin's terminal mode with `change`; `None` when stdin has no terminal mode.
+    fn set(change: impl FnOnce(&mut libc::termios)) -> Option<Mode> {
+        // SAFETY: termios calls on fd 0 with a zeroed struct that tcgetattr fills before use.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut t) != 0 {
+                return None;
+            }
+            let found = t;
+            change(&mut t);
+            libc::tcsetattr(0, libc::TCSANOW, &t);
+            Some(Mode(found))
         }
+    }
+}
+
+impl Drop for Mode {
+    fn drop(&mut self) {
+        // SAFETY: restores the mode read in `set`.
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &self.0) };
     }
 }
 
 impl Tty for UnixTty {
     fn raw(&self) -> Box<dyn Any + Send> {
-        // SAFETY: termios calls on fd 0 with a zeroed struct that tcgetattr fills before use.
-        let saved = unsafe {
-            let mut t: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(0, &mut t) == 0 {
-                let saved = t;
-                let _ = SAVED.set(saved);
-                libc::cfmakeraw(&mut t);
-                libc::tcsetattr(0, libc::TCSANOW, &t);
-                Some(saved)
-            } else {
-                None
-            }
-        };
-        Box::new(Raw(saved))
+        // SAFETY: cfmakeraw(3) on the mode tcgetattr filled.
+        let mode = Mode::set(|t| unsafe { libc::cfmakeraw(t) });
+        if let Some(m) = &mode {
+            let _ = SAVED.set(m.0);
+        }
+        Box::new(mode)
     }
 
     fn size(&self) -> Geometry {
@@ -216,32 +223,16 @@ pub fn read_secret(prompt: &str) -> io::Result<String> {
 }
 
 /// Terminal echo off on stdin until dropped.
-pub struct NoEcho(libc::termios);
+pub struct NoEcho {
+    _mode: Mode,
+}
 
 impl NoEcho {
     pub fn on_stdin() -> Option<NoEcho> {
-        // SAFETY: termios calls on fd 0 with a zeroed struct that tcgetattr fills before use.
-        unsafe {
-            if libc::isatty(0) != 1 {
-                return None;
-            }
-            let mut t: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(0, &mut t) != 0 {
-                return None;
-            }
-            let saved = t;
-            t.c_lflag &= !libc::ECHO;
-            libc::tcsetattr(0, libc::TCSANOW, &t);
-            Some(NoEcho(saved))
+        // SAFETY: isatty(3) on fd 0.
+        if unsafe { libc::isatty(0) } != 1 {
+            return None;
         }
-    }
-}
-
-impl Drop for NoEcho {
-    fn drop(&mut self) {
-        // SAFETY: restores the settings read in `on_stdin`.
-        unsafe {
-            libc::tcsetattr(0, libc::TCSANOW, &self.0);
-        }
+        Mode::set(|t| t.c_lflag &= !libc::ECHO).map(|m| NoEcho { _mode: m })
     }
 }
