@@ -1,10 +1,10 @@
 //! The viewer pane (`peek viewer`): follows the source pane's state file, builds each item's page, renders it in
 //! the hidden WebKit view and shows it as Kitty tiles below a one-row top bar. Everything runs on the main queue;
 //! an input thread and a state thread only post work to it.
-use super::render::{after, Renderer};
 use crate::base::geom::{self, Viewport};
 use crate::base::input::{self, Gesture, Input, Key, Mouse, MouseKind};
 use crate::base::model::{self, Action, Item, Mode, SelOp, ViewState};
+use crate::base::platform::{MainLoop, Payload, Platform, Sink};
 use crate::base::{ansi, text};
 use crate::core::choices::{self, Choices};
 use crate::core::document::Document;
@@ -17,28 +17,30 @@ use crate::core::selection::Selection;
 use crate::core::theme_state::ThemeState;
 use crate::core::tiles::Tiles;
 use crate::core::FIRST_ROW;
+use crate::driver::web;
 use crate::services::fetch::{self, Endpoints};
 use crate::services::overlay::{self, StripView};
 use crate::services::page::{self, Doc, PageOptions};
 use crate::services::theme;
 use crate::services::{herdr, script, state, widgets};
 use crate::unix::tty;
-use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen};
+use std::any::Any;
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 const BAR_ROW: u16 = 1;
 const NOTCH: i64 = 3;
 
 struct Viewer {
-    r: Renderer,
+    /// The platform's adapters (`base::platform`), built by `run`.
+    p: Platform,
     /// The pane, the device pixel ratio, the page zoom, the document's height and the row at the view's top.
     vp: Viewport,
     /// The shown item, its view and title, and its loads.
@@ -58,12 +60,30 @@ struct Viewer {
     theme: ThemeState,
     history: History,
     choices: Choices,
-    watcher: Option<crate::portable::watch::Watcher>,
+    /// The shown file's change events (`FileWatch`); dropping the guard stops them.
+    watcher: Option<Box<dyn Any>>,
     log: Option<File>,
 }
 
 thread_local! { static V: RefCell<Option<Viewer>> = const { RefCell::new(None) }; }
 static START: OnceLock<Instant> = OnceLock::new();
+
+thread_local! {
+    /// The platform's main loop, for `after`: callable inside `with` too.
+    static MAIN: RefCell<Option<Rc<dyn MainLoop>>> = const { RefCell::new(None) };
+}
+
+/// Run `f` on the main loop after `ms` milliseconds.
+fn after(ms: u64, f: impl FnOnce() + 'static) {
+    let main = MAIN.with(|m| m.borrow().clone()).expect("the main loop");
+    main.after(ms, Box::new(f));
+}
+
+/// Run `js` in the web view and hand its result to `done`.
+fn eval(js: &str, done: impl FnOnce(Option<String>) + 'static) {
+    let web = with(|v| v.p.web.clone());
+    web.eval(js, Box::new(done));
+}
 static ORIG: OnceLock<libc::termios> = OnceLock::new();
 static WINCH: AtomicBool = AtomicBool::new(false);
 
@@ -96,10 +116,9 @@ fn log(mut v: serde_json::Value) {
 pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
     START.get_or_init(Instant::now);
     let mtm = MainThreadMarker::new().ok_or_else(|| io::Error::other("the viewer must run on the main thread"))?;
-    let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    let dpr = NSScreen::mainScreen(mtm).map(|s| s.backingScaleFactor()).unwrap_or(2.0);
-    let dark = app.effectiveAppearance().name().to_string().contains("Dark");
+    let p = platform(mtm);
+    MAIN.with(|m| *m.borrow_mut() = Some(p.main.clone()));
+    let sys = p.system.values();
     let base = session_base(source);
     // Timings and errors go to `$PEEK_LOG`, else to `viewer.log` in the session folder (started fresh each run).
     let log = match std::env::var_os("PEEK_LOG") {
@@ -108,28 +127,27 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
     };
     V.with(|v| {
         *v.borrow_mut() = Some(Viewer {
-            r: Renderer::new(mtm),
-            vp: Viewport { g: tty::geometry(), dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 },
+            vp: Viewport { g: tty::geometry(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 },
             doc: Document::new(base),
             tiles: Tiles::default(),
             gate: Gate::default(),
-            pointer: Pointer::new(NSEvent::doubleClickInterval() * 1000.0),
+            pointer: Pointer::new(sys.double_click_ms),
             sel: Selection::default(),
             last: LastRow::default(),
             row1: Row1State::default(),
-            theme: ThemeState::new(dark),
+            theme: ThemeState::new(sys.dark),
             history: History::default(),
             choices: Choices::default(),
             watcher: None,
             log,
+            p,
         })
     });
     terminal_on();
     ask_terminal(|| {});
     apply_geometry();
     draw_bar();
-    let zoom = with(|v| v.vp.zoom);
-    with(|v| v.r.set_zoom(zoom));
+    with(|v| v.p.web.set_zoom(v.vp.zoom));
     match path {
         Some(p) => open(Item { label: p.display().to_string(), path: Some(p.to_path_buf()), url: None, line: None }, Mode::Rendered, None),
         None => {
@@ -138,8 +156,29 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
         }
     }
     read_input();
-    app.run();
+    let main = with(|v| v.p.main.clone());
+    main.run();
     Ok(())
+}
+
+/// The macOS platform: WebKit, the main dispatch queue, AppKit's values, the pasteboard, the Keychain, `notify`, the
+/// opener and POSIX shared memory. The application is made first (`MacLoop::new`), before AppKit is asked for values.
+fn platform(mtm: MainThreadMarker) -> Platform {
+    use super::{clipboard::Pasteboard, keychain::Keychain, main_loop::MacLoop, system::MacSystem, webview::MacWebView};
+    use crate::portable::{opener::CommandOpener, watch::NotifyWatch};
+    use crate::unix::shm::ShmTransport;
+    let main = Rc::new(MacLoop::new(mtm));
+    let images: Rc<dyn crate::base::platform::ImageTransport> = Rc::new(ShmTransport::new());
+    Platform {
+        web: Rc::new(MacWebView::new(mtm, images.clone())),
+        main,
+        system: Rc::new(MacSystem::new(mtm)),
+        clipboard: Rc::new(Pasteboard),
+        tokens: Arc::new(Keychain),
+        watch: Rc::new(NotifyWatch),
+        opener: Arc::new(CommandOpener::from_env()),
+        images,
+    }
 }
 
 /// The session folder (`/tmp/peek-<uid>/<project>/<session>`) for the source pane, or a private folder under the
@@ -188,7 +227,7 @@ fn apply_geometry() {
     with(|v| {
         v.vp.g = g;
         let (w, h) = v.vp.frame_pt();
-        v.r.set_frame(w, h);
+        v.p.web.set_frame(w, h);
     });
     log(serde_json::json!({"ev": "measure", "cols": g.cols, "rows": g.rows, "cell": [g.cell_w, g.cell_h]}));
 }
@@ -230,16 +269,17 @@ fn ask_terminal(then: impl FnOnce() + 'static) {
     let id = with(|v| v.theme.ask(Box::new(then)));
     let Some(id) = id else { return };
     out(&ansi::color_query());
+    let post = with(|v| v.p.main.poster());
     std::thread::spawn(move || {
         let t0 = now_ms();
         let fonts = theme::read_code_fonts();
         let ms = now_ms() - t0;
-        DispatchQueue::main().exec_async(move || {
+        post(Box::new(move || {
             log(serde_json::json!({"ev": "fonts", "id": id, "ms": ms, "fonts": fonts}));
             // Read after the deadline: the theme built without them takes them now, so later pages show them.
             with(|v| v.theme.fonts(id, fonts));
             finish_asking(None);
-        });
+        }));
     });
     after(300, move || finish_asking(Some(id)));
 }
@@ -328,12 +368,15 @@ fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
     if let Some(path) = item.path.clone() {
         let opts = with(|v| page_options(v, item.line));
         let built = page::build(&Doc::File(path.clone()), &opts);
-        let watched = path.clone();
-        let w = crate::portable::watch::watch(&path, move || {
-            let p = watched.clone();
-            DispatchQueue::main().exec_async(move || file_changed(&p));
-        });
-        with(|v| v.watcher = w.ok());
+        let (watched, post, watch) = (path.clone(), with(|v| v.p.main.poster()), with(|v| v.p.watch.clone()));
+        let w = watch.watch(
+            &path,
+            Box::new(move || {
+                let p = watched.clone();
+                post(Box::new(move || file_changed(&p)));
+            }),
+        );
+        with(|v| v.watcher = Some(w));
         return match built {
             Ok(html) => load_page(html),
             Err(e) => message(&[format!("Cannot show {}: {e}", path.display())]),
@@ -349,13 +392,14 @@ fn fetch_link(url: String, fresh: bool) {
     let cache = fetch::cache::links_dir();
     // the open the fetch is for: a later open or the list, asked for before it is done, makes it stale
     let token = with(|v| v.doc.asked);
+    let (tokens, post) = with(|v| (v.p.tokens.clone(), v.p.main.poster()));
     std::thread::spawn(move || {
         let t = model::classify(&url);
-        let fetched = match fetch::fetch(&t, &super::keychain::Keychain, &cache, fresh, &Endpoints::default()) {
+        let fetched = match fetch::fetch(&t, &*tokens, &cache, fresh, &Endpoints::default()) {
             Ok(f) => f,
             Err(e) => fetch::error_page(&e, &t),
         };
-        DispatchQueue::main().exec_async(move || {
+        post(Box::new(move || {
             if with(|v| v.doc.asked != token) {
                 return;
             }
@@ -367,7 +411,7 @@ fn fetch_link(url: String, fresh: bool) {
                 Ok(html) => load_page(html),
                 Err(e) => message(&[format!("Cannot show {url}: {e}")]),
             }
-        });
+        }));
     });
 }
 
@@ -385,8 +429,8 @@ fn load_page(html: String) {
         let _ = std::fs::remove_file(old);
     }
     let t0 = now_ms();
-    let r = with(|v| v.r.clone());
-    r.load(&page::page_url(&file, marker), marker, move |res| match res {
+    let p = with(|v| v.p.clone());
+    web::load_and_wait(&p, &page::page_url(&file, marker), marker, move |res| match res {
         Ok(info) => {
             if with(|v| v.doc.marker != marker) {
                 return;
@@ -431,8 +475,7 @@ fn watch_images(marker: u64, tries: u32, had_pending: bool) {
     if tries > 40 || with(|v| v.doc.marker != marker) {
         return;
     }
-    let r = with(|v| v.r.clone());
-    r.eval(&script::images_pending(), move |s| {
+    eval(&script::images_pending(), move |s| {
         let pending: u64 = script::decode(s).unwrap_or(0);
         if pending > 0 {
             return after(250, move || watch_images(marker, tries + 1, true));
@@ -525,36 +568,39 @@ fn draw(t_key: f64) {
 
 /// Capture tile `tile` of the current layout and transmit it; `done(ok)` afterwards.
 fn capture(tile: u64, done: impl FnOnce(bool) + 'static) {
-    let (r, generation, top_css, w, h, bg, name) = with(|v| {
-        v.tiles.shm_seq += 1;
+    let (p, generation, top_css, w, h, bg) = with(|v| {
         (
-            v.r.clone(),
+            v.p.clone(),
             v.tiles.generation,
             v.vp.tile_top_css(tile),
             v.vp.width_px(),
             v.vp.tile_rows() * v.vp.g.cell_h,
             background(v),
-            format!("/pk{}_{}", std::process::id(), v.tiles.shm_seq),
         )
     });
     let t0 = now_ms();
-    r.capture(top_css, w, h, bg, name.clone(), move |res| {
+    let images = p.images.clone();
+    web::capture_band(&p, top_css, None, (w, h), bg, Sink::Tile, move |res| {
         let current = with(|v| v.tiles.generation == generation);
+        let id = geom::image_id(generation, tile);
         let ok = match res {
-            Ok(()) if current => {
-                out(&ansi::transmit_shm(geom::image_id(generation, tile), &name, w, h));
+            Some(Payload::Shm { name, w, h }) if current => {
+                out(&ansi::transmit_shm(id, &name, w, h));
                 with(|v| v.tiles.ready.insert(tile));
                 true
             }
-            Ok(()) => {
+            Some(Payload::Rgba { w, h, bytes }) if current => {
+                out(&ansi::transmit_direct(id, w, h, &bytes));
+                with(|v| v.tiles.ready.insert(tile));
+                true
+            }
+            Some(payload) => {
                 // A newer layout replaced this one while capturing: the terminal never reads it, so free it.
-                if let Ok(c) = std::ffi::CString::new(name.clone()) {
-                    unsafe { libc::shm_unlink(c.as_ptr()) };
-                }
+                images.discard(&payload);
                 false
             }
-            Err(e) => {
-                log(serde_json::json!({"ev": "error", "what": "capture", "error": e}));
+            None => {
+                log(serde_json::json!({"ev": "error", "what": "capture", "error": "snapshot failed"}));
                 false
             }
         };
@@ -651,27 +697,27 @@ fn start_relayout(req: RelayoutReq) {
         release();
         return next_job();
     }
-    let (r, top_css, fallback, marker) = with(|v| {
+    let (top_css, fallback, marker) = with(|v| {
         // the page is still at the old size and zoom while the anchor is read
         let top_css = v.vp.rows_to_css(v.vp.view_top);
         let fallback = match req.resize {
             true => Fallback::Scale { top: v.vp.view_top, rows: v.vp.doc_rows() },
             false => Fallback::Keep,
         };
-        (v.r.clone(), top_css, fallback, v.doc.marker)
+        (top_css, fallback, v.doc.marker)
     });
     let t0 = now_ms();
-    r.eval(&script::scroll_anchor(top_css), move |anchor| {
+    eval(&script::scroll_anchor(top_css), move |anchor| {
         if req.resize {
             apply_geometry();
         }
-        let (r, inner) = with(|v| {
+        let (p, inner) = with(|v| {
             // until now every conversion used the zoom the page still had
             apply_zoom(v, req);
             // with page zoom the page's own width is the frame width divided by the zoom
-            (v.r.clone(), v.vp.inner_width())
+            (v.p.clone(), v.vp.inner_width())
         });
-        r.wait_width(inner, move |doc_h| {
+        web::wait_width(&p, inner, move |doc_h| {
             if relayout_stale(marker) {
                 return;
             }
@@ -685,7 +731,7 @@ fn start_relayout(req: RelayoutReq) {
 /// only place either changes after start-up.
 fn apply_zoom(v: &mut Viewer, req: RelayoutReq) {
     if let Some(z) = req.apply_zoom(&mut v.vp) {
-        v.r.set_zoom(z);
+        v.p.web.set_zoom(z);
     }
 }
 
@@ -778,9 +824,8 @@ fn row_act(action: Action) {
 /// Run the find query again and move to the current match; highlights change the page, so tiles are recaptured.
 fn run_find() {
     let Some((q, index)) = with(|v| v.row1.find().map(|f| (f.q.clone(), f.index))) else { return };
-    let r = with(|v| v.r.clone());
     let t0 = now_ms();
-    r.eval(&script::find(&q, index), move |s| {
+    eval(&script::find(&q, index), move |s| {
         let (count, index, y) = script::decode::<script::FindReply>(s).map_or((0, 0, -1.0), |r| (r.0, r.1, r.2));
         with(|w| {
             if let Some(f) = w.row1.find_mut() {
@@ -812,8 +857,7 @@ fn run_find() {
 fn close_find() {
     with(|v| v.row1.close_find());
     draw_bar();
-    let r = with(|v| v.r.clone());
-    r.eval(&script::find_clear(), |_| {
+    eval(&script::find_clear(), |_| {
         invalidate();
         draw_bar();
         draw(now_ms());
@@ -837,8 +881,7 @@ fn zoom(f: impl FnOnce(u32) -> u32) {
 /// The end of a re-layout (a resize or a zoom; the page has its new width): put the anchored element back at the top
 /// (else as `fallback` says), drop the tiles and draw.
 fn relayout(anchor: Option<String>, fallback: Fallback, marker: u64, t0: f64) {
-    let r = with(|v| v.r.clone());
-    r.eval(&script::restore(anchor.as_deref().unwrap_or("null")), move |y| {
+    eval(&script::restore(anchor.as_deref().unwrap_or("null")), move |y| {
         if relayout_stale(marker) {
             return;
         }
@@ -890,30 +933,31 @@ fn start_shot() {
         release();
         return next_job();
     }
-    let (r, top_css, h_css, doc) = with(|v| {
+    let (top_css, h_css, doc) = with(|v| {
         let doc = v.doc.file_name("");
-        (v.r.clone(), v.vp.rows_to_css(v.vp.view_top), v.vp.rows_to_css(view_rows(v) as u64), doc)
+        (v.vp.rows_to_css(v.vp.view_top), v.vp.rows_to_css(view_rows(v) as u64), doc)
     });
-    r.eval(&script::top_source_line(top_css), move |line| {
+    eval(&script::top_source_line(top_css), move |line| {
         let line = script::decode::<Option<String>>(line).flatten();
         let stamp = timestamp();
         let name = match line {
             Some(n) => format!("{stamp}-{doc}-L{n}.png"),
             None => format!("{stamp}-{doc}.png"),
         };
-        let (r, path) = with(|v| (v.r.clone(), v.doc.base.join("screenshots").join(name.replace('/', "_"))));
+        let (p, path) = with(|v| (v.p.clone(), v.doc.base.join("screenshots").join(name.replace('/', "_"))));
         let shown = path.clone();
-        r.snapshot_png(top_css, h_css, path, move |res| {
+        let (clipboard, bg) = (p.clipboard.clone(), with(|v| background(v)));
+        web::capture_band(&p, top_css, Some(h_css), (0, 0), bg, Sink::Png(path), move |res| {
             release();
             match res {
-                Ok(()) => {
-                    let copied = super::clipboard::copy_png(&shown).is_ok();
+                Some(_) => {
+                    let copied = clipboard.copy_png(&shown);
                     let (head, tail) = ("\u{25cf} Screenshot saved to ", if copied { " \u{b7} copied to clipboard" } else { "" });
                     let room = with(|v| v.vp.g.cols as usize).saturating_sub(2 + text::display_width(head) + text::display_width(tail));
                     toast(format!("{head}{}{tail}", text::shorten_path(&shown.to_string_lossy(), room)));
                     log(serde_json::json!({"ev": "screenshot", "path": shown}));
                 }
-                Err(e) => toast(format!("\u{2715} Screenshot failed: {e}")),
+                None => toast("\u{2715} Screenshot failed".into()),
             }
             next_job();
         });
@@ -955,10 +999,8 @@ fn row_back_to_page() {
 
 /// `YYYYMMDD-HHMMSS` in local time.
 fn timestamp() -> String {
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&now, &mut tm) };
-    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+    let t = with(|v| v.p.system.local_time());
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second)
 }
 
 /// A local document: its page with absolute references under `browser/`, opened in the default browser. A link:
@@ -1001,14 +1043,14 @@ fn next_job() {
             return None;
         }
         let j = v.pointer.next().expect("a job waits");
-        Some((v.r.clone(), v.doc.marker, j))
+        Some((v.doc.marker, j))
     });
-    let Some((r, marker, j)) = next else { return };
+    let Some((marker, j)) = next else { return };
     let js = match j {
         Job::Hover { x, y } | Job::Click { x, y } => script::hit(x, y),
         Job::Sel(op) => script::selection(op),
     };
-    r.eval(&js, move |reply| {
+    eval(&js, move |reply| {
         // done with the view: what waited for the lock starts
         release();
         // a reply about a page that has been replaced since is dropped
@@ -1051,11 +1093,11 @@ fn selected(op: SelOp, reply: Option<String>) {
             // null without a selection, "" for an empty one: nothing to copy then
             let text = script::decode::<Option<String>>(reply).flatten();
             let Some(text) = text.filter(|t| !t.is_empty()) else { return };
-            let copied = super::clipboard::copy_text(&text);
-            log(serde_json::json!({"ev": "copy", "chars": text.chars().count(), "ok": copied.is_ok()}));
+            let copied = with(|v| v.p.clipboard.clone()).copy_text(&text);
+            log(serde_json::json!({"ev": "copy", "chars": text.chars().count(), "ok": copied}));
             match copied {
-                Ok(()) => toast_for("\u{25cf} Copied to clipboard".into(), 2000),
-                Err(e) => toast_for(format!("\u{2715} Copy failed: {e}"), 2000),
+                true => toast_for("\u{25cf} Copied to clipboard".into(), 2000),
+                false => toast_for("\u{2715} Copy failed".into(), 2000),
             }
         }
     }
@@ -1120,8 +1162,7 @@ fn follow(href: &str) {
 
 /// Scroll to the element with id `frag` in the shown page.
 fn scroll_to_anchor(frag: &str) {
-    let r = with(|v| v.r.clone());
-    r.eval(&script::element_top(&text::percent_decode(frag)), |y| {
+    eval(&script::element_top(&text::percent_decode(frag)), |y| {
         if let Some(y) = script::decode::<f64>(y).filter(|y| *y >= 0.0) {
             with(|v| v.vp.view_top = v.vp.row_at(y));
             draw(now_ms());
@@ -1319,7 +1360,8 @@ fn pointer(m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
 /// Raw input on a thread of its own; parsed input goes to the main queue. A lone escape that stays alone for
 /// 30 ms is the Esc key.
 fn read_input() {
-    std::thread::spawn(|| {
+    let post = with(|v| v.p.main.poster());
+    std::thread::spawn(move || {
         let mut stdin = io::stdin();
         let mut pending: Vec<u8> = Vec::new();
         let mut buf = [0u8; 4096];
@@ -1329,12 +1371,12 @@ fn read_input() {
             let mut pfd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
             let ready = unsafe { libc::poll(&mut pfd, 1, 30) };
             if WINCH.swap(false, Ordering::SeqCst) {
-                DispatchQueue::main().exec_async(resized);
+                post(Box::new(resized));
             }
             let mut inputs = Vec::new();
             if ready > 0 {
                 match stdin.read(&mut buf) {
-                    Ok(0) | Err(_) => DispatchQueue::main().exec_async(|| quit()),
+                    Ok(0) | Err(_) => post(Box::new(|| quit())),
                     Ok(n) => pending.extend_from_slice(&buf[..n]),
                 }
                 let (got, used) = input::parse(&pending);
@@ -1362,7 +1404,7 @@ fn read_input() {
                 continue;
             }
             let t = now_ms();
-            DispatchQueue::main().exec_async(move || {
+            post(Box::new(move || {
                 for input in inputs {
                     match input {
                         Input::Key(k) => on_key(k, t),
@@ -1372,7 +1414,7 @@ fn read_input() {
                         Input::Attributes => on_attributes(),
                     }
                 }
-            });
+            }));
         }
     });
 }
@@ -1380,6 +1422,7 @@ fn read_input() {
 /// Watch the source pane's state file and act on each new `seq`. Its modification time is checked every 30 ms
 /// (a click should show at once) and the file is read only when that changes.
 fn follow_state(source: String) {
+    let post = with(|v| v.p.main.poster());
     std::thread::spawn(move || {
         let path = state::state_file(&source, ".json");
         let mut last: Option<u128> = None;
@@ -1395,7 +1438,7 @@ fn follow_state(source: String) {
                 if last != Some(st.seq) {
                     let first = last.is_none();
                     last = Some(st.seq);
-                    DispatchQueue::main().exec_async(move || on_state(st, first));
+                    post(Box::new(move || on_state(st, first)));
                 }
             }
             std::thread::sleep(Duration::from_millis(30));

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// Files that count as the entry layer for now, and the task that ends the exception.
-const EXCEPTIONS: &[(&str, &str)] = &[("mac/viewer.rs", "until Task 12"), ("mac/render.rs", "until Task 8")];
+const EXCEPTIONS: &[(&str, &str)] = &[("mac/viewer.rs", "until Task 12")];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layer {
@@ -130,6 +130,8 @@ fn violations(rel: &str, source: &str) -> Vec<String> {
         for target in targets {
             let allowed = match (from, module_layer(&target)) {
                 (_, None) => false,
+                // the driver is neutral: it reaches the platform through `base::platform`'s traits only
+                (_, Some(Layer::Adapter(_))) if rel.starts_with("driver/") => false,
                 (Layer::Adapter(own), Some(to)) => to == Layer::Ranked(1) || to == Layer::Adapter(own),
                 (Layer::Ranked(n), Some(Layer::Ranked(m))) => m <= n,
                 (Layer::Ranked(n), Some(Layer::Adapter(_))) => n == 4,
@@ -188,13 +190,17 @@ fn layer_map_covers_every_source_file() {
 #[test]
 fn the_adapter_folders_are_scanned() {
     let (_, files) = src();
-    for dir in ["mac/", "unix/", "portable/"] {
+    for dir in ["mac/", "unix/", "portable/", "driver/"] {
         assert!(files.iter().any(|f| f.starts_with(dir)), "no source file under src/{dir}");
     }
     // a portable adapter imports only `base` and its own folder
     assert_eq!(violations("portable/sample.rs", "use crate::services::state;").len(), 1);
     assert_eq!(violations("portable/sample.rs", "use crate::unix::tty;").len(), 1);
     assert_eq!(violations("portable/sample.rs", "use crate::base::platform::Opener;"), Vec::<String>::new());
+    // the driver ranks with the entry points but imports no adapter
+    assert_eq!(violations("driver/sample.rs", "use crate::mac::webview::MacWebView;").len(), 1);
+    assert_eq!(violations("driver/sample.rs", "use crate::unix::shm;").len(), 1);
+    assert_eq!(violations("driver/sample.rs", "use crate::{base::platform::WebView, services::script};"), Vec::<String>::new());
 }
 
 #[test]

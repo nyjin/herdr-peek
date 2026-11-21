@@ -9,6 +9,7 @@
 pub mod base;
 pub mod cli;
 pub mod core;
+pub mod driver;
 pub mod portable;
 pub mod services;
 

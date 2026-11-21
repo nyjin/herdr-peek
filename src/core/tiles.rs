@@ -13,8 +13,6 @@ pub struct Tiles {
     pub placed: HashSet<u32>,
     /// A draw was asked for while one could not run: draw again when it can.
     pub dirty: bool,
-    /// The last shared memory object's number, for unique names.
-    pub shm_seq: u64,
 }
 
 /// What a draw does: capture the first missing tile of the view (and draw again after), or place every tile the

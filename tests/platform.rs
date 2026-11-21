@@ -56,10 +56,58 @@ fn try_lock_is_exclusive_and_the_socket_check_needs_a_listener() {
     assert!(first.is_some(), "a free lock is taken (its folder made)");
     assert!(try_lock(&path).unwrap().is_none(), "held: the second try gets nothing");
     drop(first);
-    assert!(try_lock(&path).unwrap().is_some());
+    // released with its descriptor; a child another test forks at that moment holds a copy until it execs (the
+    // descriptor is close-on-exec), so give it a moment
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while try_lock(&path).unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the lock is free once its holder lets go");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let sock = dir.path().join("herdr.sock");
     assert!(!socket::answers(&sock));
     let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     assert!(socket::answers(&sock));
     assert!(!socket::answers(Path::new("/nonexistent/herdr.sock")));
+}
+
+#[cfg(unix)]
+#[test]
+fn shm_stash_and_discard() {
+    use peek::base::platform::{ImageTransport, Payload};
+    use peek::unix::shm::ShmTransport;
+    use std::ffi::CString;
+    let shm = ShmTransport::new();
+    let payload = shm
+        .stash(4, 2, &mut |buf: &mut [u8]| {
+            assert_eq!(buf.len(), 4 * 2 * 4, "w x h RGBA");
+            for (i, b) in buf.iter_mut().enumerate() {
+                *b = i as u8;
+            }
+        })
+        .expect("stashed");
+    let Payload::Shm { name, w, h } = &payload else { panic!("a POSIX shm payload") };
+    assert_eq!((*w, *h), (4, 2));
+    assert!(name.starts_with(&format!("/pk{}_", std::process::id())), "{name}");
+    // the terminal would open it by name and read the pixels
+    let c = CString::new(name.as_str()).unwrap();
+    // SAFETY: open, map, read and unmap a 32-byte object this test made.
+    let read = unsafe {
+        let fd = libc::shm_open(c.as_ptr(), libc::O_RDONLY, 0);
+        assert!(fd >= 0, "the object exists");
+        let p = libc::mmap(std::ptr::null_mut(), 32, libc::PROT_READ, libc::MAP_SHARED, fd, 0);
+        libc::close(fd);
+        assert_ne!(p, libc::MAP_FAILED);
+        let bytes = std::slice::from_raw_parts(p as *const u8, 32).to_vec();
+        libc::munmap(p, 32);
+        bytes
+    };
+    assert_eq!(read, (0..32u8).collect::<Vec<_>>());
+    // each stash has its own name
+    let second = shm.stash(1, 1, &mut |_| {}).unwrap();
+    assert_ne!(&second, &payload);
+    shm.discard(&payload);
+    shm.discard(&second);
+    // SAFETY: shm_open of a name that should be gone.
+    let gone = unsafe { libc::shm_open(c.as_ptr(), libc::O_RDONLY, 0) };
+    assert!(gone < 0, "discard unlinks the object");
 }

@@ -1,12 +1,104 @@
-//! What peek needs from the platform, as traits a platform module implements: the system clipboard, the token
-//! store, file change events and the opener.
+//! What peek needs from the platform, as traits an adapter implements (`mac/`, `unix/`, `portable/`), held together
+//! in one `Platform` of trait objects: the web view, the main loop, system values, the clipboard, the token store,
+//! file change events, the opener and the image transport.
 //!
 //! peek is also meant to run under WSL2 (herdr and peek in WSL, shown in WezTerm on Windows), so no trait assumes
 //! what only a native desktop has: a clipboard change counter (an adapter without one derives it by comparing the
 //! contents), a running keyring, or an `open` that reaches the user's browser (`$PEEK_OPEN` names another).
 use std::any::Any;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Where a snapshot's pixels go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sink {
+    /// A tile image for the terminal, through the `ImageTransport`.
+    Tile,
+    /// A PNG file at this path (screen pixels).
+    Png(PathBuf),
+}
+
+/// A snapshot's result, or pixels stashed for the terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Payload {
+    /// In POSIX shared memory under `name`: `ansi::transmit_shm` sends it (the terminal reads and unlinks it).
+    Shm { name: String, w: u32, h: u32 },
+    /// In memory, for `ansi::transmit_direct` where there is no shared memory.
+    Rgba { w: u32, h: u32, bytes: Vec<u8> },
+    Png(PathBuf),
+}
+
+/// The hidden web view pages are rendered in. Main thread only; every answer comes back through a callback on the
+/// main loop.
+pub trait WebView {
+    /// Load the page at `url` (a `file://` URL). Readiness is the page's own to report (`driver::web` polls it).
+    fn load(&self, url: &str);
+    /// Run `js`, which evaluates to a string, and hand its result to `done` (`None` on an error).
+    fn eval(&self, js: &str, done: Box<dyn FnOnce(Option<String>)>);
+    /// Size the view in points: `w_pt` wide and a tile (`h_pt`) tall, plus `geom::slack` of its page zoom.
+    fn set_frame(&self, w_pt: f64, h_pt: f64);
+    /// Set the page zoom in percent; the tile the view holds stays as tall, and the slack follows the zoom.
+    fn set_zoom(&self, pct: u32);
+    /// The view's size in points, the slack included.
+    fn frame(&self) -> (f64, f64);
+    /// The page zoom (1.0 is 100 %).
+    fn zoom(&self) -> f64;
+    /// Snapshot `rect_pt` (`[x, y, w, h]` in view points, inside the frame; an adapter that cannot snapshot a
+    /// rectangle crops the visible area) into `sink`. For a tile, `out_px` is the tile's size: the band fills its top
+    /// rows (`geom::image_rows`, from the band's height and the view's tile height) and `bg` the rest. `done` gets the
+    /// payload, or `None` when the snapshot failed; it is called once whatever happens.
+    fn snapshot(&self, rect_pt: [f64; 4], out_px: (u32, u32), bg: [u8; 3], sink: Sink, done: Box<dyn FnOnce(Option<Payload>)>);
+}
+
+/// Posts work to the main loop from any thread (`MainLoop::poster`).
+pub type Poster = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+/// The loop everything runs on: viewer state, the web view and the terminal output live on its thread.
+pub trait MainLoop {
+    fn post(&self, f: Box<dyn FnOnce() + Send>);
+    /// Run `f` on the loop after `ms` milliseconds; called on the loop's thread.
+    fn after(&self, ms: u64, f: Box<dyn FnOnce()>);
+    /// Run the loop; does not return.
+    fn run(&self);
+    /// A handle other threads post with (the input, state, fetch and font threads, file events).
+    fn poster(&self) -> Poster;
+}
+
+/// What the system says at start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SystemValues {
+    /// Device pixels per point of the main screen.
+    pub dpr: f64,
+    /// The system's appearance is dark: the page theme when the terminal does not answer with its background.
+    pub dark: bool,
+    pub double_click_ms: f64,
+}
+
+/// The local wall-clock time, for file names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+pub trait System {
+    fn values(&self) -> SystemValues;
+    fn local_time(&self) -> LocalTime;
+}
+
+/// Pixels stashed under a name for the terminal to read, and freed when the terminal will not.
+pub trait ImageTransport {
+    /// A `w` x `h` RGBA buffer that `fill` draws into, stashed; `None` when it could not be made.
+    fn stash(&self, w: u32, h: u32, fill: &mut dyn FnMut(&mut [u8])) -> Option<Payload>;
+    /// Free a payload the terminal was never sent.
+    fn discard(&self, payload: &Payload);
+}
 
 /// The system clipboard as the watcher sees it.
 pub trait Clipboard {
@@ -18,6 +110,10 @@ pub trait Clipboard {
     fn from_peek(&self) -> bool {
         false
     }
+    /// Put `text` on the clipboard as plain text, marked as peek's own copy (`PEEK_COPY_TYPE`); false when refused.
+    fn copy_text(&self, text: &str) -> bool;
+    /// Put the PNG at `path` on the clipboard; false when it could not be read or was refused.
+    fn copy_png(&self, path: &Path) -> bool;
 }
 
 /// The private pasteboard type peek's own copies carry, next to the text. herdr's next copy clears it, as any write
@@ -42,4 +138,19 @@ pub trait Opener {
     /// `$PEEK_OPEN` first (split on whitespace, the target appended), else the system's opener; waits for the
     /// command (`open` and `xdg-open` hand the target over and exit).
     fn open(&self, target: &str) -> io::Result<()>;
+}
+
+/// The platform, as the entry point builds it. Trait objects, no generics. The adapters that threads other than the
+/// main one use are `Arc` and `Send + Sync`: the token store (the link fetch's thread) and the opener (run off the
+/// main thread so it never holds the loop up); threads post to the loop through `MainLoop::poster`.
+#[derive(Clone)]
+pub struct Platform {
+    pub web: Rc<dyn WebView>,
+    pub main: Rc<dyn MainLoop>,
+    pub system: Rc<dyn System>,
+    pub clipboard: Rc<dyn Clipboard>,
+    pub tokens: Arc<dyn TokenStore + Send + Sync>,
+    pub watch: Rc<dyn FileWatch>,
+    pub opener: Arc<dyn Opener + Send + Sync>,
+    pub images: Rc<dyn ImageTransport>,
 }

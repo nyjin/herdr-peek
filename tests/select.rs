@@ -214,6 +214,14 @@ impl Clipboard for FakeClipboard {
     fn from_peek(&self) -> bool {
         self.peek.get()
     }
+
+    fn copy_text(&self, _: &str) -> bool {
+        false
+    }
+
+    fn copy_png(&self, _: &std::path::Path) -> bool {
+        false
+    }
 }
 
 #[test]
