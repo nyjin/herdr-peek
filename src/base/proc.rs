@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 /// `cmd.output()` that gives up (and kills the process) after `timeout`. Used for herdr, git and Ghostty.
+#[cfg(unix)]
 pub fn output_within(cmd: &mut Command, timeout: Duration) -> io::Result<Output> {
     let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let pid = child.id() as libc::pid_t;
