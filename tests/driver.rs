@@ -1,11 +1,13 @@
-//! `driver::web` over fake adapters: failures reach the caller with their cause (Task 8 ruling B), and the band a
-//! capture asks for comes from the view's frame and zoom at the scroll reply.
+//! The driver over fake adapters. `driver::web`: failures reach the caller with their cause (Task 8 ruling B), and
+//! the band a capture asks for comes from the view's frame and zoom at the scroll reply. `driver::execute`: effects
+//! run in order, and what comes back is posted as events.
 use peek::base::geom::{self, Geometry};
 use peek::base::platform::{
     Clipboard, FileWatch, ImageTransport, LocalTime, MainLoop, Opener, Payload, Platform, Poster, Sink, System,
     SystemValues, TokenStore, Tty, WebView,
 };
-use peek::driver::web;
+use peek::core::{Call, Effect, Event, Reply, Timer};
+use peek::driver::{self, web};
 use std::any::Any;
 use std::cell::RefCell;
 use std::path::Path;
@@ -61,7 +63,16 @@ impl MainLoop for Loop {
     }
 }
 
-/// The adapters the driver does not touch.
+/// What the terminal was given and what was posted back, in order (`execute`'s test).
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Write(String),
+    Posted(Event),
+}
+
+thread_local! { static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) }; }
+
+/// The adapters the driver does not touch, but for the terminal's writes, which go to `SEEN`.
 struct Unused;
 impl System for Unused {
     fn values(&self) -> SystemValues {
@@ -125,6 +136,9 @@ impl Tty for Unused {
     fn closed(&self) -> bool {
         false
     }
+    fn write(&self, s: &str) {
+        SEEN.with(|seen| seen.borrow_mut().push(Seen::Write(s.into())));
+    }
 }
 impl ImageTransport for Unused {
     fn stash(&self, _: u32, _: u32, _: &mut dyn FnMut(&mut [u8])) -> Result<Payload, String> {
@@ -187,4 +201,27 @@ fn a_failed_snapshot_says_why_and_the_band_comes_from_the_view() {
         assert_eq!(r, Ok(Payload::Png("/shot.png".into())))
     });
     assert_eq!(web.rects.borrow()[0][3], 300.0);
+}
+
+#[test]
+fn execute_runs_effects_in_order_and_posts_what_comes_back() {
+    // the fake view answers every script at once and the fake loop's timers fire at once, so the order is the run's
+    let web = fake("[2,0,300]", Err("unused".into()));
+    let effects = vec![
+        Effect::Write("a".into()),
+        Effect::Call(Call::Quit),
+        Effect::Eval("find()".into(), Reply::FindClear { marker: 3 }),
+        Effect::After(700, Timer::Toast { id: 4 }),
+        Effect::Write("b".into()),
+    ];
+    driver::execute(&platform(web.clone()), effects, |ev| SEEN.with(|seen| seen.borrow_mut().push(Seen::Posted(ev))));
+    let expected = vec![
+        Seen::Write("a".into()),
+        Seen::Posted(Event::Call(Call::Quit)),
+        Seen::Posted(Event::Evaluated(Reply::FindClear { marker: 3 }, Some("[2,0,300]".into()))),
+        Seen::Posted(Event::Timer(Timer::Toast { id: 4 })),
+        Seen::Write("b".into()),
+    ];
+    assert_eq!(SEEN.with(|seen| seen.take()), expected);
+    assert_eq!(web.evals.borrow().as_slice(), ["find()"]);
 }

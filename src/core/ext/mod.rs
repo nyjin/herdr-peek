@@ -1,0 +1,209 @@
+//! `Viewer`'s methods, by concern: here row 1, the last row's toasts and status row, messages in the page area, keys
+//! and the bar's commands; `find` the find row. Each returns the effects that answer it, in order.
+pub mod find;
+
+use super::history::Place;
+use super::row1::Row1;
+use super::{Call, Effect, Reply, Timer, Viewer, FIRST_ROW};
+use crate::base::ansi;
+use crate::base::input::Key;
+use crate::base::model::{Action, Mode};
+use crate::core::last_row::Owner;
+use crate::services::widgets;
+
+/// Lines a key or a wheel notch scrolls.
+pub const NOTCH: i64 = 3;
+/// How long a toast stays on the last row.
+pub const TOAST_MS: u64 = 5000;
+
+fn call(c: Call) -> Effect {
+    Effect::Call(c)
+}
+
+impl Viewer {
+    /// Rows the page shows (`LastRow::view_rows`).
+    pub fn view_rows(&self) -> u32 {
+        self.last.view_rows(&self.vp.g, self.pointer.gestures.held())
+    }
+
+    /// Whether the status row shows: it owns the last row.
+    pub fn status_shown(&self) -> bool {
+        self.last.owner(self.pointer.gestures.held()) == Owner::Status
+    }
+
+    /// Row 1: the find row while finding, the zoom row while `…` is open, else the bar; the cursor stands in the find
+    /// field or is hidden.
+    pub fn draw_bar(&mut self) -> Vec<Effect> {
+        let (source, back) = (self.doc.mode == Mode::Source, !self.history.is_empty());
+        let text = self.row1.render(&self.doc.title, source, back, self.vp.zoom, self.vp.g.cols);
+        vec![Effect::Write(format!("{text}{}", ansi::caret(self.row1.caret)))]
+    }
+
+    /// Clear the page area and say something there (loading, errors, the choice list).
+    pub fn message(&mut self, lines: &[String]) -> Vec<Effect> {
+        let mut s = format!("{}\x1b[{FIRST_ROW};1H\x1b[J", ansi::delete_all());
+        for (n, l) in lines.iter().enumerate() {
+            s.push_str(&format!("\x1b[{};3H{l}", FIRST_ROW as usize + 1 + n));
+        }
+        // `delete_all` took the images with the placements (herdr frees every image left without one, placed or not):
+        // the tiles captured and the selection's strips are gone
+        self.tiles.forget();
+        self.sel.strips.forget();
+        vec![Effect::Write(s)]
+    }
+
+    /// Show `text` on the last row for `TOAST_MS` (the page draws one row shorter meanwhile); a click on it takes it
+    /// away sooner.
+    pub fn toast(&mut self, text: String, now_ms: f64) -> Vec<Effect> {
+        self.toast_for(text, TOAST_MS, now_ms)
+    }
+
+    /// A toast that stands for `ms`.
+    pub fn toast_for(&mut self, text: String, ms: u64, now_ms: f64) -> Vec<Effect> {
+        let id = self.last.show_toast(text);
+        vec![call(Call::Draw(now_ms)), Effect::After(ms, Timer::Toast { id })]
+    }
+
+    /// End the toast (a click on it) and give its row back to the page.
+    pub fn end_toast(&mut self, now_ms: f64) -> Vec<Effect> {
+        self.last.toast = None;
+        self.row_back_to_page(now_ms)
+    }
+
+    /// Clear the last row a toast stood on and draw the page there again.
+    fn row_back_to_page(&mut self, now_ms: f64) -> Vec<Effect> {
+        vec![Effect::Write(ansi::clear_row(self.vp.g.rows)), call(Call::Draw(now_ms))]
+    }
+
+    /// Draw again after the status row came, went or changed (`was_shown`: it showed before); a row the page takes
+    /// back is cleared first, as the page may end above it.
+    pub fn redraw_status(&mut self, was_shown: bool, now_ms: f64) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        if was_shown && !self.status_shown() {
+            fx.push(Effect::Write(format!("{}{}", ansi::clear_row(self.vp.g.rows), ansi::caret(self.row1.caret))));
+        }
+        fx.push(call(Call::Draw(now_ms)));
+        fx
+    }
+
+    /// A script's answer, handed to the method for its kind, which drops it when its epoch has moved on.
+    pub fn replied(&mut self, reply: Reply, answer: Option<String>, now_ms: f64) -> Vec<Effect> {
+        match reply {
+            Reply::Find { marker, t0 } => self.found(marker, t0, answer, now_ms),
+            Reply::FindClear { marker } => self.find_cleared(marker, now_ms),
+        }
+    }
+
+    /// A timer, handed to the method for its kind, which does nothing when its epoch has moved on.
+    pub fn timer(&mut self, timer: Timer, now_ms: f64) -> Vec<Effect> {
+        match timer {
+            Timer::Toast { id } if self.last.end_toast_if(id) => self.row_back_to_page(now_ms),
+            Timer::Toast { .. } => Vec::new(),
+            Timer::FindPaint { marker } => self.find_paint(marker, now_ms),
+        }
+    }
+
+    /// A key's, an item's or a herdr action's action; a row's own (close, the find options and steps) is `row_act`'s.
+    /// Those that wait for something (a reload, an open, a zoom, a screenshot) are still the viewer's.
+    pub fn act(&mut self, action: Action) -> Vec<Effect> {
+        let place = Place::current(&self.doc, &self.vp);
+        match action {
+            // Reload reads the terminal's colours and Ghostty's font again first, even with nothing shown. Its open is
+            // asked for at the press, when there is a page to reload: an open or the list asked for during that wait
+            // makes it stale (decision 8). With nothing shown it asks for no open, so the start-up open still waiting
+            // stays current.
+            Action::Reload => {
+                let token = place.is_some().then(|| self.doc.begin_open());
+                vec![call(Call::Reload { place, token })]
+            }
+            Action::Toggle => place.map_or_else(Vec::new, |p| {
+                let mode = if p.mode == Mode::Rendered { Mode::Source } else { Mode::Rendered };
+                vec![call(Call::Open { item: p.item, mode, keep_top: None })]
+            }),
+            Action::Find => {
+                self.row1.open_find();
+                self.draw_bar()
+            }
+            Action::More => {
+                self.row1.open_more();
+                self.draw_bar()
+            }
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => vec![call(Call::Zoom(action))],
+            Action::Screenshot => vec![call(Call::Screenshot)],
+            Action::Browser => vec![call(Call::Browser)],
+            Action::Back => match self.history.pop() {
+                Some(p) => {
+                    let open = Call::Open { item: p.item, mode: p.mode, keep_top: Some(p.top) };
+                    vec![call(Call::HistoryChanged), call(open)]
+                }
+                None => Vec::new(),
+            },
+            Action::Close | Action::Case | Action::Word | Action::Regex | Action::Prev | Action::Next => Vec::new(),
+        }
+    }
+
+    /// A row's own item or key: the find row's options, steps and close, the zoom row's close; anything else is
+    /// `act`'s.
+    fn row_act(&mut self, action: Action, now_ms: f64) -> Vec<Effect> {
+        match action {
+            Action::Close if self.row1.find().is_some() => self.close_find(),
+            Action::Close => self.close_menu(),
+            Action::Case | Action::Word | Action::Regex => self.find_option(action, now_ms),
+            Action::Prev => self.find_step(-1, now_ms),
+            Action::Next => self.find_step(1, now_ms),
+            other => self.act(other),
+        }
+    }
+
+    /// Leave the zoom row for the bar.
+    fn close_menu(&mut self) -> Vec<Effect> {
+        self.row1.close_more();
+        self.draw_bar()
+    }
+
+    /// A click on item `n` of the row 1 shows now.
+    pub fn row_click(&mut self, n: usize, now_ms: f64) -> Vec<Effect> {
+        let items = self.row1.items(self.doc.mode == Mode::Source, !self.history.is_empty());
+        match items.get(n).map(|i| i.action) {
+            Some(action) => self.row_act(action, now_ms),
+            None => Vec::new(),
+        }
+    }
+
+    /// A key, which came at `t`: the find row's first while it is open, then Esc on the zoom row, then the page's
+    /// keys, then the bar's and the zoom row's as their items name them, then a choice list's digits.
+    pub fn on_key(&mut self, k: Key, t: f64) -> Vec<Effect> {
+        if let Some(fx) = self.on_find_key(&k, t) {
+            return fx;
+        }
+        if k == Key::Esc && self.row1.row == Row1::More {
+            return self.close_menu();
+        }
+        let page = (self.view_rows() as i64 - 2).max(1);
+        match k {
+            Key::Char('q') => vec![call(Call::Quit)],
+            Key::Char('j') | Key::Down => vec![call(Call::Scroll(NOTCH, t))],
+            Key::Char('k') | Key::Up => vec![call(Call::Scroll(-NOTCH, t))],
+            Key::Char(' ') | Key::PageDown => vec![call(Call::Scroll(page, t))],
+            Key::Char('b') | Key::PageUp => vec![call(Call::Scroll(-page, t))],
+            Key::Char('g') | Key::Home => vec![call(Call::Scroll(i64::MIN / 2, t))],
+            Key::Char('G') | Key::End => vec![call(Call::Scroll(i64::MAX / 2, t))],
+            Key::Esc => self.sel.clear_job().map(|clear| vec![call(Call::Job(clear))]).unwrap_or_default(),
+            // `=` is `+` without shift; Backspace goes back as `h` does
+            Key::Char('=') => self.act(Action::ZoomIn),
+            Key::Backspace => self.act(Action::Back),
+            k => {
+                // the bar's and the zoom row's keys, as their items name them (in either view, Back included)
+                let items: Vec<_> = widgets::bar_items(false, true).into_iter().chain(widgets::more_items()).collect();
+                if let Some(action) = widgets::key_action(&items, &k) {
+                    return self.act(action);
+                }
+                let Key::Char(c @ '1'..='9') = k else { return Vec::new() };
+                match self.choices.items.get((c as usize).wrapping_sub('1' as usize)) {
+                    Some(item) => vec![call(Call::Open { item: item.clone(), mode: Mode::Rendered, keep_top: None })],
+                    None => Vec::new(),
+                }
+            }
+        }
+    }
+}

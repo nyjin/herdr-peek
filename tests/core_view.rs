@@ -1,0 +1,257 @@
+//! The viewer's core methods (`core::Viewer`): each test feeds keys, replies or timers and checks the effects and
+//! the state, as `src/mac/viewer.rs` did it at the base of Task 9 (row 1, toasts, keys and find). A `Call` effect is a
+//! viewer function not in core yet.
+use peek::base::ansi;
+use peek::base::geom::{Geometry, Viewport};
+use peek::base::input::Key;
+use peek::base::model::{Action, FindQuery, Item, Mode};
+use peek::core::history::Place;
+use peek::core::row1::Row1;
+use peek::core::{Call, Effect, Reply, Timer, Viewer};
+use peek::services::script;
+use std::path::PathBuf;
+
+const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
+
+fn item(name: &str) -> Item {
+    Item { label: format!("/tmp/{name}"), path: Some(PathBuf::from(format!("/tmp/{name}"))), url: None, line: None }
+}
+
+/// A 120 x 40 pane of 10 x 20 px cells at dpr 2 and page zoom 150 %, showing `notes.md` (page load 1, done at 0 ms),
+/// 4000 CSS px tall, at its top.
+fn shown() -> Viewer {
+    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 4000.0, view_top: 0 };
+    let mut v = Viewer::new(vp, PathBuf::from("/tmp/peek-test"), 500.0, false);
+    v.doc.item = Some(item("notes.md"));
+    v.doc.title = "notes.md".into();
+    peek::core::begin_page(&mut v.doc, &mut v.tiles);
+    v.doc.loaded = true;
+    v
+}
+
+fn call(c: Call) -> Effect {
+    Effect::Call(c)
+}
+
+#[test]
+fn toast_timer_for_an_earlier_toast_does_nothing() {
+    let mut v = shown();
+    let fx = v.toast("\u{25cf} Screenshot saved".into(), 100.0);
+    let [Effect::Call(Call::Draw(t)), Effect::After(5000, first)] = fx.as_slice() else { panic!("{fx:?}") };
+    assert_eq!(*t, 100.0);
+    let first = first.clone();
+    let fx = v.toast_for("\u{25cf} Copied to clipboard".into(), 2000, 200.0);
+    let [Effect::Call(Call::Draw(_)), Effect::After(2000, second)] = fx.as_slice() else { panic!("{fx:?}") };
+    let second = second.clone();
+    assert_ne!(first, second);
+    // the first toast's time is up while the second stands: nothing happens
+    assert_eq!(v.timer(first, 5100.0), vec![]);
+    assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some("\u{25cf} Copied to clipboard"));
+    // the second's: its row is cleared and the page drawn there again
+    let back_to_page = vec![Effect::Write(ansi::clear_row(40)), call(Call::Draw(2200.0))];
+    assert_eq!(v.timer(second.clone(), 2200.0), back_to_page);
+    assert!(v.last.toast.is_none());
+    // run again, it ends nothing
+    assert_eq!(v.timer(second, 2300.0), vec![]);
+}
+
+#[test]
+fn a_click_on_the_toast_ends_it_and_its_timer_then_does_nothing() {
+    let mut v = shown();
+    let fx = v.toast("\u{25cf} Copied to clipboard".into(), 0.0);
+    let Some(Effect::After(_, timer)) = fx.last().cloned() else { panic!("{fx:?}") };
+    assert_eq!(v.end_toast(10.0), vec![Effect::Write(ansi::clear_row(40)), call(Call::Draw(10.0))]);
+    assert!(v.last.toast.is_none());
+    assert_eq!(v.timer(timer, 5000.0), vec![]);
+}
+
+#[test]
+fn keys_map_to_actions_through_bar_items() {
+    let t = 50.0;
+    let key = |k: Key| shown().on_key(k, t);
+    let notes = item("notes.md");
+    let source = Call::Open { item: notes.clone(), mode: Mode::Source, keep_top: None };
+    assert_eq!(key(Key::Char('v')), vec![call(source.clone())]);
+    assert_eq!(key(Key::Char('o')), vec![call(Call::Browser)]);
+    assert_eq!(key(Key::Char('s')), vec![call(Call::Screenshot)]);
+    assert_eq!(key(Key::Char('q')), vec![call(Call::Quit)]);
+    // `=` is `+` without shift
+    let zooms = [('+', Action::ZoomIn), ('=', Action::ZoomIn), ('-', Action::ZoomOut), ('0', Action::ZoomReset)];
+    for (c, action) in zooms {
+        assert_eq!(key(Key::Char(c)), vec![call(Call::Zoom(action))], "{c}");
+    }
+    // a few lines, and a screen: the rows the page shows (39) less two
+    assert_eq!(key(Key::Char('j')), vec![call(Call::Scroll(3, t))]);
+    assert_eq!(key(Key::Up), vec![call(Call::Scroll(-3, t))]);
+    assert_eq!(key(Key::Char(' ')), vec![call(Call::Scroll(37, t))]);
+    assert_eq!(key(Key::PageUp), vec![call(Call::Scroll(-37, t))]);
+
+    // reload takes its open token at the press (decision 8)
+    let mut v = shown();
+    let fx = v.on_key(Key::Char('r'), t);
+    let place = Place { item: notes.clone(), mode: Mode::Rendered, top: 0 };
+    assert_eq!(fx, vec![call(Call::Reload { place: Some(place), token: Some(1) })]);
+    assert_eq!(v.doc.asked, 1);
+
+    // `/` opens the find row and draws it
+    let mut v = shown();
+    let fx = v.on_key(Key::Char('/'), t);
+    assert!(v.row1.find().is_some());
+    assert!(matches!(fx.as_slice(), [Effect::Write(_)]), "{fx:?}");
+
+    // `h` and Backspace go back when there is somewhere to go
+    let mut v = shown();
+    assert_eq!(v.on_key(Key::Char('h'), t), vec![]);
+    v.history.push(Place { item: item("a.md"), mode: Mode::Source, top: 7 });
+    let open = Call::Open { item: item("a.md"), mode: Mode::Source, keep_top: Some(7) };
+    let back = vec![call(Call::HistoryChanged), call(open)];
+    assert_eq!(v.on_key(Key::Backspace, t), back);
+    assert!(v.history.is_empty());
+
+    // Esc closes the zoom row; with a selection it clears that
+    let mut v = shown();
+    assert!(matches!(v.act(Action::More).as_slice(), [Effect::Write(_)]));
+    assert!(matches!(v.on_key(Key::Esc, t).as_slice(), [Effect::Write(_)]));
+    assert_eq!(v.row1.row, Row1::Bar);
+    v.sel.has = true;
+    let Some(clear) = v.sel.clear_job() else { panic!("a selection to clear") };
+    assert_eq!(v.on_key(Key::Esc, t), vec![call(Call::Job(clear))]);
+
+    // a digit opens its item of the choice list
+    let mut v = shown();
+    v.choices.items = vec![item("a.md"), item("b.md")];
+    let second = Call::Open { item: item("b.md"), mode: Mode::Rendered, keep_top: None };
+    assert_eq!(v.on_key(Key::Char('2'), t), vec![call(second)]);
+    assert_eq!(v.on_key(Key::Char('3'), t), vec![]);
+}
+
+#[test]
+fn row_clicks_run_the_item_under_the_pointer() {
+    let mut v = shown();
+    v.draw_bar();
+    // the bar without Back: Reload, Find, Source, Browser, More
+    let source = Call::Open { item: item("notes.md"), mode: Mode::Source, keep_top: None };
+    assert_eq!(v.row_click(2, 0.0), vec![call(source)]);
+    assert!(matches!(v.row_click(4, 0.0).as_slice(), [Effect::Write(_)]));
+    assert_eq!(v.row1.row, Row1::More);
+    // the zoom row: zoom out, zoom in, reset, screenshot, close
+    assert_eq!(v.row_click(1, 0.0), vec![call(Call::Zoom(Action::ZoomIn))]);
+    assert!(matches!(v.row_click(4, 0.0).as_slice(), [Effect::Write(_)]));
+    assert_eq!(v.row1.row, Row1::Bar);
+    assert_eq!(v.row_click(9, 0.0), vec![]);
+}
+
+#[test]
+fn find_typing_evals_find_and_moves_to_the_match_row() {
+    let mut v = shown();
+    v.on_key(Key::Char('/'), 0.0);
+    let fx = v.on_key(Key::Char('x'), 10.0);
+    let q = FindQuery { text: "x".into(), ..FindQuery::default() };
+    let [Effect::Write(_), Effect::Eval(js, reply)] = fx.as_slice() else { panic!("{fx:?}") };
+    assert_eq!(js, &script::find(&q, 0));
+    assert_eq!(reply, &Reply::Find { marker: 1, t0: 10.0 });
+    // the page answers: two matches, the first current, at 300 CSS px; a typed key starts at the first match again
+    let generation = v.tiles.generation;
+    let fx = v.replied(reply.clone(), Some("[2,0,300]".into()), 20.0);
+    let find = v.row1.find().expect("the find row");
+    assert_eq!((find.count, find.index), (2, 0));
+    // the match a third of the way down the screen: row 45 at 150 % (300 CSS px x 3 device px / 20 px rows), less 13
+    let third = v.view_rows() as u64 / 3;
+    assert_eq!(v.vp.view_top, v.vp.row_at(300.0) - third);
+    assert_eq!(v.vp.view_top, 45 - 13);
+    // the highlights changed the page: tiles again, the bar, then the view, timed from the key
+    assert_eq!(v.tiles.generation, generation + 1);
+    let [Effect::Write(_), Effect::Call(Call::Draw(t)), Effect::After(680, paint)] = fx.as_slice() else {
+        panic!("{fx:?}")
+    };
+    assert_eq!(*t, 10.0);
+    // WebKit paints highlights set in the first 700 ms after a load late: the tiles are captured again then
+    assert_eq!(v.timer(paint.clone(), 700.0), vec![call(Call::Draw(700.0))]);
+    assert_eq!(v.tiles.generation, generation + 2);
+}
+
+#[test]
+fn stale_find_reply_is_dropped() {
+    let mut v = shown();
+    v.on_key(Key::Char('/'), 0.0);
+    let fx = v.on_key(Key::Char('x'), 10.0);
+    let Some(Effect::Eval(_, reply)) = fx.last().cloned() else { panic!("{fx:?}") };
+    // another page loads before the answer
+    peek::core::begin_page(&mut v.doc, &mut v.tiles);
+    v.vp.view_top = 5;
+    let (generation, row1) = (v.tiles.generation, v.row1.clone());
+    assert_eq!(v.replied(reply, Some("[2,0,300]".into()), 20.0), vec![]);
+    assert_eq!((v.vp.view_top, v.tiles.generation, v.row1.clone()), (5, generation, row1));
+    // and so is a late repaint for the page that went
+    assert_eq!(v.timer(Timer::FindPaint { marker: 1 }, 700.0), vec![]);
+}
+
+#[test]
+fn find_esc_clears_and_returns_to_the_row_it_came_from() {
+    for opened_from in [Row1::Bar, Row1::More] {
+        let mut v = shown();
+        if opened_from == Row1::More {
+            v.act(Action::More);
+        }
+        v.on_key(Key::Char('/'), 0.0);
+        v.on_key(Key::Char('x'), 10.0);
+        v.vp.view_top = 32;
+        let fx = v.on_key(Key::Esc, 30.0);
+        assert_eq!(v.row1.row, opened_from);
+        let [Effect::Write(_), Effect::Eval(js, reply)] = fx.as_slice() else { panic!("{fx:?}") };
+        assert_eq!(js, &script::find_clear());
+        assert_eq!(reply, &Reply::FindClear { marker: 1 });
+        // the highlights are gone: tiles again, the bar, the view; the view stays where the find left it
+        let generation = v.tiles.generation;
+        let fx = v.replied(reply.clone(), None, 40.0);
+        assert_eq!(v.tiles.generation, generation + 1);
+        assert!(matches!(fx.as_slice(), [Effect::Write(_), Effect::Call(Call::Draw(t))] if *t == 40.0), "{fx:?}");
+        assert_eq!(v.vp.view_top, 32);
+    }
+}
+
+#[test]
+fn find_keys_step_toggle_and_edit() {
+    let mut v = shown();
+    v.on_key(Key::Char('/'), 0.0);
+    for c in "ab".chars() {
+        v.on_key(Key::Char(c), 0.0);
+    }
+    // Enter and Down step on, Shift+Enter and Up back; each runs the query again from the new index
+    for (k, index) in [(Key::Enter, 1), (Key::Down, 2), (Key::ShiftEnter, 1), (Key::Up, 0)] {
+        let fx = v.on_key(k.clone(), 0.0);
+        let q = FindQuery { text: "ab".into(), ..FindQuery::default() };
+        let run = Effect::Eval(script::find(&q, index), Reply::Find { marker: 1, t0: 0.0 });
+        assert_eq!(fx.last(), Some(&run), "{k:?}");
+    }
+    // Alt-w turns whole word on; Backspace edits and starts at the first match again
+    v.on_key(Key::Alt('w'), 0.0);
+    v.on_key(Key::Enter, 0.0);
+    let fx = v.on_key(Key::Backspace, 0.0);
+    let q = FindQuery { text: "a".into(), word: true, ..FindQuery::default() };
+    assert_eq!(fx.last(), Some(&Effect::Eval(script::find(&q, 0), Reply::Find { marker: 1, t0: 0.0 })));
+    // page keys fall through to the page
+    assert_eq!(v.on_key(Key::PageDown, 0.0), vec![call(Call::Scroll(37, 0.0))]);
+}
+
+#[test]
+fn message_takes_the_page_area_and_forgets_the_tiles() {
+    let mut v = shown();
+    v.tiles.ready.insert(0);
+    let fx = v.message(&["Loading notes.md ...".into()]);
+    let expected = format!("{}\x1b[2;1H\x1b[J\x1b[3;3HLoading notes.md ...", ansi::delete_all());
+    assert_eq!(fx, vec![Effect::Write(expected)]);
+    assert!(v.tiles.ready.is_empty());
+}
+
+#[test]
+fn the_status_row_going_clears_its_row() {
+    let mut v = shown();
+    // it was shown and is gone: the row is cleared first
+    let fx = v.redraw_status(true, 5.0);
+    assert_eq!(fx, vec![Effect::Write(format!("{}{}", ansi::clear_row(40), ansi::caret(None))), call(Call::Draw(5.0))]);
+    // it came: only the draw
+    v.last.status = Some("https://example.com".into());
+    assert_eq!(v.redraw_status(false, 6.0), vec![call(Call::Draw(6.0))]);
+}
+

@@ -6,18 +6,15 @@ use crate::base::input::{self, Gesture, Input, Key, Mouse, MouseKind};
 use crate::base::model::{self, Action, Item, Mode, SelOp, ViewState};
 use crate::base::platform::{MainLoop, Payload, Platform, Sink};
 use crate::base::{ansi, text};
-use crate::core::choices::{self, Choices};
-use crate::core::document::Document;
-use crate::core::history::{History, Place};
-use crate::core::last_row::{LastRow, Owner};
-use crate::core::lock::{Gate, Lock, Next, RelayoutReq};
-use crate::core::pointer::{Job, Pointer};
-use crate::core::row1::{self, Row1, Row1State};
-use crate::core::selection::Selection;
-use crate::core::theme_state::ThemeState;
-use crate::core::tiles::Tiles;
-use crate::core::FIRST_ROW;
-use crate::driver::web;
+use crate::core::choices;
+use crate::core::ext::NOTCH;
+use crate::core::history::Place;
+use crate::core::last_row::Owner;
+use crate::core::lock::{Lock, Next, RelayoutReq};
+use crate::core::pointer::Job;
+use crate::core::row1;
+use crate::core::{Call, Effect, Event, Viewer as Core, FIRST_ROW};
+use crate::driver::{self, web};
 use crate::services::fetch::{self, Endpoints};
 use crate::services::overlay::{self, StripView};
 use crate::services::page::{self, Doc, PageOptions};
@@ -34,30 +31,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const BAR_ROW: u16 = 1;
-const NOTCH: i64 = 3;
-
 struct Viewer {
+    /// The state and its rules (`core::Viewer`).
+    core: Core,
     /// The platform's adapters (`base::platform`), built by `run`.
     p: Platform,
-    /// The pane, the device pixel ratio, the page zoom, the document's height and the row at the view's top.
-    vp: Viewport,
-    /// The shown item, its view and title, and its loads.
-    doc: Document,
-    tiles: Tiles,
-    /// The one lock over the web view's scroll position (`core::lock`): a capture, a pointer script, a screenshot or a
-    /// relayout holds it; a relayout or a screenshot asked for meanwhile waits in it.
-    gate: Gate,
-    /// Mouse reports on the page told apart as gestures, and the pointer scripts waiting to run.
-    pointer: Pointer,
-    sel: Selection,
-    /// The last row: a toast, the status row, or the page.
-    last: LastRow,
-    /// Row 1: the bar, the zoom row or the find row, the item under the pointer, the items' ranges and the caret.
-    row1: Row1State,
-    /// Colours and code font for pages: asked of the terminal at start and on reload only (`ask_terminal`).
-    theme: ThemeState,
-    history: History,
-    choices: Choices,
     /// The shown file's change events (`FileWatch`); dropping the guard stops them.
     watcher: Option<Box<dyn Any>>,
     log: Option<File>,
@@ -81,6 +59,37 @@ fn after(ms: u64, f: impl FnOnce() + 'static) {
 fn eval(js: &str, done: impl FnOnce(Option<String>) + 'static) {
     let web = with(|v| v.p.web.clone());
     web.eval(js, Box::new(done));
+}
+
+/// Run the effects a core method returned (`driver::execute`); what comes back goes to `on_event`. Never inside
+/// `with`: a `Call` runs a viewer function at once.
+fn exec(effects: Vec<Effect>) {
+    if effects.is_empty() {
+        return;
+    }
+    let p = with(|v| v.p.clone());
+    driver::execute(&p, effects, on_event);
+}
+
+/// What comes back from the effects: a script's answer and a timer go to the core, which drops a stale one; a call
+/// runs its viewer function.
+fn on_event(ev: Event) {
+    match ev {
+        Event::Evaluated(reply, answer) => exec(with(|v| v.core.replied(reply, answer, now_ms()))),
+        Event::Timer(timer) => exec(with(|v| v.core.timer(timer, now_ms()))),
+        Event::Call(c) => match c {
+            Call::Draw(t) => draw(t),
+            Call::Scroll(rows, t) => scroll(rows, t),
+            Call::Open { item, mode, keep_top } => open(item, mode, keep_top),
+            Call::Reload { place, token } => reload(place, token),
+            Call::Zoom(action) => zoom(move |z| row1::zoom_for(action, z).unwrap_or(z)),
+            Call::Screenshot => screenshot(),
+            Call::Browser => browser(),
+            Call::HistoryChanged => history_changed(),
+            Call::Job(j) => job(j),
+            Call::Quit => quit(),
+        },
+    }
 }
 /// The terminal's raw-mode guard (`Tty::raw`): `leave_terminal` drops it, from `quit` and from the panic hook, since
 /// `process::exit` and a panic inside a main-queue block (an abort) run no destructors.
@@ -125,28 +134,15 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
         None => File::create(base.join("viewer.log")).ok(),
     };
     V.with(|v| {
-        *v.borrow_mut() = Some(Viewer {
-            vp: Viewport { g: p.tty.size(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 },
-            doc: Document::new(base),
-            tiles: Tiles::default(),
-            gate: Gate::default(),
-            pointer: Pointer::new(sys.double_click_ms),
-            sel: Selection::default(),
-            last: LastRow::default(),
-            row1: Row1State::default(),
-            theme: ThemeState::new(sys.dark),
-            history: History::default(),
-            choices: Choices::default(),
-            watcher: None,
-            log,
-            p,
-        })
+        let vp = Viewport { g: p.tty.size(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 };
+        let core = Core::new(vp, base, sys.double_click_ms, sys.dark);
+        *v.borrow_mut() = Some(Viewer { core, watcher: None, log, p })
     });
     terminal_on();
     ask_terminal(|| {});
     apply_geometry();
     draw_bar();
-    with(|v| v.p.web.set_zoom(v.vp.zoom));
+    with(|v| v.p.web.set_zoom(v.core.vp.zoom));
     match path {
         Some(p) => open(Item { label: p.display().to_string(), path: Some(p.to_path_buf()), url: None, line: None }, Mode::Rendered, None),
         None => {
@@ -237,40 +233,24 @@ fn quit() -> ! {
 fn apply_geometry() {
     let g = with(|v| v.p.tty.size());
     with(|v| {
-        v.vp.g = g;
-        let (w, h) = v.vp.frame_pt();
+        v.core.vp.g = g;
+        let (w, h) = v.core.vp.frame_pt();
         v.p.web.set_frame(w, h);
     });
     log(serde_json::json!({"ev": "measure", "cols": g.cols, "rows": g.rows, "cell": [g.cell_w, g.cell_h]}));
 }
 
-/// Row 1: the find row while finding, the zoom row while `…` is open, else the bar; the cursor stands in the find
-/// field or is hidden.
+/// Row 1 (`core::Viewer::draw_bar`).
 fn draw_bar() {
-    let (text, caret) = with(|v| {
-        let (source, back) = (v.doc.mode == Mode::Source, !v.history.is_empty());
-        let text = v.row1.render(&v.doc.title, source, back, v.vp.zoom, v.vp.g.cols);
-        (text, v.row1.caret)
-    });
-    out(&format!("{text}{}", ansi::caret(caret)));
-}
-
-/// Rows the page shows (`LastRow::view_rows`).
-fn view_rows(v: &Viewer) -> u32 {
-    v.last.view_rows(&v.vp.g, v.pointer.gestures.held())
-}
-
-/// Whether the status row shows: it owns the last row.
-fn status_shown(v: &Viewer) -> bool {
-    v.last.owner(v.pointer.gestures.held()) == Owner::Status
+    exec(with(|v| v.core.draw_bar()));
 }
 
 fn page_options(v: &Viewer, line: Option<u32>) -> PageOptions {
-    PageOptions { theme: v.theme.theme.clone(), font_px: v.vp.font_px(), mode: v.doc.mode, line }
+    PageOptions { theme: v.core.theme.theme.clone(), font_px: v.core.vp.font_px(), mode: v.core.doc.mode, line }
 }
 
 fn background(v: &Viewer) -> [u8; 3] {
-    let b = v.theme.theme.base;
+    let b = v.core.theme.theme.base;
     [b.0, b.1, b.2]
 }
 
@@ -278,7 +258,7 @@ fn background(v: &Viewer) -> [u8; 3] {
 /// page theme and run `then`. Only at start and on reload: a theme change while the viewer is open is not followed.
 /// A query already in flight takes `then` along; when it is done is `theme::Asker`'s rule, with a 300 ms deadline.
 fn ask_terminal(then: impl FnOnce() + 'static) {
-    let id = with(|v| v.theme.ask(Box::new(then)));
+    let id = with(|v| v.core.theme.ask(Box::new(then)));
     let Some(id) = id else { return };
     out(&ansi::color_query());
     let post = with(|v| v.p.main.poster());
@@ -289,7 +269,7 @@ fn ask_terminal(then: impl FnOnce() + 'static) {
         post(Box::new(move || {
             log(serde_json::json!({"ev": "fonts", "id": id, "ms": ms, "fonts": fonts}));
             // Read after the deadline: the theme built without them takes them now, so later pages show them.
-            with(|v| v.theme.fonts(id, fonts));
+            with(|v| v.core.theme.fonts(id, fonts));
             finish_asking(None);
         }));
     });
@@ -298,13 +278,13 @@ fn ask_terminal(then: impl FnOnce() + 'static) {
 
 fn on_osc(body: String) {
     // An answer with no query in flight (late, or not asked for) changes nothing.
-    if with(|v| v.theme.asker.query.answer(&body)) {
+    if with(|v| v.core.theme.asker.query.answer(&body)) {
         finish_asking(None);
     }
 }
 
 fn on_attributes() {
-    with(|v| v.theme.asker.query.attributes());
+    with(|v| v.core.theme.asker.query.attributes());
     finish_asking(None);
 }
 
@@ -312,8 +292,8 @@ fn on_attributes() {
 /// by then stay as they were until they come.
 fn finish_asking(deadline: Option<u64>) {
     let done = with(|v| {
-        let built = v.theme.finish(deadline)?;
-        Some((built, v.theme.theme.dark, v.theme.theme.code_fonts.clone()))
+        let built = v.core.theme.finish(deadline)?;
+        Some((built, v.core.theme.theme.dark, v.core.theme.theme.code_fonts.clone()))
     });
     let Some((built, dark, fonts)) = done else { return };
     log(serde_json::json!({"ev": "theme", "answered": built.answered, "dark": dark, "fonts": fonts}));
@@ -322,25 +302,15 @@ fn finish_asking(deadline: Option<u64>) {
     }
 }
 
-/// Clear the page area and say something there (loading, errors, the choice list).
+/// Clear the page area and say something there (`core::Viewer::message`).
 fn message(lines: &[String]) {
-    let mut s = format!("{}\x1b[{FIRST_ROW};1H\x1b[J", ansi::delete_all());
-    for (n, l) in lines.iter().enumerate() {
-        s.push_str(&format!("\x1b[{};3H{l}", FIRST_ROW as usize + 1 + n));
-    }
-    // `delete_all` took the images with the placements (herdr frees every image left without one, placed or not):
-    // the tiles captured and the selection's strips are gone
-    with(|v| {
-        v.tiles.forget();
-        v.sel.strips.forget();
-    });
-    out(&s);
+    exec(with(|v| v.core.message(lines)));
 }
 
 /// Show `item`: build its page (fetching a link first), load it, draw it. `keep_top` puts the view back where it
 /// was (reload, back, file changes).
 fn open(item: Item, mode: Mode, keep_top: Option<u64>) {
-    let token = with(|v| v.doc.begin_open());
+    let token = with(|v| v.core.doc.begin_open());
     open_when_measured(item, mode, keep_top, token, 0);
 }
 
@@ -348,14 +318,14 @@ fn open(item: Item, mode: Mode, keep_top: Option<u64>) {
 /// it (up to a second) before the first page is built.
 /// `token` is the open's (`Document::begin_open`): a later open or the list, asked for while it waits, makes it stale.
 fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, token: u64, tries: u32) {
-    if with(|v| v.doc.asked != token) {
+    if with(|v| v.core.doc.asked != token) {
         return;
     }
-    if (!with(|v| v.p.tty.pixel_size_known()) || with(|v| v.theme.asker.query.in_flight())) && tries < 20 {
+    if (!with(|v| v.p.tty.pixel_size_known()) || with(|v| v.core.theme.asker.query.in_flight())) && tries < 20 {
         return after(50, move || open_when_measured(item, mode, keep_top, token, tries + 1));
     }
     // The size may have arrived since the viewer measured at start: measure again before building the page.
-    if with(|v| v.vp.g != v.p.tty.size()) {
+    if with(|v| v.core.vp.g != v.p.tty.size()) {
         apply_geometry();
         draw_bar();
     }
@@ -364,14 +334,14 @@ fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, token: u64,
 
 fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
     let name = with(|v| {
-        v.doc.loaded = false;
-        v.doc.mode = mode;
-        v.doc.item = Some(item.clone());
-        v.doc.title = v.doc.file_name(&item.label);
-        choices::page_opens(&mut v.choices, &mut v.doc, keep_top);
-        v.row1.close_find();
+        v.core.doc.loaded = false;
+        v.core.doc.mode = mode;
+        v.core.doc.item = Some(item.clone());
+        v.core.doc.title = v.core.doc.file_name(&item.label);
+        choices::page_opens(&mut v.core.choices, &mut v.core.doc, keep_top);
+        v.core.row1.close_find();
         v.watcher = None;
-        v.doc.title.clone()
+        v.core.doc.title.clone()
     });
     draw_bar();
     if keep_top.is_none() {
@@ -403,7 +373,7 @@ fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
 fn fetch_link(url: String, fresh: bool) {
     let cache = fetch::cache::links_dir();
     // the open the fetch is for: a later open or the list, asked for before it is done, makes it stale
-    let token = with(|v| v.doc.asked);
+    let token = with(|v| v.core.doc.asked);
     let (tokens, post) = with(|v| (v.p.tokens.clone(), v.p.main.poster()));
     std::thread::spawn(move || {
         let t = model::classify(&url);
@@ -412,11 +382,11 @@ fn fetch_link(url: String, fresh: bool) {
             Err(e) => fetch::error_page(&e, &t),
         };
         post(Box::new(move || {
-            if with(|v| v.doc.asked != token) {
+            if with(|v| v.core.doc.asked != token) {
                 return;
             }
             // the bar names the issue, page or PR rather than the last part of its address
-            with(|v| v.doc.title = fetched.title.clone());
+            with(|v| v.core.doc.title = fetched.title.clone());
             draw_bar();
             let opts = with(|v| page_options(v, None));
             match page::build(&Doc::Fetched(fetched), &opts) {
@@ -430,34 +400,34 @@ fn fetch_link(url: String, fresh: bool) {
 /// Write `html` as the next page file and load it.
 fn load_page(html: String) {
     let (pages, marker) = with(|v| {
-        let marker = crate::core::begin_page(&mut v.doc, &mut v.tiles);
-        (v.doc.base.join("pages"), marker)
+        let marker = crate::core::begin_page(&mut v.core.doc, &mut v.core.tiles);
+        (v.core.doc.base.join("pages"), marker)
     });
     let file = pages.join(format!("{marker}.html"));
     if let Err(e) = std::fs::write(&file, html) {
         return message(&[format!("Cannot write {}: {e}", file.display())]);
     }
-    if let Some(old) = with(|v| v.doc.page_file.replace(file.clone())) {
+    if let Some(old) = with(|v| v.core.doc.page_file.replace(file.clone())) {
         let _ = std::fs::remove_file(old);
     }
     let t0 = now_ms();
     let p = with(|v| v.p.clone());
     web::load_and_wait(&p, &page::page_url(&file, marker), marker, move |res| match res {
         Ok(info) => {
-            if with(|v| v.doc.marker != marker) {
+            if with(|v| v.core.doc.marker != marker) {
                 return;
             }
             with(|v| {
-                v.vp.doc_h = info.doc_h;
-                v.doc.loaded = true;
-                v.doc.loaded_at = now_ms();
+                v.core.vp.doc_h = info.doc_h;
+                v.core.doc.loaded = true;
+                v.core.doc.loaded_at = now_ms();
                 // the new page's layout: no tile captured while it loaded is its
-                v.tiles.invalidate();
-                v.vp.view_top = v.doc.keep_top.take().unwrap_or(v.vp.row_at(info.top_hint));
+                v.core.tiles.invalidate();
+                v.core.vp.view_top = v.core.doc.keep_top.take().unwrap_or(v.core.vp.row_at(info.top_hint));
                 // pointer scripts, the status row and the selection were about the page that went
-                v.pointer.jobs.clear();
-                v.last.status = None;
-                v.sel.clear();
+                v.core.pointer.jobs.clear();
+                v.core.last.status = None;
+                v.core.sel.clear();
             });
             log(serde_json::json!({"ev": "loaded", "ms": now_ms() - t0, "doc_h": info.doc_h}));
             message(&[]);
@@ -470,21 +440,21 @@ fn load_page(html: String) {
 
 /// The shown file changed on disk: show it again where the reader was; a removed file keeps its last picture.
 fn file_changed(path: &Path) {
-    if with(|v| v.doc.item.as_ref().and_then(|i| i.path.as_deref()) != Some(path)) {
+    if with(|v| v.core.doc.item.as_ref().and_then(|i| i.path.as_deref()) != Some(path)) {
         return;
     }
     if !path.exists() {
-        with(|v| v.doc.title = "File was removed".into());
+        with(|v| v.core.doc.title = "File was removed".into());
         return draw_bar();
     }
-    if let Some(place) = with(|v| Place::current(&v.doc, &v.vp)) {
+    if let Some(place) = with(|v| Place::current(&v.core.doc, &v.core.vp)) {
         open(place.item, place.mode, Some(place.top));
     }
 }
 
 /// Images that finish after the first capture: once none is pending, capture the tiles again.
 fn watch_images(marker: u64, tries: u32, had_pending: bool) {
-    if tries > 40 || with(|v| v.doc.marker != marker) {
+    if tries > 40 || with(|v| v.core.doc.marker != marker) {
         return;
     }
     eval(&script::images_pending(), move |s| {
@@ -492,7 +462,7 @@ fn watch_images(marker: u64, tries: u32, had_pending: bool) {
         if pending > 0 {
             return after(250, move || watch_images(marker, tries + 1, true));
         }
-        if had_pending && with(|v| v.doc.marker == marker) {
+        if had_pending && with(|v| v.core.doc.marker == marker) {
             invalidate();
             // the images moved the text: the selection's rectangles are asked for again, as after a re-layout
             refresh_selection();
@@ -503,7 +473,7 @@ fn watch_images(marker: u64, tries: u32, had_pending: bool) {
 
 /// Drop every tile (new layout, new images); the screen keeps its picture until the next draw replaces it.
 fn invalidate() {
-    with(|v| v.tiles.invalidate());
+    with(|v| v.core.tiles.invalidate());
 }
 
 /// Put the view on screen, capturing missing tiles first. Requests while a capture, a screenshot or a relayout holds
@@ -511,24 +481,24 @@ fn invalidate() {
 /// and a missing tile waits for it (its capture would scroll the view).
 fn draw(t_key: f64) {
     let go = with(|v| {
-        if !v.doc.loaded || !matches!(v.gate.lock, Lock::Free | Lock::Pointer) {
-            v.tiles.dirty = true;
+        if !v.core.doc.loaded || !matches!(v.core.gate.lock, Lock::Free | Lock::Pointer) {
+            v.core.tiles.dirty = true;
             return false;
         }
-        v.vp.view_top = v.vp.view_top.min(v.vp.max_top(v.last.scroll_rows(&v.vp.g)));
+        v.core.vp.view_top = v.core.vp.view_top.min(v.core.vp.max_top(v.core.last.scroll_rows(&v.core.vp.g)));
         true
     });
     if !go {
         return;
     }
     let plan = with(|v| {
-        let (vp, rows) = (v.vp, view_rows(v));
-        v.tiles.plan(&vp, rows, FIRST_ROW)
+        let (vp, rows) = (v.core.vp, v.core.view_rows());
+        v.core.tiles.plan(&vp, rows, FIRST_ROW)
     });
     if let Some(tile) = plan.capture {
         let taken = with(|v| {
-            let taken = v.gate.try_take(Lock::Capture(tile));
-            v.tiles.dirty |= !taken;
+            let taken = v.core.gate.try_take(Lock::Capture(tile));
+            v.core.tiles.dirty |= !taken;
             taken
         });
         if !taken {
@@ -545,17 +515,18 @@ fn draw(t_key: f64) {
         for gone in &plan.unplace {
             s.push_str(&ansi::unplace(*gone));
         }
-        let w = v.vp.width_px();
+        let w = v.core.vp.width_px();
         for (_, p) in &plan.place {
-            s.push_str(&ansi::place(p, w, v.vp.g.cell_h));
+            s.push_str(&ansi::place(p, w, v.core.vp.g.cell_h));
         }
         // the selection over the tiles, on the rows they show
         let rows = plan.place.iter().map(|(_, p)| p.rows).sum();
-        let view = StripView { top: v.vp.view_top, rows, first_screen_row: FIRST_ROW, width: w, cell_h: v.vp.g.cell_h };
-        let color = overlay::selection_color(v.theme.theme.base);
-        s.push_str(&v.sel.strips.update(&v.sel.rects, view, color));
-        let (last_row, cols) = (v.vp.g.rows, v.vp.g.cols);
-        match (v.last.owner(v.pointer.gestures.held()), &v.last.toast, &v.last.status) {
+        let (top, cell_h) = (v.core.vp.view_top, v.core.vp.g.cell_h);
+        let view = StripView { top, rows, first_screen_row: FIRST_ROW, width: w, cell_h };
+        let color = overlay::selection_color(v.core.theme.theme.base);
+        s.push_str(&v.core.sel.strips.update(&v.core.sel.rects, view, color));
+        let (last_row, cols) = (v.core.vp.g.rows, v.core.vp.g.cols);
+        match (v.core.last.owner(v.core.pointer.gestures.held()), &v.core.last.toast, &v.core.last.status) {
             (Owner::Toast, Some(toast), _) => s.push_str(&widgets::render_toast(&toast.text, last_row, cols)),
             // `status_text` leaves out the pill's two padding columns
             (Owner::Status, _, Some(href)) => {
@@ -565,12 +536,12 @@ fn draw(t_key: f64) {
             _ => {}
         }
         // placing tiles moves the cursor: put it back in the find field (or keep it hidden)
-        s.push_str(&ansi::caret(v.row1.caret));
-        (v.vp.view_top, v.tiles.ready.len())
+        s.push_str(&ansi::caret(v.core.row1.caret));
+        (v.core.vp.view_top, v.core.tiles.ready.len())
     });
     out(&s);
     log(serde_json::json!({"ev": "draw", "top": shown, "tiles": plan.place.len(), "ready": captured, "key_to_written": now_ms() - t_key}));
-    let again = with(|v| std::mem::replace(&mut v.tiles.dirty, false));
+    let again = with(|v| std::mem::replace(&mut v.core.tiles.dirty, false));
     if again {
         after(0, move || draw(t_key));
     } else {
@@ -583,27 +554,27 @@ fn capture(tile: u64, done: impl FnOnce(bool) + 'static) {
     let (p, generation, top_css, w, h, bg) = with(|v| {
         (
             v.p.clone(),
-            v.tiles.generation,
-            v.vp.tile_top_css(tile),
-            v.vp.width_px(),
-            v.vp.tile_rows() * v.vp.g.cell_h,
+            v.core.tiles.generation,
+            v.core.vp.tile_top_css(tile),
+            v.core.vp.width_px(),
+            v.core.vp.tile_rows() * v.core.vp.g.cell_h,
             background(v),
         )
     });
     let t0 = now_ms();
     let images = p.images.clone();
     web::capture_band(&p, top_css, None, (w, h), bg, Sink::Tile, move |res| {
-        let current = with(|v| v.tiles.generation == generation);
+        let current = with(|v| v.core.tiles.generation == generation);
         let id = geom::image_id(generation, tile);
         let ok = match res {
             Ok(Payload::Shm { name, w, h }) if current => {
                 out(&ansi::transmit_shm(id, &name, w, h));
-                with(|v| v.tiles.ready.insert(tile));
+                with(|v| v.core.tiles.ready.insert(tile));
                 true
             }
             Ok(Payload::Rgba { w, h, bytes }) if current => {
                 out(&ansi::transmit_direct(id, w, h, &bytes));
-                with(|v| v.tiles.ready.insert(tile));
+                with(|v| v.core.tiles.ready.insert(tile));
                 true
             }
             Ok(payload) => {
@@ -626,21 +597,22 @@ fn capture(tile: u64, done: impl FnOnce(bool) + 'static) {
 fn prefetch() {
     let todo = with(|v| {
         // while the button is held its captures would hold the selection's scripts back
-        if v.gate.lock != Lock::Free || !v.doc.loaded || v.pointer.gestures.held() {
+        if v.core.gate.lock != Lock::Free || !v.core.doc.loaded || v.core.pointer.gestures.held() {
             return None;
         }
-        let (vp, rows) = (v.vp, view_rows(v));
-        let plan = v.tiles.prefetch(&vp, rows);
-        let s: String = plan.evict.iter().map(|x| ansi::delete_image(geom::image_id(v.tiles.generation, *x))).collect();
+        let (vp, rows) = (v.core.vp, v.core.view_rows());
+        let plan = v.core.tiles.prefetch(&vp, rows);
+        let generation = v.core.tiles.generation;
+        let s: String = plan.evict.iter().map(|x| ansi::delete_image(geom::image_id(generation, *x))).collect();
         if !s.is_empty() {
             out(&s);
         }
-        plan.capture.filter(|tile| v.gate.try_take(Lock::Capture(*tile)))
+        plan.capture.filter(|tile| v.core.gate.try_take(Lock::Capture(*tile)))
     });
     if let Some(tile) = todo {
         capture(tile, |_| {
             release();
-            let dirty = with(|v| std::mem::replace(&mut v.tiles.dirty, false));
+            let dirty = with(|v| std::mem::replace(&mut v.core.tiles.dirty, false));
             if dirty {
                 draw(now_ms());
             } else {
@@ -653,15 +625,15 @@ fn prefetch() {
 
 fn scroll(rows: i64, t_key: f64) {
     with(|v| {
-        let max_top = v.vp.max_top(v.last.scroll_rows(&v.vp.g)) as i64;
-        v.vp.view_top = (v.vp.view_top as i64 + rows).clamp(0, max_top.max(0)) as u64;
+        let max_top = v.core.vp.max_top(v.core.last.scroll_rows(&v.core.vp.g)) as i64;
+        v.core.vp.view_top = (v.core.vp.view_top as i64 + rows).clamp(0, max_top.max(0)) as u64;
     });
     draw(t_key);
 }
 
 /// The pane changed size: keep the element at the top of the screen at the top (a relayout).
 fn resized() {
-    if !with(|v| v.doc.loaded) {
+    if !with(|v| v.core.doc.loaded) {
         apply_geometry();
         draw_bar();
         return;
@@ -673,8 +645,8 @@ fn resized() {
 /// meanwhile (a resize stays asked for, the latest zoom wins), and the holder's release starts it.
 fn request_relayout(req: RelayoutReq) {
     let next = with(|v| {
-        v.gate.request_relayout(req);
-        v.gate.start()
+        v.core.gate.request_relayout(req);
+        v.core.gate.start()
     });
     start_next(next);
 }
@@ -692,13 +664,13 @@ fn start_next(next: Option<Next>) {
 /// or not; captures and pointer scripts do not wait in the lock, so the caller tries them again (`draw`, `prefetch`,
 /// `next_job`).
 fn release() {
-    start_next(with(|v| v.gate.release()));
+    start_next(with(|v| v.core.gate.release()));
 }
 
 /// A relayout the lock let through. It holds the lock from its scroll-and-anchor to its restore (`relayout`): read
 /// the element at the top of the screen, apply the new pane size and zoom, wait for the page's new width.
 fn start_relayout(req: RelayoutReq) {
-    if !with(|v| v.doc.loaded && !v.choices.standing()) {
+    if !with(|v| v.core.doc.loaded && !v.core.choices.standing()) {
         // the page went (a load, the list) while the relayout waited: the size and zoom apply now, and the next page is
         // laid out with them
         if req.resize {
@@ -711,12 +683,12 @@ fn start_relayout(req: RelayoutReq) {
     }
     let (top_css, fallback, marker) = with(|v| {
         // the page is still at the old size and zoom while the anchor is read
-        let top_css = v.vp.rows_to_css(v.vp.view_top);
+        let top_css = v.core.vp.rows_to_css(v.core.vp.view_top);
         let fallback = match req.resize {
-            true => Fallback::Scale { top: v.vp.view_top, rows: v.vp.doc_rows() },
+            true => Fallback::Scale { top: v.core.vp.view_top, rows: v.core.vp.doc_rows() },
             false => Fallback::Keep,
         };
-        (top_css, fallback, v.doc.marker)
+        (top_css, fallback, v.core.doc.marker)
     });
     let t0 = now_ms();
     eval(&script::scroll_anchor(top_css), move |anchor| {
@@ -727,13 +699,13 @@ fn start_relayout(req: RelayoutReq) {
             // until now every conversion used the zoom the page still had
             apply_zoom(v, req);
             // with page zoom the page's own width is the frame width divided by the zoom
-            (v.p.clone(), v.vp.inner_width())
+            (v.p.clone(), v.core.vp.inner_width())
         });
         web::wait_width(&p, inner, move |doc_h| {
             if relayout_stale(marker) {
                 return;
             }
-            with(|v| v.vp.doc_h = doc_h);
+            with(|v| v.core.vp.doc_h = doc_h);
             relayout(anchor, fallback, marker, t0);
         });
     });
@@ -742,7 +714,7 @@ fn start_relayout(req: RelayoutReq) {
 /// A relayout's zoom takes effect in the viewport and the web view together (decision 3), in the lock's order: the
 /// only place either changes after start-up.
 fn apply_zoom(v: &mut Viewer, req: RelayoutReq) {
-    if let Some(z) = req.apply_zoom(&mut v.vp) {
+    if let Some(z) = req.apply_zoom(&mut v.core.vp) {
         v.p.web.set_zoom(z);
     }
 }
@@ -750,7 +722,7 @@ fn apply_zoom(v: &mut Viewer, req: RelayoutReq) {
 /// A relayout begun for page epoch `marker` finds the list or another page in its place (decision 8): it leaves the
 /// view, the screen and the list's text alone, lets go of the lock and runs what is owed. True then.
 fn relayout_stale(marker: u64) -> bool {
-    if with(|v| v.doc.marker == marker) {
+    if with(|v| v.core.doc.marker == marker) {
         return false;
     }
     release();
@@ -770,110 +742,28 @@ enum Fallback {
     Scale { top: u64, rows: u64 },
 }
 
-/// A key's, an item's or a herdr action's action; a row's own (close, the find options and steps) is `row_act`'s.
+/// A key's, an item's or a herdr action's action (`core::Viewer::act`).
 fn act(action: Action) {
-    let place = with(|v| Place::current(&v.doc, &v.vp));
-    match action {
-        // Reload reads the terminal's colours and Ghostty's font again first, even with nothing shown. Its open is
-        // asked for at the press, when there is a page to reload: an open or the list asked for during that wait
-        // makes it stale (decision 8). With nothing shown it asks for no open, so the start-up open still waiting
-        // stays current.
-        Action::Reload => {
-            let token = place.is_some().then(|| with(|v| v.doc.begin_open()));
-            ask_terminal(move || {
-                let (Some(place), Some(token)) = (place, token) else { return };
-                if with(|v| v.doc.asked != token) {
-                    return;
-                }
-                match place {
-                    Place { item, top, .. } if item.path.is_none() && item.url.is_some() => {
-                        // fetched again without `open_now`: the list, if it stood, is done as well (decision 9)
-                        with(|v| choices::page_opens(&mut v.choices, &mut v.doc, Some(top)));
-                        fetch_link(item.url.unwrap(), true)
-                    }
-                    p => open(p.item, p.mode, Some(p.top)),
-                }
-            })
-        }
-        Action::Toggle => {
-            if let Some(p) = place {
-                open(p.item, if p.mode == Mode::Rendered { Mode::Source } else { Mode::Rendered }, None);
-            }
-        }
-        Action::Find => {
-            with(|v| v.row1.open_find());
-            draw_bar();
-        }
-        Action::More => {
-            with(|v| v.row1.open_more());
-            draw_bar();
-        }
-        Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => zoom(move |z| row1::zoom_for(action, z).unwrap_or(z)),
-        Action::Screenshot => screenshot(),
-        Action::Browser => browser(),
-        Action::Back => {
-            if let Some(p) = with(|v| v.history.pop()) {
-                history_changed();
-                open(p.item, p.mode, Some(p.top));
-            }
-        }
-        Action::Close | Action::Case | Action::Word | Action::Regex | Action::Prev | Action::Next => {}
-    }
+    exec(with(|v| v.core.act(action)));
 }
 
-/// A row's own item or key: the find row's options, steps and close, the zoom row's close; anything else is `act`'s.
-fn row_act(action: Action) {
-    match action {
-        Action::Close if with(|v| v.row1.find().is_some()) => close_find(),
-        Action::Close => close_menu(),
-        Action::Case | Action::Word | Action::Regex => find_option(action),
-        Action::Prev => find_step(-1),
-        Action::Next => find_step(1),
-        other => act(other),
-    }
-}
-
-/// Run the find query again and move to the current match; highlights change the page, so tiles are recaptured.
-fn run_find() {
-    let Some((q, index)) = with(|v| v.row1.find().map(|f| (f.q.clone(), f.index))) else { return };
-    let t0 = now_ms();
-    eval(&script::find(&q, index), move |s| {
-        let (count, index, y) = script::decode::<script::FindReply>(s).map_or((0, 0, -1.0), |r| (r.0, r.1, r.2));
-        with(|w| {
-            if let Some(f) = w.row1.find_mut() {
-                f.count = count;
-                f.index = index;
-            }
-            if y >= 0.0 {
-                // the match a third of the way down the screen
-                let row = w.vp.row_at(y);
-                w.vp.view_top = row.saturating_sub(view_rows(w) as u64 / 3);
-            }
-        });
-        invalidate();
-        draw_bar();
-        draw(t0);
-        // WebKit paints highlights set in the first half second after a load only later: capture again then.
-        let (since, marker) = with(|w| (now_ms() - w.doc.loaded_at, w.doc.marker));
-        if since < 700.0 {
-            after((700.0 - since) as u64, move || {
-                if with(|w| w.doc.marker == marker && w.row1.find().is_some()) {
-                    invalidate();
-                    draw(now_ms());
-                }
-            });
+/// A reload, its open token taken at the press (`core::Viewer::act`): read the terminal's colours and Ghostty's font
+/// again, then open `place` again, unless an open or the list asked for meanwhile made the token stale (decision 8).
+fn reload(place: Option<Place>, token: Option<u64>) {
+    ask_terminal(move || {
+        let (Some(place), Some(token)) = (place, token) else { return };
+        if with(|v| v.core.doc.asked != token) {
+            return;
         }
-    });
-}
-
-fn close_find() {
-    with(|v| v.row1.close_find());
-    draw_bar();
-    eval(&script::find_clear(), |_| {
-        invalidate();
-        draw_bar();
-        draw(now_ms());
-    });
+        match place {
+            Place { item, top, .. } if item.path.is_none() && item.url.is_some() => {
+                // fetched again without `open_now`: the list, if it stood, is done as well (decision 9)
+                with(|v| choices::page_opens(&mut v.core.choices, &mut v.core.doc, Some(top)));
+                fetch_link(item.url.unwrap(), true)
+            }
+            p => open(p.item, p.mode, Some(p.top)),
+        }
+    })
 }
 
 /// Change the page zoom, keep the element at the top of the screen at the top (a relayout), remember the zoom. A press
@@ -881,7 +771,7 @@ fn close_find() {
 /// relayout too: it merges with one already asked for, and `start_relayout` only applies the zoom, for the next page.
 fn zoom(f: impl FnOnce(u32) -> u32) {
     let (old, loaded, listed) =
-        with(|v| (v.gate.zoom_asked().unwrap_or(v.vp.zoom), v.doc.loaded, v.choices.standing()));
+        with(|v| (v.core.gate.zoom_asked().unwrap_or(v.core.vp.zoom), v.core.doc.loaded, v.core.choices.standing()));
     let new = f(old);
     if old == new || !(loaded || listed) {
         return;
@@ -898,10 +788,10 @@ fn relayout(anchor: Option<String>, fallback: Fallback, marker: u64, t0: f64) {
             return;
         }
         with(|v| {
-            v.vp.view_top = match (script::decode::<f64>(y), fallback) {
-                (Some(y), _) => v.vp.row_nearest(y),
-                (None, Fallback::Keep) => v.vp.view_top,
-                (None, Fallback::Scale { top, rows }) if rows > 0 => top * v.vp.doc_rows() / rows,
+            v.core.vp.view_top = match (script::decode::<f64>(y), fallback) {
+                (Some(y), _) => v.core.vp.row_nearest(y),
+                (None, Fallback::Keep) => v.core.vp.view_top,
+                (None, Fallback::Scale { top, rows }) if rows > 0 => top * v.core.vp.doc_rows() / rows,
                 (None, Fallback::Scale { .. }) => 0,
             };
         });
@@ -919,7 +809,7 @@ fn relayout(anchor: Option<String>, fallback: Fallback, marker: u64, t0: f64) {
 /// After a re-layout the selection's rectangles are stale: ask the page for them again. Until the answer the
 /// selection is not drawn, so it never shows at its old place over the new layout.
 fn refresh_selection() {
-    if with(|v| v.sel.begin_refresh()) {
+    if with(|v| v.core.sel.begin_refresh()) {
         job(Job::Sel(SelOp::Rects));
     }
 }
@@ -929,25 +819,25 @@ fn refresh_selection() {
 /// request its own screenshot, and nothing else scrolls the view until it is taken.
 fn screenshot() {
     let next = with(|v| {
-        if !v.doc.loaded {
+        if !v.core.doc.loaded {
             return None;
         }
-        v.gate.request_shot();
-        v.gate.start()
+        v.core.gate.request_shot();
+        v.core.gate.start()
     });
     start_next(next);
 }
 
 /// A screenshot the lock let through.
 fn start_shot() {
-    if !with(|v| v.doc.loaded) {
+    if !with(|v| v.core.doc.loaded) {
         // the page went while the screenshot waited (on main the waiting screenshot gave up then too)
         release();
         return next_job();
     }
     let (top_css, h_css, doc) = with(|v| {
-        let doc = v.doc.file_name("");
-        (v.vp.rows_to_css(v.vp.view_top), v.vp.rows_to_css(view_rows(v) as u64), doc)
+        let doc = v.core.doc.file_name("");
+        (v.core.vp.rows_to_css(v.core.vp.view_top), v.core.vp.rows_to_css(v.core.view_rows() as u64), doc)
     });
     eval(&script::top_source_line(top_css), move |line| {
         let line = script::decode::<Option<String>>(line).flatten();
@@ -956,7 +846,7 @@ fn start_shot() {
             Some(n) => format!("{stamp}-{doc}-L{n}.png"),
             None => format!("{stamp}-{doc}.png"),
         };
-        let (p, path) = with(|v| (v.p.clone(), v.doc.base.join("screenshots").join(name.replace('/', "_"))));
+        let (p, path) = with(|v| (v.p.clone(), v.core.doc.base.join("screenshots").join(name.replace('/', "_"))));
         let shown = path.clone();
         let (clipboard, bg) = (p.clipboard.clone(), with(|v| background(v)));
         web::capture_band(&p, top_css, Some(h_css), (0, 0), bg, Sink::Png(path), move |res| {
@@ -965,7 +855,7 @@ fn start_shot() {
                 Ok(_) => {
                     let copied = clipboard.copy_png(&shown).is_ok();
                     let (head, tail) = ("\u{25cf} Screenshot saved to ", if copied { " \u{b7} copied to clipboard" } else { "" });
-                    let room = with(|v| v.vp.g.cols as usize).saturating_sub(2 + text::display_width(head) + text::display_width(tail));
+                    let room = with(|v| v.core.vp.g.cols as usize).saturating_sub(2 + text::display_width(head) + text::display_width(tail));
                     toast(format!("{head}{}{tail}", text::shorten_path(&shown.to_string_lossy(), room)));
                     log(serde_json::json!({"ev": "screenshot", "path": shown}));
                 }
@@ -976,37 +866,19 @@ fn start_shot() {
     });
 }
 
-/// How long a toast stays on the last row.
-const TOAST_MS: u64 = 5000;
-
-/// Show `text` on the last row for `TOAST_MS` (the page draws one row shorter meanwhile); a click on it takes it
-/// away sooner.
+/// A toast for 5 s (`core::Viewer::toast`).
 fn toast(text: String) {
-    toast_for(text, TOAST_MS);
+    exec(with(|v| v.core.toast(text, now_ms())));
 }
 
-/// A toast that stands for `ms`.
+/// A toast that stands for `ms` (`core::Viewer::toast_for`).
 fn toast_for(text: String, ms: u64) {
-    let id = with(|v| v.last.show_toast(text));
-    draw(now_ms());
-    after(ms, move || {
-        if with(|v| v.last.end_toast_if(id)) {
-            row_back_to_page();
-        }
-    });
+    exec(with(|v| v.core.toast_for(text, ms, now_ms())));
 }
 
-/// End the toast (a click on it) and give its row back to the page.
+/// End the toast, a click on it (`core::Viewer::end_toast`).
 fn end_toast() {
-    with(|v| v.last.toast = None);
-    row_back_to_page();
-}
-
-/// Clear the last row a toast stood on and draw the page there again.
-fn row_back_to_page() {
-    let rows = with(|v| v.vp.g.rows);
-    out(&ansi::clear_row(rows));
-    draw(now_ms());
+    exec(with(|v| v.core.end_toast(now_ms())));
 }
 
 /// `YYYYMMDD-HHMMSS` in local time.
@@ -1018,11 +890,11 @@ fn timestamp() -> String {
 /// A local document: its page with absolute references under `browser/`, opened in the browser (`open_target`). A
 /// link: the original address.
 fn browser() {
-    let Some(item) = with(|v| v.doc.item.clone()) else { return };
+    let Some(item) = with(|v| v.core.doc.item.clone()) else { return };
     let target = match (&item.path, &item.url) {
         (Some(path), _) => {
             let opts = with(|v| page_options(v, item.line));
-            let file = with(|v| v.doc.base.join("browser").join(format!("{}.html", v.doc.file_name("page"))));
+            let file = with(|v| v.core.doc.base.join("browser").join(format!("{}.html", v.core.doc.file_name("page"))));
             match page::browser_page(&Doc::File(path.clone()), &opts).and_then(|h| std::fs::write(&file, h)) {
                 Ok(()) => file.display().to_string(),
                 Err(e) => return herdr::notify(&format!("Cannot open in the browser: {e}")),
@@ -1039,8 +911,8 @@ fn browser() {
 /// waiting at the back.
 fn job(j: Job) {
     with(|v| {
-        if v.doc.loaded && !v.choices.standing() {
-            v.pointer.push(j);
+        if v.core.doc.loaded && !v.core.choices.standing() {
+            v.core.pointer.push(j);
         }
     });
     next_job();
@@ -1051,11 +923,11 @@ fn job(j: Job) {
 /// nor while a page loads; each reply, once handled, starts the next.
 fn next_job() {
     let next = with(|v| {
-        if !v.doc.loaded || v.pointer.jobs.is_empty() || !v.gate.try_take(Lock::Pointer) {
+        if !v.core.doc.loaded || v.core.pointer.jobs.is_empty() || !v.core.gate.try_take(Lock::Pointer) {
             return None;
         }
-        let j = v.pointer.next().expect("a job waits");
-        Some((v.doc.marker, j))
+        let j = v.core.pointer.next().expect("a job waits");
+        Some((v.core.doc.marker, j))
     });
     let Some((marker, j)) = next else { return };
     let js = match j {
@@ -1066,7 +938,7 @@ fn next_job() {
         // done with the view: what waited for the lock starts
         release();
         // a reply about a page that has been replaced since is dropped
-        if with(|v| v.doc.marker == marker) {
+        if with(|v| v.core.doc.marker == marker) {
             match j {
                 Job::Hover { .. } => hovered(hit_href(reply)),
                 Job::Click { .. } => {
@@ -1080,7 +952,7 @@ fn next_job() {
             }
         }
         // a draw whose missing tile waited for the script runs now; else the tiles around the view are fetched
-        if with(|v| std::mem::take(&mut v.tiles.dirty)) {
+        if with(|v| std::mem::take(&mut v.core.tiles.dirty)) {
             draw(now_ms());
         } else {
             after(40, prefetch);
@@ -1096,8 +968,8 @@ fn selected(op: SelOp, reply: Option<String>) {
         SelOp::Word { .. } | SelOp::Extend { .. } | SelOp::Rects | SelOp::Clear => {
             let css = script::decode::<Vec<[f64; 4]>>(reply).unwrap_or_default();
             with(|v| {
-                let rects = overlay::rects_from_css(&css, v.vp.css_scale());
-                v.sel.set_rects(rects);
+                let rects = overlay::rects_from_css(&css, v.core.vp.css_scale());
+                v.core.sel.set_rects(rects);
             });
             draw(now_ms());
         }
@@ -1123,26 +995,21 @@ fn hit_href(reply: Option<String>) -> Option<String> {
 /// A hover's answer: the status row shows the link's destination, or goes when there is none.
 fn hovered(href: Option<String>) {
     let redraw = with(|v| {
-        if v.last.status == href {
+        if v.core.last.status == href {
             return None;
         }
-        let was = status_shown(v);
-        v.last.status = href;
-        (was || status_shown(v)).then_some(was)
+        let was = v.core.status_shown();
+        v.core.last.status = href;
+        (was || v.core.status_shown()).then_some(was)
     });
     if let Some(was) = redraw {
         redraw_status(was);
     }
 }
 
-/// Draw again after the status row came, went or changed; a row the page takes back is cleared first, as the page
-/// may end above it.
+/// Draw again after the status row came, went or changed (`core::Viewer::redraw_status`).
 fn redraw_status(was_shown: bool) {
-    let (shown, rows, caret) = with(|v| (status_shown(v), v.vp.g.rows, v.row1.caret));
-    if was_shown && !shown {
-        out(&format!("{}{}", ansi::clear_row(rows), ansi::caret(caret)));
-    }
-    draw(now_ms());
+    exec(with(|v| v.core.redraw_status(was_shown, now_ms())));
 }
 
 /// Open `target` (a web address, a `mailto:` link, or a page's browser copy) with the platform's opener: `$PEEK_OPEN`
@@ -1168,13 +1035,13 @@ fn follow(href: &str) {
         None => (text::percent_decode(rest), None),
     };
     let path = PathBuf::from(path);
-    let same_doc = with(|v| v.doc.item.as_ref().and_then(|i| i.path.as_ref()).and_then(|p| p.parent()) == Some(path.as_path()) || v.doc.item.as_ref().and_then(|i| i.path.as_ref()) == Some(&path));
+    let same_doc = with(|v| v.core.doc.item.as_ref().and_then(|i| i.path.as_ref()).and_then(|p| p.parent()) == Some(path.as_path()) || v.core.doc.item.as_ref().and_then(|i| i.path.as_ref()) == Some(&path));
     if let (Some(frag), true) = (fragment.as_ref(), same_doc || path.is_dir()) {
         return scroll_to_anchor(frag);
     }
     if path.is_file() {
-        if let Some(place) = with(|v| Place::current(&v.doc, &v.vp)) {
-            with(|v| v.history.push(place));
+        if let Some(place) = with(|v| Place::current(&v.core.doc, &v.core.vp)) {
+            with(|v| v.core.history.push(place));
             history_changed();
         }
         open(Item { label: path.display().to_string(), path: Some(path), url: None, line: None }, Mode::Rendered, None);
@@ -1185,147 +1052,57 @@ fn follow(href: &str) {
 fn scroll_to_anchor(frag: &str) {
     eval(&script::element_top(&text::percent_decode(frag)), |y| {
         if let Some(y) = script::decode::<f64>(y).filter(|y| *y >= 0.0) {
-            with(|v| v.vp.view_top = v.vp.row_at(y));
+            with(|v| v.core.vp.view_top = v.core.vp.row_at(y));
             draw(now_ms());
         }
     });
 }
 
-/// Keys while the find row is open; returns true when the key was used. Typing always goes into the query, as in an
-/// editor's find field. The row's items name its keys (Enter and Down step to the next match, Shift+Enter and Up to
-/// the previous one, Esc closes, Alt-c, Alt-w and Alt-r turn the options on and off); page keys (PageUp, PageDown,
-/// Home, End) and anything else fall through to the page.
-fn on_find_key(k: &Key) -> bool {
-    if with(|v| v.row1.find().is_none()) {
-        return false;
-    }
-    let steps = match k {
-        Key::Down => Some(Action::Next),
-        Key::Up => Some(Action::Prev),
-        _ => None,
-    };
-    match (widgets::key_action(&widgets::find_items(), k).or(steps), k) {
-        (Some(action), _) => row_act(action),
-        (None, Key::Backspace) => find_edit(|text| {
-            text.pop();
-        }),
-        (None, Key::Char(c)) => find_edit(|text| text.push(*c)),
-        _ => return false,
-    }
-    true
-}
-
-/// Turn a find option on or off (`FindQuery::toggle`: whole word and regular expression exclude each other).
-fn find_option(option: Action) {
-    with(|v| v.row1.find_mut().map(|f| f.q.toggle(option)));
-    draw_bar();
-    run_find();
-}
-
-fn find_step(by: i64) {
-    with(|v| v.row1.find_mut().map(|f| f.index += by));
-    draw_bar();
-    run_find();
-}
-
-fn find_edit(change: impl FnOnce(&mut String)) {
-    with(|v| {
-        if let Some(f) = v.row1.find_mut() {
-            change(&mut f.q.text);
-            f.index = 0;
-        }
-    });
-    draw_bar();
-    run_find();
-}
-
 /// The bar's Back item came or went: the items moved, so the one under the pointer is no longer known.
 fn history_changed() {
-    with(|v| v.row1.set_hover(None));
+    with(|v| v.core.row1.set_hover(None));
     draw_bar();
 }
 
-/// Leave the zoom row for the bar.
-fn close_menu() {
-    with(|v| v.row1.close_more());
-    draw_bar();
+/// A click on item `n` of the row 1 shows now (`core::Viewer::row_click`).
+fn row_click(n: usize, t: f64) {
+    exec(with(|v| v.core.row_click(n, t)));
 }
 
-/// A click on item `n` of the row 1 shows now.
-fn row_click(n: usize) {
-    let action = with(|v| v.row1.items(v.doc.mode == Mode::Source, !v.history.is_empty()).get(n).map(|i| i.action));
-    if let Some(action) = action {
-        row_act(action);
-    }
-}
-
+/// A key (`core::Viewer::on_key`).
 fn on_key(k: Key, t: f64) {
-    if on_find_key(&k) {
-        return;
-    }
-    if k == Key::Esc && with(|v| v.row1.row == Row1::More) {
-        return close_menu();
-    }
-    let page = with(|v| view_rows(v) as i64 - 2).max(1);
-    match k {
-        Key::Char('q') => quit(),
-        Key::Char('j') | Key::Down => scroll(NOTCH, t),
-        Key::Char('k') | Key::Up => scroll(-NOTCH, t),
-        Key::Char(' ') | Key::PageDown => scroll(page, t),
-        Key::Char('b') | Key::PageUp => scroll(-page, t),
-        Key::Char('g') | Key::Home => scroll(i64::MIN / 2, t),
-        Key::Char('G') | Key::End => scroll(i64::MAX / 2, t),
-        Key::Esc => {
-            if let Some(clear) = with(|v| v.sel.clear_job()) {
-                job(clear);
-            }
-        }
-        // `=` is `+` without shift; Backspace goes back as `h` does
-        Key::Char('=') => act(Action::ZoomIn),
-        Key::Backspace => act(Action::Back),
-        k => {
-            // the bar's and the zoom row's keys, as their items name them (in either view, Back included)
-            let items: Vec<_> = widgets::bar_items(false, true).into_iter().chain(widgets::more_items()).collect();
-            if let Some(action) = widgets::key_action(&items, &k) {
-                return act(action);
-            }
-            if let Key::Char(c @ '1'..='9') = k {
-                let choice = with(|v| v.choices.items.get((c as usize).wrapping_sub('1' as usize)).cloned());
-                if let Some(item) = choice {
-                    open(item, Mode::Rendered, None);
-                }
-            }
-        }
-    }
+    exec(with(|v| v.core.on_key(k, t)));
 }
 
 fn on_mouse(m: Mouse, t: f64) {
-    let (cell_w, cell_h) = with(|v| (v.vp.g.cell_w.max(1), v.vp.g.cell_h.max(1)));
+    let (cell_w, cell_h) = with(|v| (v.core.vp.g.cell_w.max(1), v.core.vp.g.cell_h.max(1)));
     // A report names a cell (herdr before 0.9.4 sends cells even when asked for pixels): its centre stands for the
     // pointer, so positions move in steps of a cell.
     let px = geom::cell_center(m.col, m.row, cell_w, cell_h);
     let row = (px.1 / cell_h) as u16 + 1;
     let col = (px.0 / cell_w) as u16 + 1;
     let on_bar = row == BAR_ROW;
-    let item = if on_bar { with(|v| v.row1.item_at(col)) } else { None };
+    let item = if on_bar { with(|v| v.core.row1.item_at(col)) } else { None };
     match m.kind {
         MouseKind::WheelUp => scroll(-NOTCH, t),
         MouseKind::WheelDown => scroll(NOTCH, t),
         MouseKind::Move => {
-            if with(|v| v.row1.set_hover(item)) {
+            if with(|v| v.core.row1.set_hover(item)) {
                 draw_bar();
             }
             pointer(m, (col, row), px, on_bar, t);
         }
-        MouseKind::Press if with(|v| v.last.toast.is_some() && row == v.vp.g.rows) => end_toast(),
+        MouseKind::Press if with(|v| v.core.last.toast.is_some() && row == v.core.vp.g.rows) => end_toast(),
         MouseKind::Press if on_bar => {
             if let Some(n) = item {
-                row_click(n);
+                row_click(n, t);
             }
         }
         // The status row stands for the link it shows: a press on it follows that link and is no press on the page.
-        MouseKind::Press if m.button == 0 && with(|v| v.doc.loaded && row == v.vp.g.rows && status_shown(v)) => {
-            if let Some(href) = with(|v| v.last.status.clone()) {
+        MouseKind::Press
+            if m.button == 0 && with(|v| v.core.doc.loaded && row == v.core.vp.g.rows && v.core.status_shown()) =>
+        {
+            if let Some(href) = with(|v| v.core.last.status.clone()) {
                 follow(&href);
             }
         }
@@ -1340,22 +1117,23 @@ fn on_mouse(m: Mouse, t: f64) {
 /// the report (a drag past the page at its nearest row), in document CSS px.
 fn pointer(m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
     let (gesture, (x, y), was, held, on_page) = with(|v| {
-        let was = status_shown(v);
-        let held = v.pointer.gestures.held();
-        let (x, y) = geom::page_point(px.0, px.1, v.vp.g.cell_h, FIRST_ROW, view_rows(v), v.vp.css_scale());
-        let point = (x, y + v.vp.rows_to_css(v.vp.view_top));
-        let gesture = v.pointer.gestures.on(m.kind, m.button, cell, t);
+        let was = v.core.status_shown();
+        let held = v.core.pointer.gestures.held();
+        let (cell_h, rows, scale) = (v.core.vp.g.cell_h, v.core.view_rows(), v.core.vp.css_scale());
+        let (x, y) = geom::page_point(px.0, px.1, cell_h, FIRST_ROW, rows, scale);
+        let point = (x, y + v.core.vp.rows_to_css(v.core.vp.view_top));
+        let gesture = v.core.pointer.gestures.on(m.kind, m.button, cell, t);
         if on_bar && m.kind == MouseKind::Move && m.button == 3 {
             // the bar's tooltips take over from the status row
-            v.last.status = None;
-            v.pointer.drop_hover();
+            v.core.last.status = None;
+            v.core.pointer.drop_hover();
         }
         // the toast's row, and the status row while it stands, are not the page's
-        let on_page = cell.1 >= FIRST_ROW && u32::from(cell.1 - FIRST_ROW) < view_rows(v);
+        let on_page = cell.1 >= FIRST_ROW && u32::from(cell.1 - FIRST_ROW) < v.core.view_rows();
         (gesture, point, was, held, on_page)
     });
     // a press hides the status row (the page takes its row back), a release brings it back
-    if was != with(|v| status_shown(v)) {
+    if was != with(|v| v.core.status_shown()) {
         redraw_status(was);
     }
     match gesture {
@@ -1365,7 +1143,7 @@ fn pointer(m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
         Gesture::Extend => job(Job::Sel(SelOp::Extend { x, y })),
         Gesture::Copy => job(Job::Sel(SelOp::Text)),
         Gesture::Click => {
-            if let Some(clear) = with(|v| v.sel.clear_job()) {
+            if let Some(clear) = with(|v| v.core.sel.clear_job()) {
                 job(clear);
             }
             job(Job::Click { x, y });
@@ -1373,7 +1151,7 @@ fn pointer(m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
         _ => {}
     }
     // `prefetch` waits while the button is held: start it again once it is not
-    if held && !with(|v| v.pointer.gestures.held()) {
+    if held && !with(|v| v.core.pointer.gestures.held()) {
         after(40, prefetch);
     }
 }
@@ -1488,7 +1266,8 @@ fn on_state(st: ViewState, first: bool) {
             with(|v| {
                 // the list covers the page and takes its place (`choices::show`): the old file is not followed either
                 let items = st.items.clone();
-                choices::show(items, &mut v.choices, &mut v.doc, &mut v.tiles, &mut v.pointer, &mut v.last, &mut v.sel);
+                let c = &mut v.core;
+                choices::show(items, &mut c.choices, &mut c.doc, &mut c.tiles, &mut c.pointer, &mut c.last, &mut c.sel);
                 v.watcher = None;
             });
             draw_bar();

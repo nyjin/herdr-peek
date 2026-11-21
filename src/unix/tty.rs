@@ -1,6 +1,6 @@
 //! The terminal on POSIX: the pane's size (`TIOCGWINSZ`), raw mode as a guard, SIGWINCH as a flag, SIGINT, SIGTERM
-//! and SIGHUP as a flag with a fallback, stdin read with a timeout (`UnixTty`, the viewer's `Tty`), and stdin read
-//! without echo for a secret (`NoEcho`, the second guard).
+//! and SIGHUP as a flag with a fallback, stdin read with a timeout and stdout written (`UnixTty`, the viewer's `Tty`),
+//! and stdin read without echo for a secret (`NoEcho`, the second guard).
 use crate::base::geom::Geometry;
 use crate::base::platform::Tty;
 use std::any::Any;
@@ -186,6 +186,12 @@ impl Tty for UnixTty {
 
     fn closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    fn write(&self, s: &str) {
+        let mut o = io::stdout().lock();
+        let _ = o.write_all(s.as_bytes());
+        let _ = o.flush();
     }
 }
 

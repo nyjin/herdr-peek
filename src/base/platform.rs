@@ -118,6 +118,8 @@ pub trait Tty {
     fn read(&self, timeout_ms: u64) -> Vec<u8>;
     /// The input has closed (the pane went).
     fn closed(&self) -> bool;
+    /// Write `s` to the terminal and flush it. Errors are ignored: a pane that went cannot be told.
+    fn write(&self, s: &str);
 }
 
 /// Pixels stashed under a name for the terminal to read, and freed when the terminal will not.
