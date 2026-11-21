@@ -23,16 +23,14 @@ use crate::services::overlay::{self, StripView};
 use crate::services::page::{self, Doc, PageOptions};
 use crate::services::theme;
 use crate::services::{herdr, script, state, widgets};
-use crate::unix::tty;
 use objc2::MainThreadMarker;
 use std::any::Any;
 use std::cell::RefCell;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const BAR_ROW: u16 = 1;
@@ -84,8 +82,9 @@ fn eval(js: &str, done: impl FnOnce(Option<String>) + 'static) {
     let web = with(|v| v.p.web.clone());
     web.eval(js, Box::new(done));
 }
-static ORIG: OnceLock<libc::termios> = OnceLock::new();
-static WINCH: AtomicBool = AtomicBool::new(false);
+/// The terminal's raw-mode guard (`Tty::raw`): `leave_terminal` drops it, from `quit` and from the panic hook, since
+/// `process::exit` and a panic inside a main-queue block (an abort) run no destructors.
+static RAW: Mutex<Option<Box<dyn Any + Send>>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut Viewer) -> R) -> R {
     V.with(|v| f(v.borrow_mut().as_mut().expect("viewer state")))
@@ -127,7 +126,7 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
     };
     V.with(|v| {
         *v.borrow_mut() = Some(Viewer {
-            vp: Viewport { g: tty::geometry(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 },
+            vp: Viewport { g: p.tty.size(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 },
             doc: Document::new(base),
             tiles: Tiles::default(),
             gate: Gate::default(),
@@ -166,7 +165,7 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
 fn platform(mtm: MainThreadMarker) -> Platform {
     use super::{clipboard::Pasteboard, keychain::Keychain, main_loop::MacLoop, system::MacSystem, webview::MacWebView};
     use crate::portable::{opener::CommandOpener, watch::NotifyWatch};
-    use crate::unix::shm::ShmTransport;
+    use crate::unix::{shm::ShmTransport, tty::UnixTty};
     let main = Rc::new(MacLoop::new(mtm));
     let images: Rc<dyn crate::base::platform::ImageTransport> = Rc::new(ShmTransport::new());
     Platform {
@@ -177,6 +176,7 @@ fn platform(mtm: MainThreadMarker) -> Platform {
         tokens: Arc::new(Keychain),
         watch: Rc::new(NotifyWatch),
         opener: Arc::new(CommandOpener::from_env()),
+        tty: Arc::new(UnixTty::new()),
         images,
     }
 }
@@ -196,34 +196,35 @@ fn session_base(source: &str) -> PathBuf {
     dir
 }
 
+/// Raw mode, the alternate screen, a hidden cursor and mouse reporting; a panic leaves the terminal as `quit` does.
 fn terminal_on() {
-    unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(0, &mut t) == 0 {
-            let _ = ORIG.set(t);
-            libc::cfmakeraw(&mut t);
-            libc::tcsetattr(0, libc::TCSANOW, &t);
-        }
-        libc::signal(libc::SIGWINCH, on_winch as *const () as libc::sighandler_t);
-    }
+    let raw = with(|v| v.p.tty.raw());
+    *RAW.lock().unwrap() = Some(raw);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        leave_terminal();
+        previous(info);
+    }));
     out(&format!("\x1b[?1049h\x1b[?25l\x1b[2J{}", ansi::MOUSE_ON));
 }
 
-fn quit() -> ! {
+/// The images and mouse reporting off, the cursor back, the main screen back, then the mode found at start (the guard
+/// dropped). Touches no viewer state, so the panic hook can call it whatever was borrowed.
+fn leave_terminal() {
     out(&format!("{}{}\x1b[0 q\x1b[?25h\x1b[?1049l", ansi::delete_all(), ansi::MOUSE_OFF));
-    if let Some(t) = ORIG.get() {
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, t) };
+    if let Ok(mut raw) = RAW.lock() {
+        raw.take();
     }
-    std::process::exit(0)
 }
 
-extern "C" fn on_winch(_: libc::c_int) {
-    WINCH.store(true, Ordering::SeqCst);
+fn quit() -> ! {
+    leave_terminal();
+    std::process::exit(0)
 }
 
 /// Re-measure the pane and size the web view: as wide as the pane, as tall as one tile.
 fn apply_geometry() {
-    let g = tty::geometry();
+    let g = with(|v| v.p.tty.size());
     with(|v| {
         v.vp.g = g;
         let (w, h) = v.vp.frame_pt();
@@ -339,11 +340,11 @@ fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, token: u64,
     if with(|v| v.doc.asked != token) {
         return;
     }
-    if (!tty::pixel_size_known() || with(|v| v.theme.asker.query.in_flight())) && tries < 20 {
+    if (!with(|v| v.p.tty.pixel_size_known()) || with(|v| v.theme.asker.query.in_flight())) && tries < 20 {
         return after(50, move || open_when_measured(item, mode, keep_top, token, tries + 1));
     }
     // The size may have arrived since the viewer measured at start: measure again before building the page.
-    if with(|v| v.vp.g) != tty::geometry() {
+    if with(|v| v.vp.g != v.p.tty.size()) {
         apply_geometry();
         draw_bar();
     }
@@ -1360,25 +1361,24 @@ fn pointer(m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
 /// Raw input on a thread of its own; parsed input goes to the main queue. A lone escape that stays alone for
 /// 30 ms is the Esc key.
 fn read_input() {
-    let post = with(|v| v.p.main.poster());
+    let (post, tty) = with(|v| (v.p.main.poster(), v.p.tty.clone()));
     std::thread::spawn(move || {
-        let mut stdin = io::stdin();
         let mut pending: Vec<u8> = Vec::new();
-        let mut buf = [0u8; 4096];
         // Since when the head of `pending` has been an incomplete escape sequence.
         let mut stuck: Option<Instant> = None;
         loop {
-            let mut pfd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-            let ready = unsafe { libc::poll(&mut pfd, 1, 30) };
-            if WINCH.swap(false, Ordering::SeqCst) {
+            let got = tty.read(30);
+            if tty.resized() {
                 post(Box::new(resized));
             }
+            // SIGINT or SIGTERM, or the pane gone: quit as `q` does, which leaves the terminal as it was found
+            if tty.interrupted() || tty.closed() {
+                post(Box::new(|| quit()));
+                return;
+            }
             let mut inputs = Vec::new();
-            if ready > 0 {
-                match stdin.read(&mut buf) {
-                    Ok(0) | Err(_) => post(Box::new(|| quit())),
-                    Ok(n) => pending.extend_from_slice(&buf[..n]),
-                }
+            if !got.is_empty() {
+                pending.extend_from_slice(&got);
                 let (got, used) = input::parse(&pending);
                 pending.drain(..used);
                 if used > 0 {

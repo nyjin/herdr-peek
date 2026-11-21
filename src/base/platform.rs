@@ -5,6 +5,7 @@
 //! peek is also meant to run under WSL2 (herdr and peek in WSL, shown in WezTerm on Windows), so no trait assumes
 //! what only a native desktop has: a clipboard change counter (an adapter without one derives it by comparing the
 //! contents), a running keyring, or an `open` that reaches the user's browser (`$PEEK_OPEN` names another).
+use crate::base::geom::Geometry;
 use std::any::Any;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -92,6 +93,24 @@ pub trait System {
     fn local_time(&self) -> LocalTime;
 }
 
+/// The terminal the viewer runs in. `read` blocks for up to its timeout, so it runs on an input thread.
+pub trait Tty {
+    /// Raw mode until the returned guard is dropped (it restores the mode found).
+    fn raw(&self) -> Box<dyn Any + Send>;
+    /// The pane's cells and pixels.
+    fn size(&self) -> Geometry;
+    /// Whether the pane reports its size in pixels yet (herdr sends it a moment after the pane starts).
+    fn pixel_size_known(&self) -> bool;
+    /// Whether the pane changed size since the last call (takes the flag).
+    fn resized(&self) -> bool;
+    /// Whether the process was asked to stop (SIGINT or SIGTERM) since the last call (takes the flag).
+    fn interrupted(&self) -> bool;
+    /// What arrives within `timeout_ms`; empty when nothing did, or when the input has closed (`closed`).
+    fn read(&self, timeout_ms: u64) -> Vec<u8>;
+    /// The input has closed (the pane went).
+    fn closed(&self) -> bool;
+}
+
 /// Pixels stashed under a name for the terminal to read, and freed when the terminal will not.
 pub trait ImageTransport {
     /// A `w` x `h` RGBA buffer that `fill` draws into, stashed; `None` when it could not be made.
@@ -141,8 +160,9 @@ pub trait Opener {
 }
 
 /// The platform, as the entry point builds it. Trait objects, no generics. The adapters that threads other than the
-/// main one use are `Arc` and `Send + Sync`: the token store (the link fetch's thread) and the opener (run off the
-/// main thread so it never holds the loop up); threads post to the loop through `MainLoop::poster`.
+/// main one use are `Arc` and `Send + Sync`: the token store (the link fetch's thread), the opener (run off the main
+/// thread so it never holds the loop up) and the terminal (the input thread); threads post to the loop through
+/// `MainLoop::poster`.
 #[derive(Clone)]
 pub struct Platform {
     pub web: Rc<dyn WebView>,
@@ -152,5 +172,7 @@ pub struct Platform {
     pub tokens: Arc<dyn TokenStore + Send + Sync>,
     pub watch: Rc<dyn FileWatch>,
     pub opener: Arc<dyn Opener + Send + Sync>,
+    /// Read on the input thread.
+    pub tty: Arc<dyn Tty + Send + Sync>,
     pub images: Rc<dyn ImageTransport>,
 }
