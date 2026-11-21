@@ -10,7 +10,7 @@ in the pane beside it with Kitty graphics. One Rust crate; the repository root i
   - `services/`: pages, themes, page scripts, fetching, path resolution, state files, herdr calls, row-1 widgets;
   - entry points: `main.rs` and `cli/` (link, actions, select to open, the watcher, auth).
   - Adapters import only `base`: `unix/` (the terminal) and `mac/` (WebKit renderer, viewer, FSEvents, Keychain,
-    pasteboard; macOS only). `tests/layers.rs` lists the temporary exceptions (the viewer in `mac/`). Everything
+    pasteboard; macOS only). `tests/layers.rs` lists the temporary exceptions (the viewer and its renderer in `mac/`). Everything
     else builds and tests on Linux too.
 - `tests/`: `cargo test`, including `tests/language.rs` (the language rule below) and `tests/layers.rs`; shared
   fixtures in `tests/common/`.

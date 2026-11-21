@@ -79,9 +79,17 @@ fn first_names(rest: &str) -> Vec<&str> {
     names
 }
 
-/// The source without comments: each line cut at `//`. Lines stay where they are, so offsets give line numbers.
+/// The source without comments: each line cut at its first `//` that does not follow a `:` (a URL scheme, as in
+/// `"https://..."`). Lines stay where they are, so offsets give line numbers.
 fn strip_comments(source: &str) -> String {
-    source.lines().map(|line| line.split_once("//").map_or(line, |(code, _)| code)).collect::<Vec<_>>().join("\n")
+    source
+        .lines()
+        .map(|line| {
+            let cut = line.match_indices("//").map(|(i, _)| i).find(|&i| !line[..i].ends_with(':'));
+            cut.map_or(line, |i| &line[..i])
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Every import in `source` (a file at `rel` under `src/`) that breaks the layer direction, as
@@ -186,6 +194,8 @@ fn a_planted_upward_import_is_caught() {
     assert_eq!(violations("services/sample.rs", "use crate::{base::text, cli::link};").len(), 1);
     assert_eq!(violations("services/fetch/sample.rs", "use super::super::super::cli::link;").len(), 1);
     assert_eq!(violations("unix/sample.rs", "fn f() { crate::services::state::zoom(); }").len(), 1);
+    // after a URL in a string on the same line: the `//` of `https://` starts no comment
+    assert_eq!(violations("services/sample.rs", "let u = (\"https://x\", crate::cli::link::ACTIONS);").len(), 1);
     // what the direction allows: lower layers, the same layer, `super::` inside it, and a comment
     let fine = concat!(
         "use crate::base::text;\n",

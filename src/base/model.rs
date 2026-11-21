@@ -48,7 +48,7 @@ const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?'];
 pub enum Target {
     /// `repo` is `owner/name`.
     GithubPr { repo: String, number: u64 },
-    /// `text` is normalized (`resolve::normalize`); a web address that is not a GitHub PR stays a `Path` and
+    /// `text` is normalized (`services::resolve::normalize`); a web address that is not a GitHub PR stays a `Path` and
     /// starts with `http://` or `https://`.
     Path { text: String, line: Option<u32> },
 }
@@ -89,7 +89,7 @@ pub fn classify(text: &str) -> Target {
     Target::Path { text: t, line }
 }
 
-/// `resolve::normalize`, also giving the line of a `:line[:col]` suffix. A web address keeps its `:port`.
+/// `services::resolve::normalize`, also giving the line of a `:line[:col]` suffix. A web address keeps its `:port`.
 pub(crate) fn split_line(text: &str) -> (String, Option<u32>) {
     let t = text.trim();
     let mut t = t.strip_prefix("file://").unwrap_or(t);
