@@ -9,12 +9,12 @@ in the pane beside it with Kitty graphics. One Rust crate; the repository root i
   - `base/`: data types, pure helpers, platform traits;
   - `services/`: pages, themes, page scripts, fetching, path resolution, state files, herdr calls, row-1 widgets;
   - `core/`: the viewer's platform-neutral state and rules;
-  - entry points: `main.rs`, `cli/` (link, actions, select to open, the watcher, auth) and `driver/` (runs the
-    core's effects through the platform traits; it imports no adapter).
+  - entry points: `main.rs` (puts the platform together from the adapters), `cli/` (link, actions, select to open,
+    the watcher, auth) and `driver/` (runs the viewer: its loop, its threads and the core's effects, through the
+    platform traits; it imports no adapter).
   - Adapters implement `base::platform`'s traits and import only `base`: `unix/` (the terminal, shared memory,
     locks, the herdr socket check), `portable/` (file events on `notify`, the opener) and `mac/` (WebKit view, main
-    loop, system values, Keychain, pasteboard; macOS only). `tests/layers.rs` lists the temporary exception: the
-    viewer in `mac/`, until the driver owns the loop. Everything else builds and tests on Linux too.
+    loop, system values, Keychain, pasteboard; macOS only). Everything else builds and tests on Linux too.
 - `tests/`: `cargo test`, including `tests/language.rs` (the language rule below) and `tests/layers.rs`; shared
   fixtures in `tests/common/`.
 - `bin/peek`: runs `target/release/peek` from the checkout.

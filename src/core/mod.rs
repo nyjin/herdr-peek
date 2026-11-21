@@ -1,9 +1,10 @@
 //! The core layer: the viewer's platform-neutral state and rules, built on `services` and `base`. Nothing here
 //! calls a platform API, a global or the clock.
 //!
-//! `Viewer` holds the sub-states; its methods (`ext`) take what happened (a key, a script's answer, a timer) and
-//! return the `Effect`s that answer it, which `driver::execute` runs. Answers come back as `Event`s carrying the
-//! `Reply` or `Timer` the effect named, and each kind's staleness is decided here, by the epoch it carries.
+//! `Viewer` holds the sub-states. `handle` takes what happened (an `Event`: a key, a new state, a script's answer, a
+//! timer), with the time the driver handles it, and hands it to the method for its kind (`ext`); each returns the
+//! `Effect`s that answer it, which the driver runs (`driver::run`). Answers come back as `Event`s carrying the `Reply`
+//! or `Timer` the effect named, and each kind's staleness is decided here, by the epoch it carries.
 pub mod choices;
 pub mod document;
 pub mod ext;
@@ -17,9 +18,11 @@ pub mod theme_state;
 pub mod tiles;
 
 use crate::base::geom::{Geometry, Viewport};
-use crate::base::model::{Fetched, Item, Mode, SelOp};
+use crate::base::input::Input;
+use crate::base::model::{Fetched, Item, Mode, SelOp, ViewState};
 use crate::base::platform::{LocalTime, Payload, Sink};
 use lock::RelayoutReq;
+use serde_json::json;
 use std::path::PathBuf;
 
 /// The page's first terminal row: row 1 is the bar, the zoom row or the find row.
@@ -32,6 +35,9 @@ pub fn begin_page(doc: &mut document::Document, tiles: &mut tiles::Tiles) -> u64
     tiles.invalidate();
     doc.begin_load()
 }
+
+/// What the start writes in the page area when no file is given.
+const WAITING: &str = "\x1b[3;3HWaiting for a click in the Claude pane ...";
 
 /// The viewer's state: the sub-states, and no platform handle.
 pub struct Viewer {
@@ -73,12 +79,52 @@ impl Viewer {
             choices: choices::Choices::default(),
         }
     }
+
+    /// The one entry: what happened, handled at `now_ms` (an input also carries when it was read), goes to the method
+    /// for its kind, which returns the effects that answer it, in order.
+    pub fn handle(&mut self, ev: Event, now_ms: f64) -> Vec<Effect> {
+        match ev {
+            Event::Start(path) => {
+                let mut fx = self.start();
+                fx.extend(match path {
+                    Some(p) => {
+                        let item = Item { label: p.display().to_string(), path: Some(p), url: None, line: None };
+                        self.open(item, Mode::Rendered, None)
+                    }
+                    None => vec![Effect::Write(WAITING.into())],
+                });
+                fx
+            }
+            Event::Input(Input::Key(k), t) => self.on_key(k, t, now_ms),
+            Event::Input(Input::Mouse(m), t) => self.on_mouse(m, t, now_ms),
+            Event::Input(Input::Reply(r), _) => vec![Effect::Log(json!({"ev": "kitty-reply", "reply": r}), None)],
+            Event::Input(Input::Osc(body), _) => self.on_osc(&body),
+            Event::Input(Input::Attributes, _) => self.on_attributes(),
+            Event::Resized => self.resized(now_ms),
+            Event::StateChanged { state, first } => self.on_state(state, first, now_ms),
+            Event::FileChanged(path) => self.file_changed(&path),
+            Event::PointerDone => self.pointer_done(now_ms),
+            Event::Evaluated(reply, answer) => self.replied(reply, answer, now_ms),
+            Event::Timer(timer) => self.timer(timer, now_ms),
+            Event::Copied { chars, result } => {
+                let mut fx = vec![Effect::Log(json!({"ev": "copy", "chars": chars, "ok": result.is_ok()}), None)];
+                fx.extend(self.copied(result, now_ms));
+                fx
+            }
+            Event::LoadStarted { marker, result } => self.load_started(marker, result, now_ms),
+            Event::Snapshotted(reply, result) => self.snapshotted(reply, result, now_ms),
+            Event::PngCopied { path, result } => self.png_copied(path, result, now_ms),
+            Event::Fetched { token, url, fetched } => self.fetched(token, url, fetched, now_ms),
+            Event::FontsRead { id, fonts, ms } => self.fonts_read(id, fonts, ms),
+            Event::Measured(m, reading) => self.measured(m, reading, now_ms),
+        }
+    }
 }
 
 /// What the core asks the platform to do, in order. An effect whose answer comes back at once (`Load`, `CopyText`,
-/// `CopyPng`, `Measure`) is answered where it stands among the effects, after the method that returned it has built
-/// its whole list: what depends on the answer is in its handler, and nothing after it in the list may (a
-/// `Call::PointerDone` after a copy re-enters the core once the copy's toast is drawn).
+/// `CopyPng`, `Measure`, `PointerDone`) is answered where it stands among the effects, after the method that returned
+/// it has built its whole list: what depends on the answer is in its handler, and nothing after it in the list may (a
+/// `PointerDone` after a copy re-enters the core once the copy's toast is drawn).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     /// Write to the terminal.
@@ -121,14 +167,34 @@ pub enum Effect {
     /// Read the pane's size, whether its pixel size is known and the local time; they come back at once as
     /// `Event::Measured` with what the measure is for.
     Measure(Measure),
-    /// A viewer function not in core yet: the executor hands it back at once, in its place among the effects, as
-    /// `Event::Call`.
-    Call(Call),
+    /// Come back at once as `Event::PointerDone` (`Viewer::pointer_done`), after the effects a pointer script's answer
+    /// led to have run: a copy's result comes back at once, and its toast draws before what the script held up runs.
+    PointerDone,
+    /// A line for the viewer log. With `(key, t0)` it also gets `key`: the ms from `t0` to when it is written.
+    Log(serde_json::Value, Option<(&'static str, f64)>),
+    /// Follow this file's changes (`Event::FileChanged`), or none; the watch before ends.
+    Watch(Option<PathBuf>),
+    /// Leave the terminal as it was found and end the viewer.
+    Quit,
 }
 
-/// What comes back to the core.
+/// What happens to the viewer, and what comes back from its effects. The driver hands each to `Viewer::handle` with
+/// the time it handles it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// The viewer starts: the terminal is asked for its colours, the web view takes the pane's size, and this file is
+    /// shown (`peek viewer <file>`), else a click in the source pane is waited for.
+    Start(Option<PathBuf>),
+    /// Terminal input, read at this time (`Viewer::on_key`, `Viewer::on_mouse`, the colour query's answers).
+    Input(Input, f64),
+    /// The pane changed size.
+    Resized,
+    /// A new state from the source pane's state file; `first` for the first one the viewer reads.
+    StateChanged { state: ViewState, first: bool },
+    /// The shown file changed.
+    FileChanged(PathBuf),
+    /// An `Effect::PointerDone`, handed back.
+    PointerDone,
     /// A script's answer (`None` when it failed), with the reply its `Effect::Eval` named.
     Evaluated(Reply, Option<String>),
     Timer(Timer),
@@ -146,8 +212,6 @@ pub enum Event {
     FontsRead { id: u64, fonts: Vec<String>, ms: f64 },
     /// What a `Measure` effect read.
     Measured(Measure, Reading),
-    /// A `Call` effect, handed back for the viewer to run.
-    Call(Call),
 }
 
 /// What the platform says when measured: the pane's size, whether its pixel size is known yet (herdr reports it a
@@ -287,19 +351,4 @@ pub enum Timer {
     Width { relayout: Relayout, inner: f64, since: f64, last_h: f64 },
     /// Colour query `id`'s time is up: the theme is built with what came.
     AskDeadline { id: u64 },
-}
-
-/// A viewer function not in core yet (`src/mac/viewer.rs`), run in its place among the effects; Task 12 moves the
-/// rest out of the viewer.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Call {
-    /// `Viewer::pointer_done`, after the effects a pointer script's answer led to have run: a copy's result comes back
-    /// at once, and its toast draws before what the script held up runs.
-    PointerDone,
-    /// `quit()`.
-    Quit,
-    /// A line for the viewer log. With `(key, t0)` it also gets `key`: the ms from `t0` to when it is written.
-    Log(serde_json::Value, Option<(&'static str, f64)>),
-    /// Follow this file's changes (`Viewer::file_changed`), or none; the watch before ends.
-    Watch(Option<PathBuf>),
 }

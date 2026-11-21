@@ -1,7 +1,7 @@
 //! A new state from the source pane: its command (a herdr action), its one item to open, or the choice list when
 //! several files match.
 use crate::base::model::ViewState;
-use crate::core::{choices, Call, Effect, Viewer};
+use crate::core::{choices, Effect, Viewer};
 
 impl Viewer {
     /// A new state, at `now_ms`: run its command, or show its items. On the viewer's first read (`first`) a command
@@ -23,7 +23,7 @@ impl Viewer {
                 // the list covers the page and takes its place (`choices::show`): the old file is not followed either
                 let (c, items) = (&mut *self, st.items);
                 choices::show(items, &mut c.choices, &mut c.doc, &mut c.tiles, &mut c.pointer, &mut c.last, &mut c.sel);
-                let mut fx = vec![Effect::Call(Call::Watch(None))];
+                let mut fx = vec![Effect::Watch(None)];
                 fx.extend(self.draw_bar());
                 fx.extend(self.message(&lines));
                 fx

@@ -1,7 +1,6 @@
 //! The pointer in core (`core::Viewer::on_mouse` and what it leads to): gestures, pointer scripts and their answers,
 //! the selection, hover and links, as `src/mac/viewer.rs` did them at the base of Task 10. Mouse reports name cells;
-//! the pane is 120 x 40 cells of 10 x 20 px at dpr 2 and page zoom 150 % (3 device px per CSS px). A `Call` effect is
-//! a viewer function not in core yet.
+//! the pane is 120 x 40 cells of 10 x 20 px at dpr 2 and page zoom 150 % (3 device px per CSS px).
 mod common;
 
 use peek::base::ansi;
@@ -10,7 +9,7 @@ use peek::base::input::{Key, Mouse, MouseKind};
 use peek::base::model::{Item, Mode, SelOp};
 use common::{drew, fold_draws};
 use peek::core::lock::{Lock, RelayoutReq};
-use peek::core::{Call, Effect, Measure, OpenAsk, Reply, Timer, Viewer};
+use peek::core::{Effect, Measure, OpenAsk, Reply, Timer, Viewer};
 use peek::services::script;
 use std::path::PathBuf;
 
@@ -34,10 +33,6 @@ fn shown_in(base: PathBuf) -> Viewer {
 
 fn shown() -> Viewer {
     shown_in(common::nowhere().join("session"))
-}
-
-fn call(c: Call) -> Effect {
-    Effect::Call(c)
 }
 
 fn mouse(kind: MouseKind, button: u8, col: u32, row: u32) -> Mouse {
@@ -78,13 +73,13 @@ fn drag_extends_then_copies_on_release_with_a_toast() {
     let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Press, 0, 10, 6), 0.0, 0.0));
     assert_eq!(js, script::selection(SelOp::Press { x, y }));
     assert_eq!(reply, Reply::Sel { hold: v.gate.hold, marker: 1, op: SelOp::Press { x, y } });
-    assert_eq!(v.replied(reply, Some("null".into()), 10.0), vec![call(Call::PointerDone)]);
+    assert_eq!(v.replied(reply, Some("null".into()), 10.0), vec![Effect::PointerDone]);
     // the drag extends it; the page's rectangles come back in CSS px and are drawn in device px
     let (x, y) = point(20, 6);
     let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Move, 0, 20, 6), 20.0, 20.0));
     assert_eq!(js, script::selection(SelOp::Extend { x, y }));
     let fx = v.replied(reply, Some("[[10,20,100,18]]".into()), 30.0);
-    assert_eq!(fold_draws(fx), vec![drew(30.0), call(Call::PointerDone)]);
+    assert_eq!(fold_draws(fx), vec![drew(30.0), Effect::PointerDone]);
     assert_eq!(v.sel.rects, vec![Rect { x: 30.0, y: 60.0, w: 300.0, h: 54.0 }]);
     assert!(v.sel.has);
     // the release asks for the text; the tiles around the view are fetched again now the button is up
@@ -93,7 +88,7 @@ fn drag_extends_then_copies_on_release_with_a_toast() {
     assert_eq!(fx[3..], [Effect::After(40, Timer::Prefetch)]);
     assert_eq!(js, script::selection(SelOp::Text));
     let fx = v.replied(reply, Some("\"two words\"".into()), 50.0);
-    assert_eq!(fx, vec![Effect::CopyText("two words".into()), call(Call::PointerDone)]);
+    assert_eq!(fx, vec![Effect::CopyText("two words".into()), Effect::PointerDone]);
     // the copy's result: a toast for 2 s, or why it failed
     let fx = fold_draws(v.copied(Ok(()), 60.0));
     assert_eq!(fx[0], drew(60.0));
@@ -108,7 +103,7 @@ fn drag_extends_then_copies_on_release_with_a_toast() {
     let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Move, 0, 31, 9), 3020.0, 3020.0));
     v.replied(reply, Some("[]".into()), 3030.0);
     let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 31, 9), 3040.0, 3040.0));
-    assert_eq!(v.replied(reply, Some("\"\"".into()), 3050.0), vec![call(Call::PointerDone)]);
+    assert_eq!(v.replied(reply, Some("\"\"".into()), 3050.0), vec![Effect::PointerDone]);
 }
 
 #[test]
@@ -120,12 +115,12 @@ fn double_click_selects_a_word() {
     v.replied(reply, Some("null".into()), 5.0);
     let (js, reply) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 12, 8), 50.0, 50.0));
     assert_eq!(js, script::hit(x, y));
-    assert_eq!(v.replied(reply, Some("null".into()), 60.0), vec![call(Call::PointerDone)]);
+    assert_eq!(v.replied(reply, Some("null".into()), 60.0), vec![Effect::PointerDone]);
     // a second press in the same cell within the system's interval selects the word
     let (js, reply) = only_script(&v.on_mouse(mouse(MouseKind::Press, 0, 12, 8), 200.0, 200.0));
     assert_eq!(js, script::selection(SelOp::Word { x, y }));
     let fx = v.replied(reply, Some("[[40,60,30,18]]".into()), 210.0);
-    assert_eq!(fold_draws(fx), vec![drew(210.0), call(Call::PointerDone)]);
+    assert_eq!(fold_draws(fx), vec![drew(210.0), Effect::PointerDone]);
     assert!(v.sel.has);
     // its release copies it
     let (js, _) = ran(&v.on_mouse(mouse(MouseKind::Release, 0, 12, 8), 260.0, 260.0));
@@ -141,12 +136,12 @@ fn hover_shows_the_status_row_unless_held_or_toasted() {
     assert_eq!(js, script::hit(x, y));
     assert_eq!(reply, Reply::Hit { hold: v.gate.hold, marker: 1, click: false });
     let fx = v.replied(reply, Some("\"https://example.com/a\"".into()), 10.0);
-    assert_eq!(fold_draws(fx), vec![drew(10.0), call(Call::PointerDone)]);
+    assert_eq!(fold_draws(fx), vec![drew(10.0), Effect::PointerDone]);
     assert!(v.status_shown());
     assert_eq!(v.view_rows(), 38);
     // the same link again changes nothing
     let (_, reply) = ran(&v.on_mouse(mouse(MouseKind::Move, 3, 6, 3), 20.0, 20.0));
-    assert_eq!(v.replied(reply, Some("\"https://example.com/a\"".into()), 30.0), vec![call(Call::PointerDone)]);
+    assert_eq!(v.replied(reply, Some("\"https://example.com/a\"".into()), 30.0), vec![Effect::PointerDone]);
     // a press hides it (the page takes its row back, cleared first); the release brings it back
     let fx = fold_draws(v.on_mouse(mouse(MouseKind::Press, 0, 40, 10), 40.0, 40.0));
     let clear = Effect::Write(format!("{}{}", ansi::clear_row(40), ansi::caret(None)));
@@ -185,7 +180,7 @@ fn click_on_a_link_opens_or_pushes_history_and_back_returns() {
     // a web address and a mail link go to the opener
     let mut v = shown();
     let fx = click(&mut v, "\"https://example.com/b\"");
-    assert_eq!(fx, vec![Effect::Open("https://example.com/b".into()), call(Call::PointerDone)]);
+    assert_eq!(fx, vec![Effect::Open("https://example.com/b".into()), Effect::PointerDone]);
     let mut v = shown();
     let fx = click(&mut v, "\"mailto:someone@example.com\"");
     assert_eq!(fx[0], Effect::Open("mailto:someone@example.com".into()));
@@ -202,7 +197,7 @@ fn click_on_a_link_opens_or_pushes_history_and_back_returns() {
     let fx = click(&mut v, &format!("\"file://{}\"", other.display()));
     let ask = OpenAsk { item: item_at(other.clone()), mode: Mode::Rendered, keep_top: None, token: 1, tries: 0 };
     let open = Effect::Measure(Measure::Open(ask));
-    assert!(matches!(fx.as_slice(), [Effect::Write(_), o, p] if *o == open && *p == call(Call::PointerDone)), "{fx:?}");
+    assert!(matches!(fx.as_slice(), [Effect::Write(_), o, p] if *o == open && *p == Effect::PointerDone), "{fx:?}");
     assert!(!v.history.is_empty());
     // Back returns to it
     let fx = v.on_key(Key::Char('h'), 20.0, 20.0);
@@ -217,7 +212,7 @@ fn click_on_a_link_opens_or_pushes_history_and_back_returns() {
     assert_eq!(fx[0], Effect::Eval(script::element_top("part 3"), Reply::Anchor { marker: 1 }));
     let mut v = shown();
     let missing = format!("\"file://{}\"", common::nowhere().join("missing.md").display());
-    assert_eq!(click(&mut v, &missing), vec![call(Call::PointerDone)]);
+    assert_eq!(click(&mut v, &missing), vec![Effect::PointerDone]);
     // the status row stands for its link: a press on it follows that link
     let mut v = shown();
     v.last.status = Some("https://example.com/c".into());
@@ -258,7 +253,7 @@ fn stale_pointer_reply_is_dropped() {
     // another page loads before the answer: the lock still goes, the answer is not shown
     peek::core::begin_page(&mut v.doc, &mut v.tiles);
     let fx = v.replied(reply, Some("\"https://example.com/a\"".into()), 10.0);
-    assert_eq!(fx, vec![call(Call::PointerDone)]);
+    assert_eq!(fx, vec![Effect::PointerDone]);
     assert_eq!(v.last.status, None);
     assert_eq!(v.gate.lock, Lock::Free);
     // so is an anchor's answer about the page that went
@@ -282,7 +277,7 @@ fn selection_rects_follow_a_relayout() {
     assert_eq!(js, script::selection(SelOp::Rects));
     // the same CSS rectangles now cover 3 device px per CSS px
     let fx = v.replied(reply, Some("[[10,20,100,18]]".into()), 10.0);
-    assert_eq!(fold_draws(fx), vec![drew(10.0), call(Call::PointerDone)]);
+    assert_eq!(fold_draws(fx), vec![drew(10.0), Effect::PointerDone]);
     assert_eq!(v.sel.rects, vec![Rect { x: 30.0, y: 60.0, w: 300.0, h: 54.0 }]);
     // without a selection nothing is asked
     let mut v = shown();

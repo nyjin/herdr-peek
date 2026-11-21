@@ -2,7 +2,7 @@
 //! resolution context, colours, and the `peek` binary with a clean environment. Each test file uses what it needs.
 #![allow(dead_code)]
 use peek::base::color::Rgb;
-use peek::core::{Call, Effect, Timer};
+use peek::core::{Effect, Timer};
 use peek::services::resolve::Context;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -90,7 +90,7 @@ pub fn peek_command() -> Command {
 
 /// What a draw stands for in `fold_draws`: the draw for the key or event at `t`, its tiles placed.
 pub fn drew(t: f64) -> Effect {
-    Effect::Call(Call::Log(serde_json::json!({ "drew": t }), None))
+    Effect::Log(serde_json::json!({ "drew": t }), None)
 }
 
 /// `fx` (a core method's effects) with each draw that placed its tiles folded into `drew(t)`: the screen written
@@ -116,7 +116,7 @@ pub fn fold_draws(fx: Vec<Effect>) -> Vec<Effect> {
 
 /// The key or event time of the draw at the head of `fx`, if a draw that placed its tiles is there.
 fn draw_at(fx: &[Effect]) -> Option<f64> {
-    let [Effect::Write(s), Effect::Call(Call::Log(line, Some((key, t)))), Effect::After(ms, timer), ..] = fx else {
+    let [Effect::Write(s), Effect::Log(line, Some((key, t))), Effect::After(ms, timer), ..] = fx else {
         return None;
     };
     let then = matches!((ms, timer), (40, Timer::Prefetch) | (0, Timer::Draw(_)));

@@ -6,7 +6,7 @@ use crate::base::geom::Geometry;
 use crate::base::model::{Fetched, Item, Mode};
 use crate::core::history::Place;
 use crate::core::lock::RelayoutReq;
-use crate::core::{choices, Call, Effect, Measure, OpenAsk, Reading, Reply, Timer, Viewer};
+use crate::core::{choices, Effect, Measure, OpenAsk, Reading, Reply, Timer, Viewer};
 use crate::services::page::{self, Doc};
 use crate::services::script::{self, ReadyReply};
 use serde_json::json;
@@ -102,7 +102,7 @@ impl Viewer {
         choices::page_opens(&mut self.choices, &mut self.doc, keep_top);
         self.row1.close_find();
         // a file is followed for changes; a link is not
-        let mut fx = vec![Effect::Call(Call::Watch(item.path.clone()))];
+        let mut fx = vec![Effect::Watch(item.path.clone())];
         fx.extend(self.draw_bar());
         if keep_top.is_none() {
             let name = self.doc.title.clone();

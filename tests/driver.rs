@@ -6,11 +6,11 @@ use peek::base::platform::{
     Clipboard, FileWatch, ImageTransport, LocalTime, MainLoop, Opener, Payload, Platform, Poster, Sink, System,
     SystemValues, TokenStore, Tty, WebView,
 };
-use peek::core::{AfterTile, Call, Effect, Event, Measure, Reading, Reply, Timer};
+use peek::core::{AfterTile, Effect, Event, Measure, Reading, Reply, Timer};
 use peek::driver;
 use std::any::Any;
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -258,7 +258,7 @@ fn execute_runs_effects_in_order_and_posts_what_comes_back() {
     let web = fake("[2,0,300]", Err("unused".into()));
     let effects = vec![
         Effect::Write("a".into()),
-        Effect::Call(Call::Quit),
+        Effect::PointerDone,
         Effect::Eval("find()".into(), Reply::FindClear { marker: 3 }),
         Effect::After(700, Timer::Toast { id: 4 }),
         Effect::Write("b".into()),
@@ -266,7 +266,7 @@ fn execute_runs_effects_in_order_and_posts_what_comes_back() {
     driver::execute(&platform(web.clone()), effects, |ev| SEEN.with(|seen| seen.borrow_mut().push(Seen::Posted(ev))));
     let expected = vec![
         Seen::Write("a".into()),
-        Seen::Posted(Event::Call(Call::Quit)),
+        Seen::Posted(Event::PointerDone),
         Seen::Posted(Event::Evaluated(Reply::FindClear { marker: 3 }, Some("[2,0,300]".into()))),
         Seen::Posted(Event::Timer(Timer::Toast { id: 4 })),
         Seen::Write("b".into()),
@@ -286,4 +286,36 @@ fn a_copy_comes_back_with_its_result() {
         Seen::Write("after".into()),
     ];
     assert_eq!(SEEN.with(|seen| seen.take()), expected);
+}
+
+/// A file watch that reports one change at once, and says when its guard is dropped.
+struct OneChange(Rc<RefCell<Vec<String>>>);
+impl FileWatch for OneChange {
+    fn watch(&self, path: &Path, on_change: Box<dyn Fn() + Send>) -> Box<dyn Any> {
+        self.0.borrow_mut().push(format!("watch {}", path.display()));
+        on_change();
+        Box::new(Dropped(self.0.clone()))
+    }
+}
+
+struct Dropped(Rc<RefCell<Vec<String>>>);
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push("dropped".into());
+    }
+}
+
+#[test]
+fn a_watch_posts_the_file_changes_until_the_next_watch_ends_it() {
+    let watched = Rc::new(RefCell::new(Vec::new()));
+    let mut p = platform(fake("", Err("unused".into())));
+    p.watch = Rc::new(OneChange(watched.clone()));
+    let post = |ev| SEEN.with(|seen: &RefCell<Vec<Seen>>| seen.borrow_mut().push(Seen::Posted(ev)));
+    let a = PathBuf::from("/x/a.md");
+    driver::execute(&p, vec![Effect::Watch(Some(a.clone()))], post);
+    assert_eq!(SEEN.with(|seen| seen.take()), vec![Seen::Posted(Event::FileChanged(a))]);
+    assert_eq!(watched.borrow().as_slice(), ["watch /x/a.md"]);
+    driver::execute(&p, vec![Effect::Watch(None)], post);
+    assert_eq!(watched.borrow().as_slice(), ["watch /x/a.md", "dropped"]);
+    assert_eq!(SEEN.with(|seen| seen.take()), vec![]);
 }

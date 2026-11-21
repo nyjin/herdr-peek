@@ -12,7 +12,7 @@ use peek::base::model::{Action, Fetched, Item, Mode, ViewState};
 use peek::base::platform::{LocalTime, Payload, Sink};
 use peek::core::ext::jobs::NUDGE_JS;
 use peek::core::lock::{Lock, RelayoutReq};
-use peek::core::{AfterTile, Call, Effect, Fallback, Measure, OpenAsk, Reading, Relayout, Reply, Timer, Viewer};
+use peek::core::{AfterTile, Effect, Fallback, Measure, OpenAsk, Reading, Relayout, Reply, Timer, Viewer};
 use peek::services::{page, script};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -66,7 +66,7 @@ fn reading(size: Geometry) -> Reading {
 fn logs(fx: &[Effect]) -> Vec<Value> {
     fx.iter()
         .filter_map(|e| match e {
-            Effect::Call(Call::Log(line, _)) => Some(line.clone()),
+            Effect::Log(line, _) => Some(line.clone()),
             _ => None,
         })
         .collect()
@@ -79,7 +79,7 @@ fn logged(fx: &[Effect], ev: &str) -> Option<Value> {
 
 /// `fx` without the log lines.
 fn quiet(fx: Vec<Effect>) -> Vec<Effect> {
-    fx.into_iter().filter(|e| !matches!(e, Effect::Call(Call::Log(..)))).collect()
+    fx.into_iter().filter(|e| !matches!(e, Effect::Log(..))).collect()
 }
 
 /// The script among `fx` whose reply matches `want`, with that reply.
@@ -144,7 +144,7 @@ fn load_draws_captures_and_transmits() {
     let ask = OpenAsk { item: doc.clone(), mode: Mode::Rendered, keep_top: None, token: 1, tries: 0 };
     assert_eq!(fx, vec![Effect::Measure(Measure::Open(ask.clone()))]);
     let fx = v.measured(Measure::Open(ask), reading(G), 10.0);
-    assert_eq!(fx[0], Effect::Call(Call::Watch(Some(e.doc.clone()))), "the shown file is watched");
+    assert_eq!(fx[0], Effect::Watch(Some(e.doc.clone())), "the shown file is watched");
     assert!(fx.iter().any(|x| matches!(x, Effect::Write(s) if s.contains("Loading doc.md ..."))), "{fx:?}");
     let file = e.base.join("pages").join("1.html");
     assert_eq!(fx.last(), Some(&Effect::Load { url: page::page_url(&file, 1), marker: 1 }));
@@ -423,7 +423,7 @@ fn a_relayout_that_finds_the_page_gone_applies_the_size_and_lets_go() {
     assert!(fx.contains(&Effect::Measure(measure.clone())), "{fx:?}");
     // what follows the measure only marks the draw owed: nothing is drawn or run under the list
     let after: Vec<_> = fx.iter().skip_while(|x| **x != Effect::Measure(measure.clone())).skip(1).collect();
-    assert!(after.iter().all(|x| matches!(x, Effect::Call(Call::Log(..)))), "{after:?}");
+    assert!(after.iter().all(|x| matches!(x, Effect::Log(..))), "{after:?}");
     assert!(matches!(v.gate.lock, Lock::Relayout(_)), "the relayout holds the lock until it is measured");
     let wide = Geometry { cols: 140, rows: 50, cell_w: 10, cell_h: 20 };
     let fx = v.measured(measure, reading(wide), 5.0);
@@ -441,7 +441,7 @@ fn choice_list_blocks_draws_and_digits_open() {
     let other = item_at(Path::new("/elsewhere/b.md"));
     let list = ViewState { seq: 1, items: vec![item_at(&e.doc), other.clone()], mode: Mode::Rendered, command: None };
     let fx = v.on_state(list, false, 1.0);
-    assert_eq!(fx[0], Effect::Call(Call::Watch(None)), "the old file is not followed");
+    assert_eq!(fx[0], Effect::Watch(None), "the old file is not followed");
     assert!(matches!(&fx[1], Effect::Write(s) if s.contains("Choose a file")), "{fx:?}");
     let text = |s: &str| s.contains("Several files match") && s.contains("2  /elsewhere/b.md");
     assert!(matches!(&fx[2], Effect::Write(s) if text(s)), "{fx:?}");
@@ -513,7 +513,7 @@ fn late_fetch_after_the_choice_list_is_dropped() {
     let fx = v.open(link, Mode::Rendered, None);
     let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
     let fx = v.measured(m.clone(), reading(G), 1.0);
-    assert_eq!(fx[0], Effect::Call(Call::Watch(None)));
+    assert_eq!(fx[0], Effect::Watch(None));
     assert_eq!(fx.last(), Some(&Effect::Fetch { url: url.clone(), fresh: false, token: 1 }));
     // the list comes while the fetch runs: the fetch's page never replaces it
     let list = listed(&e);
@@ -689,7 +689,7 @@ fn selection_is_asked_for_again_after_a_relayout() {
     assert_eq!(js, script::selection(peek::base::model::SelOp::Rects));
     let fx = quiet(v.replied(rects, Some("[[1,1,10,10]]".into()), 4.0));
     assert_eq!(v.sel.rects, vec![peek::base::geom::Rect { x: 3.2, y: 3.2, w: 32.0, h: 32.0 }]);
-    assert!(fx.contains(&Effect::Call(Call::PointerDone)), "{fx:?}");
+    assert!(fx.contains(&Effect::PointerDone), "{fx:?}");
 }
 
 // Behaviour decision 11 for the other holders of the lock: a script a capture, a screenshot or a relayout waits on is

@@ -227,7 +227,7 @@ pub fn css_code_fonts(families: &[String]) -> String {
     css
 }
 
-/// The viewer's colour query (`ask_terminal` in `src/mac/viewer.rs`): one at a time, numbered. Done when the fonts
+/// The viewer's colour query (`core::Viewer`'s `ask_terminal`): one at a time, numbered. Done when the fonts
 /// are read and every colour is in, when the device attributes come with no colour (the terminal answers none), or
 /// when its deadline is up (`finish(Some(id))`).
 #[derive(Debug, Default)]

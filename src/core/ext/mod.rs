@@ -19,7 +19,7 @@ pub mod theme_ask;
 use super::history::Place;
 use super::row1::Row1;
 use super::theme_state::AfterAsk;
-use super::{Call, Effect, Reply, Timer, Viewer, FIRST_ROW};
+use super::{Effect, Reply, Timer, Viewer, FIRST_ROW};
 use crate::base::ansi;
 use crate::base::input::Key;
 use crate::base::model::{Action, Mode};
@@ -34,18 +34,14 @@ pub const NOTCH: i64 = 3;
 /// How long a toast stays on the last row.
 pub const TOAST_MS: u64 = 5000;
 
-fn call(c: Call) -> Effect {
-    Effect::Call(c)
-}
-
 /// A line for the viewer log.
 fn log(line: serde_json::Value) -> Effect {
-    call(Call::Log(line, None))
+    Effect::Log(line, None)
 }
 
 /// A line for the viewer log with `key`: the ms from `t0` to when it is written.
 fn log_since(line: serde_json::Value, key: &'static str, t0: f64) -> Effect {
-    call(Call::Log(line, Some((key, t0))))
+    Effect::Log(line, Some((key, t0)))
 }
 
 impl Viewer {
@@ -286,7 +282,7 @@ impl Viewer {
         }
         let page = (self.view_rows() as i64 - 2).max(1);
         match k {
-            Key::Char('q') => vec![call(Call::Quit)],
+            Key::Char('q') => vec![Effect::Quit],
             Key::Char('j') | Key::Down => self.scroll(NOTCH, t, now_ms),
             Key::Char('k') | Key::Up => self.scroll(-NOTCH, t, now_ms),
             Key::Char(' ') | Key::PageDown => self.scroll(page, t, now_ms),

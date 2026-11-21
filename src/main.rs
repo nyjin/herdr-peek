@@ -40,10 +40,17 @@ fn main() -> ExitCode {
     }
 }
 
-/// The viewer pane for the Claude pane in `PEEK_SOURCE`; with a file, that file is shown directly.
+/// The viewer pane for the Claude pane in `PEEK_SOURCE`; with a file, that file is shown directly. The macOS
+/// platform, with the Unix terminal and shared memory, and the portable file watch and opener.
 #[cfg(target_os = "macos")]
 fn viewer(path: Option<&std::path::Path>) -> std::io::Result<()> {
-    peek::mac::viewer::run(&std::env::var("PEEK_SOURCE").unwrap_or_default(), path)
+    use peek::portable::{opener::CommandOpener, watch::NotifyWatch};
+    use peek::unix::{shm::ShmTransport, tty::UnixTty};
+    use std::{rc::Rc, sync::Arc};
+    let tty = Arc::new(UnixTty::new(&peek::base::ansi::leave()));
+    let opener = Arc::new(CommandOpener::from_env());
+    let p = peek::mac::platform(tty, Rc::new(ShmTransport::new()), Rc::new(NotifyWatch), opener);
+    peek::driver::run(p, &std::env::var("PEEK_SOURCE").unwrap_or_default(), path)
 }
 
 #[cfg(not(target_os = "macos"))]

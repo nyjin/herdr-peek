@@ -3,7 +3,7 @@
 //! `links`' (a click) and `selection`'s.
 use crate::core::lock::{Lock, NUDGE_MS, WATCHDOG_MS};
 use crate::core::pointer::Job;
-use crate::core::{Call, Effect, Reply, Timer, Viewer};
+use crate::core::{Effect, Reply, Timer, Viewer};
 use crate::services::script;
 
 /// The script a nudge sends: it does nothing, and sending it brings out an answer WebKit holds. It evaluates to a
@@ -83,7 +83,7 @@ impl Viewer {
         if marker == self.doc.marker {
             fx.extend(handle(self, now_ms));
         }
-        fx.push(Effect::Call(Call::PointerDone));
+        fx.push(Effect::PointerDone);
         fx
     }
 

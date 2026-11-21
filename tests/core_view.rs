@@ -14,7 +14,7 @@ use peek::core::lock::{Lock, RelayoutReq};
 use peek::core::pointer::Job;
 use peek::core::row1::{self, Row1};
 use peek::core::theme_state::AfterAsk;
-use peek::core::{AfterTile, Call, Effect, Fallback, Measure, OpenAsk, Relayout, Reply, Timer, Viewer};
+use peek::core::{AfterTile, Effect, Fallback, Measure, OpenAsk, Relayout, Reply, Timer, Viewer};
 use peek::services::script;
 
 const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
@@ -41,10 +41,6 @@ fn shown() -> Viewer {
 /// The open of `item` in `mode`, asked for with token `token`: it measures the pane first.
 fn opens(item: Item, mode: Mode, keep_top: Option<u64>, token: u64) -> Vec<Effect> {
     vec![Effect::Measure(Measure::Open(OpenAsk { item, mode, keep_top, token, tries: 0 }))]
-}
-
-fn call(c: Call) -> Effect {
-    Effect::Call(c)
 }
 
 #[test]
@@ -93,7 +89,7 @@ fn keys_map_to_actions_through_bar_items() {
     let fx = key(Key::Char('s'));
     let line = script::top_source_line(0.0);
     assert!(matches!(fx.as_slice(), [Effect::Eval(js, Reply::ShotLine { .. }), ..] if *js == line), "{fx:?}");
-    assert_eq!(key(Key::Char('q')), vec![call(Call::Quit)]);
+    assert_eq!(key(Key::Char('q')), vec![Effect::Quit]);
     // `=` is `+` without shift; a zoom starts its relayout at once and keeps the zoom for the next viewer
     let zooms = [('+', Action::ZoomIn), ('=', Action::ZoomIn), ('-', Action::ZoomOut), ('0', Action::ZoomReset)];
     for (c, action) in zooms {
@@ -346,7 +342,7 @@ fn a_pointer_script_holds_the_lock_until_its_answer() {
     let answer = Some("\"file:///tmp/a.md\"".to_string());
     let fx = v.replied(reply, answer, 30.0);
     let relayout = Relayout { hold: v.gate.hold, req, fallback: Fallback::Keep, marker: 1, t0: 30.0, anchor: None };
-    assert_eq!(fx, [anchor_read(v.gate.hold, relayout), vec![call(Call::PointerDone)]].concat());
+    assert_eq!(fx, [anchor_read(v.gate.hold, relayout), vec![Effect::PointerDone]].concat());
     assert_eq!(v.last.status.as_deref(), Some("file:///tmp/a.md"));
     assert_eq!(v.gate.lock, Lock::Relayout(req));
     // once the lock is free, the owed draw runs, then the next script; with nothing owed the tiles around the view
@@ -386,7 +382,7 @@ fn a_waiting_screenshot_starts_before_the_answer_is_handled() {
 fn an_answer_about_a_page_that_went_still_releases_the_lock() {
     let (mut v, reply) = hovering();
     peek::core::begin_page(&mut v.doc, &mut v.tiles);
-    assert_eq!(v.replied(reply, Some("null".into()), 30.0), vec![call(Call::PointerDone)]);
+    assert_eq!(v.replied(reply, Some("null".into()), 30.0), vec![Effect::PointerDone]);
     assert_eq!(v.gate.lock, Lock::Free);
 }
 
@@ -428,7 +424,7 @@ fn a_held_reply_is_nudged_out_and_nothing_is_lost() {
     // the held answer comes out: the step ends as it would have, and the text reaches the copy
     let text = Some("\"copied words\"".to_string());
     let fx = v.replied(reply.clone(), text, 110.0);
-    assert_eq!(fx, vec![Effect::CopyText("copied words".into()), call(Call::PointerDone)]);
+    assert_eq!(fx, vec![Effect::CopyText("copied words".into()), Effect::PointerDone]);
     assert_eq!(v.gate.lock, Lock::Free);
     // the nudges stop, and the watchdog does nothing
     assert_eq!(v.timer(Timer::Nudge { hold }, 200.0), vec![]);
@@ -450,7 +446,7 @@ fn an_answer_that_never_comes_is_nudged_until_the_step_fails_at_5_s() {
     let fx = v.timer(Timer::Watchdog(reply.clone()), 5000.0);
     let fallback = Fallback::Scale { top: 0, rows: 600 };
     let relayout = Relayout { hold: v.gate.hold, req, fallback, marker: 1, t0: 5000.0, anchor: None };
-    assert_eq!(fx, [anchor_read(v.gate.hold, relayout), vec![call(Call::PointerDone)]].concat());
+    assert_eq!(fx, [anchor_read(v.gate.hold, relayout), vec![Effect::PointerDone]].concat());
     assert_eq!(v.gate.lock, Lock::Relayout(req));
     // the owed draw stays owed while the relayout holds the lock
     assert_eq!(v.pointer_done(5000.0), vec![]);
@@ -472,7 +468,7 @@ fn a_failed_selection_step_keeps_the_selection_for_esc() {
     let (mut v, reply) = running(Job::Sel(SelOp::Extend { x: 50.0, y: 60.0 }));
     assert!(!v.sel.has);
     let fx = v.timer(Timer::Watchdog(reply), 5000.0);
-    assert_eq!(fx, vec![call(Call::PointerDone)]);
+    assert_eq!(fx, vec![Effect::PointerDone]);
     assert!(v.sel.has);
     assert_eq!(v.gate.lock, Lock::Free);
     // Esc then clears it on the page
@@ -494,7 +490,7 @@ fn a_late_answer_leaves_the_next_script_its_lock() {
     assert_eq!(v.replied(first, Some("null".into()), 5100.0), vec![]);
     assert_eq!(v.gate.lock, Lock::Pointer);
     let fx = v.replied(second, Some("\"text\"".into()), 5200.0);
-    assert_eq!(fx, vec![Effect::CopyText("text".into()), call(Call::PointerDone)]);
+    assert_eq!(fx, vec![Effect::CopyText("text".into()), Effect::PointerDone]);
     assert_eq!(v.gate.lock, Lock::Free);
 }
 

@@ -81,6 +81,18 @@ fn base64(data: &[u8]) -> String {
 pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1003h\x1b[?1006h";
 pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1003l\x1b[?1000l";
 
+/// What the viewer writes on entering the terminal: the alternate screen, the cursor hidden, the screen cleared and
+/// mouse reporting on.
+pub fn enter() -> String {
+    format!("\x1b[?1049h\x1b[?25l\x1b[2J{MOUSE_ON}")
+}
+
+/// What the viewer writes on leaving the terminal: the images and mouse reporting off, the cursor and the main screen
+/// back. The terminal adapter writes it too when a signal's clean quit does not come.
+pub fn leave() -> String {
+    format!("{}{}\x1b[0 q\x1b[?25h\x1b[?1049l", delete_all(), MOUSE_OFF)
+}
+
 /// The terminal cursor for row 1: a blinking bar at `caret` (the find field), or hidden.
 pub fn caret(caret: Option<u16>) -> String {
     match caret {

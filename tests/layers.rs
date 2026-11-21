@@ -4,8 +4,8 @@
 //! them. Imports are read from every `crate::…` and `super::…` path, outside comments.
 use std::path::{Path, PathBuf};
 
-/// Files that count as the entry layer for now, and the task that ends the exception.
-const EXCEPTIONS: &[(&str, &str)] = &[("mac/viewer.rs", "until Task 12")];
+/// Files that count as the entry layer for now, and the task that ends the exception: none left.
+const EXCEPTIONS: &[(&str, &str)] = &[];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layer {

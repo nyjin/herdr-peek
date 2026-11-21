@@ -1,18 +1,90 @@
-//! The viewer's neutral driver: what runs the platform's adapters (through `base::platform`'s traits) for the viewer.
-//! It ranks with the entry points and imports no adapter.
+//! The viewer's neutral driver (`peek viewer`): it runs the core (`core::Viewer`) on the platform's main loop through
+//! `base::platform`'s traits, and imports no adapter. Everything runs on the main loop: each event goes to
+//! `Viewer::handle` with the time it is handled, and the effects that come back run in order (`execute`). The input
+//! thread, the state thread, the fetch and font threads and the file watch only post events to it.
 use crate::base::ansi;
+use crate::base::geom::Viewport;
+use crate::base::input::{self, Input, Key};
 use crate::base::model;
-use crate::base::platform::{Payload, Platform};
-use crate::core::{Effect, Event, Reading};
+use crate::base::platform::{Payload, Platform, Poster, Tty};
+use crate::core::{Effect, Event, Reading, Viewer};
 use crate::services::fetch::{self, Endpoints};
 use crate::services::{herdr, state, theme};
-use std::time::Instant;
+use std::any::Any;
+use std::cell::RefCell;
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+thread_local! {
+    /// The core and the platform, while `run` runs.
+    static VIEWER: RefCell<Option<(Viewer, Platform)>> = const { RefCell::new(None) };
+    /// The viewer log (`Effect::Log`): `$PEEK_LOG`, else the session folder's `viewer.log`.
+    static LOG: RefCell<Option<File>> = const { RefCell::new(None) };
+    /// The shown file's change events (`Effect::Watch`); dropping the guard stops them.
+    static WATCHER: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
+}
+
+/// The viewer's clock: the ms since `run` began.
+static START: OnceLock<Instant> = OnceLock::new();
+/// The terminal, for leaving it (`leave_terminal`).
+static TTY: OnceLock<Arc<dyn Tty + Send + Sync>> = OnceLock::new();
+/// The terminal's raw-mode guard (`Tty::raw`): `leave_terminal` drops it, from `quit` and from the panic hook, since
+/// `process::exit` and a panic inside a main-loop block (an abort) run no destructors.
+static RAW: Mutex<Option<Box<dyn Any + Send>>> = Mutex::new(None);
+
+fn now_ms() -> f64 {
+    START.get().map(|s| s.elapsed().as_secs_f64() * 1000.0).unwrap_or(0.0)
+}
+
+/// Run the viewer pane for the Claude pane `source` on platform `p`; `path`, when given, is shown directly (for
+/// trying the viewer outside the link flow). Starts the input thread, and the state thread when no file is given,
+/// then runs the main loop, which does not return.
+pub fn run(p: Platform, source: &str, path: Option<&Path>) -> io::Result<()> {
+    START.get_or_init(Instant::now);
+    let sys = p.system.values();
+    let base = session_base(source);
+    // Timings and errors go to `$PEEK_LOG`, else to `viewer.log` in the session folder (started fresh each run).
+    let log = match std::env::var_os("PEEK_LOG") {
+        Some(p) => File::options().create(true).append(true).open(p).ok(),
+        None => File::create(base.join("viewer.log")).ok(),
+    };
+    LOG.with(|l| *l.borrow_mut() = log);
+    let vp = Viewport { g: p.tty.size(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 };
+    let core = Viewer::new(vp, base, sys.double_click_ms, sys.dark);
+    let (main, tty) = (p.main.clone(), p.tty.clone());
+    VIEWER.with(|v| *v.borrow_mut() = Some((core, p)));
+    terminal_on(tty.clone());
+    dispatch(Event::Start(path.map(Path::to_path_buf)));
+    if path.is_none() {
+        follow_state(source.to_string(), main.poster());
+    }
+    read_input(tty, main.poster());
+    main.run();
+    Ok(())
+}
+
+/// An event goes to the core with the time it is handled, and the effects that answer it run. Never while the core
+/// is borrowed: an effect whose answer comes back at once dispatches that answer in its place.
+fn dispatch(ev: Event) {
+    let now = now_ms();
+    let (effects, p) = VIEWER.with(|v| {
+        let mut v = v.borrow_mut();
+        let (core, p) = v.as_mut().expect("the viewer runs");
+        (core.handle(ev, now), p.clone())
+    });
+    if !effects.is_empty() {
+        execute(&p, effects, dispatch);
+    }
+}
 
 /// Run `effects` in order through the platform. Answers come back through `post` as events: a script's as
-/// `Event::Evaluated` with its reply, a snapshot's as `Event::Snapshotted`, a timer's as `Event::Timer`; a load's
-/// start, a copy's result and a measure at once; a fetch's page and the fonts from threads of their own, posted to the
-/// main loop. A `Call` is handed to `post` at once, so it runs in its place among the effects; call this outside any
-/// borrow of the viewer's state, as `post` may borrow it.
+/// `Event::Evaluated` with its reply, a snapshot's as `Event::Snapshotted`, a timer's as `Event::Timer`, a file
+/// change as `Event::FileChanged`; a load's start, a copy's result, a measure and a `PointerDone` at once; a fetch's
+/// page and the fonts from threads of their own, posted to the main loop. Call this outside any borrow of the core,
+/// as `post` may borrow it.
 pub fn execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event) + Clone + Send + 'static) {
     for effect in effects {
         match effect {
@@ -65,7 +137,10 @@ pub fn execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event) + Clone 
                     Reading { size: p.tty.size(), pixels_known: p.tty.pixel_size_known(), time: p.system.local_time() };
                 post(Event::Measured(m, reading))
             }
-            Effect::Call(c) => post(Event::Call(c)),
+            Effect::PointerDone => post(Event::PointerDone),
+            Effect::Log(line, since) => log(line, since),
+            Effect::Watch(path) => watch(p, path, post.clone()),
+            Effect::Quit => quit(),
         }
     }
 }
@@ -92,5 +167,162 @@ fn read_fonts(p: &Platform, id: u64, post: impl Fn(Event) + Send + 'static) {
         let fonts = theme::read_code_fonts();
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         poster(Box::new(move || post(Event::FontsRead { id, fonts, ms })));
+    });
+}
+
+/// One JSON line to the viewer log, with its time `t`; with `(key, t0)` also `key`: the ms from `t0` to now.
+fn log(mut line: serde_json::Value, since: Option<(&str, f64)>) {
+    let now = now_ms();
+    if let Some((key, t0)) = since {
+        line[key] = serde_json::json!(now - t0);
+    }
+    line["t"] = serde_json::json!((now * 10.0).round() / 10.0);
+    LOG.with(|f| {
+        if let Some(f) = f.borrow_mut().as_mut() {
+            let _ = writeln!(f, "{line}");
+        }
+    });
+}
+
+/// Follow `path`'s changes, posted as `Event::FileChanged`, or none: the watch before ends.
+fn watch(p: &Platform, path: Option<PathBuf>, post: impl Fn(Event) + Clone + Send + 'static) {
+    WATCHER.with(|w| *w.borrow_mut() = None);
+    let Some(path) = path else { return };
+    let (poster, watched) = (p.main.poster(), path.clone());
+    let guard = p.watch.watch(
+        &path,
+        Box::new(move || {
+            let (post, path) = (post.clone(), watched.clone());
+            poster(Box::new(move || post(Event::FileChanged(path))));
+        }),
+    );
+    WATCHER.with(|w| *w.borrow_mut() = Some(guard));
+}
+
+/// The session folder (`/tmp/peek-<uid>/<project>/<session>`) for the source pane, or a private folder under the
+/// temp dir when it cannot be made; `pages/`, `browser/` and `screenshots/` are created in it.
+fn session_base(source: &str) -> PathBuf {
+    let dir = herdr::pane_get(source).ok().and_then(|p| {
+        let project = state::project_name(p.foreground_cwd.as_deref().unwrap_or(&p.cwd));
+        let session = p.session_id.unwrap_or_else(|| format!("pane-{}", source.replace(':', "-")));
+        state::session_dir(&project, &session).ok()
+    });
+    let dir = dir.unwrap_or_else(|| std::env::temp_dir().join(format!("peek-{}", std::process::id())));
+    for sub in ["pages", "browser", "screenshots"] {
+        let _ = std::fs::create_dir_all(dir.join(sub));
+    }
+    dir
+}
+
+/// Raw mode, the alternate screen, a hidden cursor and mouse reporting. A panic on the main thread (it aborts the
+/// viewer: a main-loop block cannot unwind) leaves the terminal as `quit` does; one on another thread ends only that
+/// thread, and the viewer goes on with the terminal as it was.
+fn terminal_on(tty: Arc<dyn Tty + Send + Sync>) {
+    *RAW.lock().unwrap() = Some(tty.raw());
+    let _ = TTY.set(tty.clone());
+    let main = std::thread::current().id();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == main {
+            leave_terminal();
+        }
+        previous(info);
+    }));
+    tty.write(&ansi::enter());
+}
+
+/// The images and mouse reporting off, the cursor back, the main screen back (`ansi::leave`), then the mode found at
+/// start (the guard dropped). Touches no viewer state, so the panic hook can call it whatever was borrowed.
+fn leave_terminal() {
+    if let Some(tty) = TTY.get() {
+        tty.write(&ansi::leave());
+    }
+    if let Ok(mut raw) = RAW.lock() {
+        raw.take();
+    }
+}
+
+fn quit() -> ! {
+    leave_terminal();
+    std::process::exit(0)
+}
+
+/// Raw input on a thread of its own; parsed input goes to the main loop, a read's inputs in one block. A lone escape
+/// that stays alone for 30 ms is the Esc key.
+fn read_input(tty: Arc<dyn Tty + Send + Sync>, post: Poster) {
+    std::thread::spawn(move || {
+        let mut pending: Vec<u8> = Vec::new();
+        // Since when the head of `pending` has been an incomplete escape sequence.
+        let mut stuck: Option<Instant> = None;
+        loop {
+            let got = tty.read(30);
+            if tty.resized() {
+                post(Box::new(|| dispatch(Event::Resized)));
+            }
+            // SIGINT, SIGTERM or SIGHUP, or the pane gone: quit as `q` does, which leaves the terminal as it was found
+            if tty.interrupted() || tty.closed() {
+                post(Box::new(|| quit()));
+                return;
+            }
+            let mut inputs = Vec::new();
+            if !got.is_empty() {
+                pending.extend_from_slice(&got);
+                let (got, used) = input::parse(&pending);
+                pending.drain(..used);
+                if used > 0 {
+                    stuck = None;
+                }
+                inputs = got;
+            } else if pending == [0x1b] {
+                pending.clear();
+                inputs.push(Input::Key(Key::Esc));
+            }
+            // A sequence that never ends (an `ESC ]` from Alt+]) must not hold up the input behind it. Answers and
+            // mouse reports arrive whole, so 300 ms never cuts a real one; mouse motion keeps bytes coming, so the
+            // limit counts from when the head got stuck, not from the last byte.
+            if pending.len() < 2 {
+                stuck = None;
+            } else if stuck.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(300) {
+                let (got, used) = input::give_up(&pending);
+                pending.drain(..used);
+                inputs.extend(got);
+                stuck = None;
+            }
+            if inputs.is_empty() {
+                continue;
+            }
+            let t = now_ms();
+            post(Box::new(move || {
+                for input in inputs {
+                    dispatch(Event::Input(input, t));
+                }
+            }));
+        }
+    });
+}
+
+/// Watch the source pane's state file and post each new `seq` as `Event::StateChanged`. Its modification time is
+/// checked every 30 ms (a click should show at once) and the file is read only when that changes.
+fn follow_state(source: String, post: Poster) {
+    std::thread::spawn(move || {
+        let path = state::state_file(&source, ".json");
+        let mut last: Option<u128> = None;
+        let mut stamp = None;
+        loop {
+            let now = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if now == stamp && last.is_some() {
+                std::thread::sleep(Duration::from_millis(30));
+                continue;
+            }
+            stamp = now;
+            if let Some(st) = state::read_state(&source) {
+                if last != Some(st.seq) {
+                    let first = last.is_none();
+                    last = Some(st.seq);
+                    post(Box::new(move || dispatch(Event::StateChanged { state: st, first })));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
     });
 }
