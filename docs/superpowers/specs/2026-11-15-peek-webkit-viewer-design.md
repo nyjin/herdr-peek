@@ -119,7 +119,10 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
    list takes the shown page's place, as loading does: nothing draws, scrolls or follows that file's changes until
    another page opens: a number, or `r`, `v` or `h`, which do what they would have done without the list. Nothing
    the pointer did on the page stands: its waiting scripts, the status row and the selection (the selection since
-   2026-11-21, behaviour decision 7 of the layered-core design).
+   2026-11-21, behaviour decision 7 of the layered-core design). Showing the list ends what was under way for the old
+   page: a fetch, a load, a start-up retry or a relayout that finishes later leaves the list alone, and no relayout
+   starts while it stands (a zoom only changes the zoom, for the next page). Since 2026-11-21 (decision 8); before, any
+   of them could draw the old page over the list.
 
 ## The page
 

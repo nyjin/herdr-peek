@@ -470,6 +470,7 @@ fn choice_list_clears_the_selection() {
     // the list dropped the pointer scripts and the status row but kept the selection)
     let mut choices = Choices::default();
     let mut doc = Document::new(PathBuf::from("/tmp/session"));
+    let mut tiles = Tiles::default();
     let mut pointer = Pointer::new(500.0);
     let mut last = LastRow::default();
     let mut sel = Selection::default();
@@ -478,9 +479,32 @@ fn choice_list_clears_the_selection() {
     last.status = Some("#top".into());
     sel.set_rects(vec![Rect { x: 0.0, y: 0.0, w: 10.0, h: 20.0 }]);
     let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
-    choices::show(vec![item("/a.md"), item("/b.md")], &mut choices, &mut doc, &mut pointer, &mut last, &mut sel);
+    let items = vec![item("/a.md"), item("/b.md")];
+    choices::show(items, &mut choices, &mut doc, &mut tiles, &mut pointer, &mut last, &mut sel);
     assert!(choices.standing());
     assert_eq!((doc.loaded, doc.title.as_str()), (false, "Choose a file"), "the list takes the page's place");
     assert!(pointer.jobs.is_empty() && last.status.is_none());
     assert!(!sel.has && sel.rects.is_empty() && sel.clear_job().is_none());
+}
+
+#[test]
+fn choice_list_moves_the_load_epoch_on() {
+    // decision 8: showing the list starts a new page epoch (`core::begin_page`), so whatever was begun for the old page
+    // and carries its marker (a fetch, a load, a start-up retry, a relayout) finds it stale and leaves the list alone
+    let mut choices = Choices::default();
+    let mut doc = Document::new(PathBuf::from("/tmp/session"));
+    let mut tiles = Tiles::default();
+    let mut pointer = Pointer::new(500.0);
+    let mut last = LastRow::default();
+    let mut sel = Selection::default();
+    let in_flight = peek::core::begin_page(&mut doc, &mut tiles);
+    tiles.ready.insert(0);
+    let generation = tiles.generation;
+    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
+    let items = vec![item("/a.md"), item("/b.md")];
+    choices::show(items, &mut choices, &mut doc, &mut tiles, &mut pointer, &mut last, &mut sel);
+    assert_ne!(doc.marker, in_flight, "the load under way is stale");
+    assert_ne!(tiles.generation, generation, "and so is any capture of the old page");
+    assert!(tiles.ready.is_empty());
+    assert!(choices.standing() && !doc.loaded);
 }

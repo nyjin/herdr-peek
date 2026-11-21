@@ -288,14 +288,19 @@ fn message(lines: &[String]) {
 /// Show `item`: build its page (fetching a link first), load it, draw it. `keep_top` puts the view back where it
 /// was (reload, back, file changes).
 fn open(item: Item, mode: Mode, keep_top: Option<u64>) {
-    open_when_measured(item, mode, keep_top, 0);
+    let marker = with(|v| v.doc.marker);
+    open_when_measured(item, mode, keep_top, marker, 0);
 }
 
 /// The page's font size comes from the cell size, which herdr reports a moment after the pane starts: wait for
 /// it (up to a second) before the first page is built.
-fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, tries: u32) {
+/// `marker` is the page epoch the open was asked in: a list or a page shown while it waits makes it stale.
+fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, marker: u64, tries: u32) {
+    if with(|v| v.doc.marker != marker) {
+        return;
+    }
     if (!tty::pixel_size_known() || with(|v| v.theme.asker.query.in_flight())) && tries < 20 {
-        return after(50, move || open_when_measured(item, mode, keep_top, tries + 1));
+        return after(50, move || open_when_measured(item, mode, keep_top, marker, tries + 1));
     }
     // The size may have arrived since the viewer measured at start: measure again before building the page.
     if with(|v| v.vp.g) != tty::geometry() {
@@ -343,6 +348,8 @@ fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
 /// folder, private, when it stores a page.
 fn fetch_link(url: String, fresh: bool) {
     let cache = fetch::cache::links_dir();
+    // the page epoch the fetch is for: a list or a page shown before it is done makes it stale
+    let marker = with(|v| v.doc.marker);
     std::thread::spawn(move || {
         let t = model::classify(&url);
         let fetched = match fetch::fetch(&t, &super::keychain::Keychain, &cache, fresh, &Endpoints::default()) {
@@ -350,6 +357,9 @@ fn fetch_link(url: String, fresh: bool) {
             Err(e) => fetch::error_page(&e, &t),
         };
         DispatchQueue::main().exec_async(move || {
+            if with(|v| v.doc.marker != marker) {
+                return;
+            }
             // the bar names the issue, page or PR rather than the last part of its address
             with(|v| v.doc.title = fetched.title.clone());
             draw_bar();
@@ -631,8 +641,9 @@ fn release() {
 /// A relayout the lock let through. It holds the lock from its scroll-and-anchor to its restore (`relayout`): read
 /// the element at the top of the screen, apply the new pane size and zoom, wait for the page's new width.
 fn start_relayout(req: RelayoutReq) {
-    if !with(|v| v.doc.loaded) {
-        // the page went while the relayout waited: the size and zoom apply now, and the next page is laid out with them
+    if !with(|v| v.doc.loaded && !v.choices.standing()) {
+        // the page went (a load, the list) while the relayout waited: the size and zoom apply now, and the next page is
+        // laid out with them
         if req.resize {
             apply_geometry();
         }
@@ -645,14 +656,14 @@ fn start_relayout(req: RelayoutReq) {
         release();
         return next_job();
     }
-    let (r, top_css, fallback) = with(|v| {
+    let (r, top_css, fallback, marker) = with(|v| {
         // the page is still at the old size and zoom while the anchor is read
         let top_css = v.vp.rows_to_css(v.vp.view_top);
         let fallback = match req.resize {
             true => Fallback::Scale { top: v.vp.view_top, rows: v.vp.doc_rows() },
             false => Fallback::Keep,
         };
-        (v.r.clone(), top_css, fallback)
+        (v.r.clone(), top_css, fallback, v.doc.marker)
     });
     let t0 = now_ms();
     r.eval(&script::scroll_anchor(top_css), move |anchor| {
@@ -669,10 +680,24 @@ fn start_relayout(req: RelayoutReq) {
             (v.r.clone(), v.vp.inner_width())
         });
         r.wait_width(inner, move |doc_h| {
+            if relayout_stale(marker) {
+                return;
+            }
             with(|v| v.vp.doc_h = doc_h);
-            relayout(anchor, fallback, t0);
+            relayout(anchor, fallback, marker, t0);
         });
     });
+}
+
+/// A relayout begun for page epoch `marker` finds the list or another page in its place (decision 8): it leaves the
+/// view, the screen and the list's text alone and only lets go of the lock. True then.
+fn relayout_stale(marker: u64) -> bool {
+    if with(|v| v.doc.marker == marker) {
+        return false;
+    }
+    release();
+    next_job();
+    true
 }
 
 /// Where a relayout puts the view when the anchored element is gone.
@@ -783,20 +808,33 @@ fn close_find() {
 /// Change the page zoom, keep the element at the top of the screen at the top (a relayout), remember the zoom. A press
 /// steps from the zoom asked for last, which a relayout may not have applied yet.
 fn zoom(f: impl FnOnce(u32) -> u32) {
-    let (old, loaded) = with(|v| (v.gate.zoom_asked().unwrap_or(v.vp.zoom), v.doc.loaded));
+    let (old, loaded, listed) =
+        with(|v| (v.gate.zoom_asked().unwrap_or(v.vp.zoom), v.doc.loaded, v.choices.standing()));
     let new = f(old);
-    if old == new || !loaded {
+    if old == new || !(loaded || listed) {
         return;
     }
     let _ = state::set_zoom(new);
+    if listed {
+        // no relayout under the list (decision 8): the zoom applies now, and the next page is laid out with it
+        with(|v| {
+            if let Some(z) = (RelayoutReq { zoom: Some(new), resize: false }).apply_zoom(&mut v.vp) {
+                v.r.set_zoom(z);
+            }
+        });
+        return draw_bar();
+    }
     request_relayout(RelayoutReq { zoom: Some(new), resize: false });
 }
 
 /// The end of a re-layout (a resize or a zoom; the page has its new width): put the anchored element back at the top
 /// (else as `fallback` says), drop the tiles and draw.
-fn relayout(anchor: Option<String>, fallback: Fallback, t0: f64) {
+fn relayout(anchor: Option<String>, fallback: Fallback, marker: u64, t0: f64) {
     let r = with(|v| v.r.clone());
     r.eval(&script::restore(anchor.as_deref().unwrap_or("null")), move |y| {
+        if relayout_stale(marker) {
+            return;
+        }
         with(|v| {
             v.vp.view_top = match (script::decode::<f64>(y), fallback) {
                 (Some(y), _) => v.vp.row_nearest(y),
@@ -1379,7 +1417,8 @@ fn on_state(st: ViewState, first: bool) {
             }
             with(|v| {
                 // the list covers the page and takes its place (`choices::show`): the old file is not followed either
-                choices::show(st.items.clone(), &mut v.choices, &mut v.doc, &mut v.pointer, &mut v.last, &mut v.sel);
+                let items = st.items.clone();
+                choices::show(items, &mut v.choices, &mut v.doc, &mut v.tiles, &mut v.pointer, &mut v.last, &mut v.sel);
                 v.watcher = None;
             });
             draw_bar();
