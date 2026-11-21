@@ -860,7 +860,8 @@ fn start_shot() {
                 Ok(_) => {
                     let copied = clipboard.copy_png(&shown).is_ok();
                     let (head, tail) = ("\u{25cf} Screenshot saved to ", if copied { " \u{b7} copied to clipboard" } else { "" });
-                    let room = with(|v| v.core.vp.g.cols as usize).saturating_sub(2 + text::display_width(head) + text::display_width(tail));
+                    let used = 2 + text::display_width(head) + text::display_width(tail);
+                    let room = with(|v| v.core.vp.g.cols as usize).saturating_sub(used);
                     toast(format!("{head}{}{tail}", text::shorten_path(&shown.to_string_lossy(), room)));
                     log(serde_json::json!({"ev": "screenshot", "path": shown}));
                 }
@@ -1017,7 +1018,8 @@ fn follow(href: &str) {
         None => (text::percent_decode(rest), None),
     };
     let path = PathBuf::from(path);
-    let same_doc = with(|v| v.core.doc.item.as_ref().and_then(|i| i.path.as_ref()).and_then(|p| p.parent()) == Some(path.as_path()) || v.core.doc.item.as_ref().and_then(|i| i.path.as_ref()) == Some(&path));
+    let shown = with(|v| v.core.doc.item.as_ref().and_then(|i| i.path.clone()));
+    let same_doc = shown.as_deref().and_then(|p| p.parent()) == Some(path.as_path()) || shown.as_ref() == Some(&path);
     if let (Some(frag), true) = (fragment.as_ref(), same_doc || path.is_dir()) {
         return scroll_to_anchor(frag);
     }
