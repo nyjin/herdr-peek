@@ -234,7 +234,7 @@ pub enum Measure {
     Resize,
     /// A relayout that found its page gone (a load, the list) applies only the size and the zoom.
     Unloaded(RelayoutReq),
-    /// A resize's relayout, its anchor read: the new size.
+    /// A resize's relayout, its anchor read: the new size. Dropped once the relayout's lock hold has moved on.
     Relayout(Relayout),
     /// A screenshot's file name, from the local time and its source `line` (the rest as `Reply::ShotLine`).
     Shot { hold: u64, top_css: f64, h_css: f64, doc: String, line: Option<String> },

@@ -917,6 +917,27 @@ fn a_silent_width_poll_goes_on_at_5_s_with_the_height_it_had() {
 }
 
 #[test]
+fn a_relayout_measure_that_comes_after_its_step_changes_nothing() {
+    // the driver answers a measure at once; one that came later (from a driver that posts it), after its relayout
+    // went on without it, is dropped by its lock hold instead of starting a second width poll
+    let e = env();
+    let mut v = shown(&e);
+    let fx = v.resized(1.0);
+    let anchor = held(&v, &fx);
+    let fx = v.replied(anchor.clone(), Some("[1,0]".into()), 2.0);
+    let [Effect::Measure(late)] = fx.as_slice() else { panic!("{fx:?}") };
+    let late = late.clone();
+    // the anchor's watchdog fires before that measure is answered: it measures again, and that measure goes on
+    let fx = v.timer(Timer::Watchdog(anchor), 5001.0);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(m.clone(), reading(G), 5002.0);
+    eval_for(&fx, |r| matches!(r, Reply::Width { .. }));
+    let hold = v.gate.hold;
+    assert_eq!(v.measured(late, reading(G), 5003.0), vec![]);
+    assert_eq!(v.gate.hold, hold);
+}
+
+#[test]
 fn a_relayout_overtaken_by_the_list_leaves_it_alone() {
     // decision 8: a relayout begun for the page finds the list in its place when its width poll or its restore
     // answers; it leaves the view, the screen and the list's text alone, lets go of the lock and owes the draw

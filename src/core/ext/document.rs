@@ -55,6 +55,8 @@ impl Viewer {
                 fx
             }
             Measure::Unloaded(req) => self.relayout_unloaded(req, Some(r.size), now_ms),
+            // a relayout's measure under a hold that has moved on (it went on without it) is stale
+            Measure::Relayout(relayout) if !self.gate.holds(relayout.hold) => Vec::new(),
             Measure::Relayout(relayout) => {
                 let mut fx = self.apply_geometry(r.size);
                 fx.extend(self.relayout_sized(relayout, now_ms));
