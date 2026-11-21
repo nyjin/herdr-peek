@@ -76,7 +76,9 @@ impl Viewer {
 }
 
 /// What the core asks the platform to do, in order. An effect whose answer comes back at once (`Load`, `CopyText`,
-/// `CopyPng`, `Measure`) is the last a method returns: what follows from it is in the handler of its answer.
+/// `CopyPng`, `Measure`) is answered where it stands among the effects, after the method that returned it has built
+/// its whole list: what depends on the answer is in its handler, and nothing after it in the list may (a
+/// `Call::PointerDone` after a copy re-enters the core once the copy's toast is drawn).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     /// Write to the terminal.
