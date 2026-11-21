@@ -102,7 +102,8 @@ fn ready_checks_marker_and_ready_state() {
     assert!(s.contains("location.search === a.search"));
     assert!(s.contains("document.readyState === 'complete'"));
     assert!(s.contains("scrollHeight"));
-    assert!(s.contains("querySelector(DOM.hit)") && s.contains(r#""hit":"tr.hit""#), "the marked source line gives the top hint");
+    // the marked source line gives the top hint
+    assert!(s.contains("querySelector(DOM.hit)") && s.contains(r#""hit":"tr.hit""#), "{s}");
 }
 
 #[test]
@@ -222,13 +223,19 @@ fn inline_scripts_take_their_values_as_json() {
     assert_replies_json(&s);
     assert_eq!(args(&s), json!({"id": "a\"b"}));
     assert!(s.contains("document.getElementById(a.id)"), "{s}");
-    for (s, name) in [(scroll_anchor(120.5), "scroll_anchor"), (scroll_probe(120.5), "scroll_probe"), (top_source_line(120.5), "top_source_line")] {
+    let scrolls = [
+        (scroll_anchor(120.5), "scroll_anchor"),
+        (scroll_probe(120.5), "scroll_probe"),
+        (top_source_line(120.5), "top_source_line"),
+    ];
+    for (s, name) in scrolls {
         assert_replies_json(&s);
         assert_eq!(args(&s), json!({"top": 120.5}), "{name}");
         assert!(s.contains("window.scrollTo(0, a.top)"), "{name}: {s}");
     }
     assert!(scroll_anchor(0.0).contains("elementFromPoint(window.innerWidth / 2, y)"), "the anchor after the scroll");
-    assert!(top_source_line(0.0).contains("closest(DOM.line)") && top_source_line(0.0).contains(r#""line":"tr[id^=L]""#));
+    let line = top_source_line(0.0);
+    assert!(line.contains("closest(DOM.line)") && line.contains(r#""line":"tr[id^=L]""#), "{line}");
     // a top that is no number scrolls to 0, and never reaches the script as a bare word
     assert_eq!(args(&scroll_probe(f64::NAN)), json!({"top": 0.0}));
     let w = width_probe();

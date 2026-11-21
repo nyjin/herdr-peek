@@ -106,7 +106,12 @@ fn read_text(path: &Path) -> io::Result<String> {
 /// and a `<base>` leads them to `base`, unless the document brings its own (`own_base`). The browser copy gets no
 /// `<base>`, which would send the page's own `#...` links to `base`: `body` is handed `base` to make every reference
 /// absolute against. Returns the `<base>` for the head (or nothing) and the body.
-fn references(absolute: bool, base: &str, own_base: bool, body: impl FnOnce(Option<&str>) -> String) -> (String, String) {
+fn references(
+    absolute: bool,
+    base: &str,
+    own_base: bool,
+    body: impl FnOnce(Option<&str>) -> String,
+) -> (String, String) {
     if absolute {
         return (String::new(), body(Some(base)));
     }
@@ -189,7 +194,8 @@ td.{num} {{ color: var(--overlay0); text-align: right; padding: 0 1em 0 .6em; us
 width: 1%; white-space: nowrap; }}
 td.{code} {{ white-space: pre-wrap; word-break: break-all; padding-right: .6em; }}
 tr.{hit} {{ background: var(--surface1); }}
-tr.{note} td.{code} {{ color: var(--subtext0); font-style: italic; font-family: -apple-system, sans-serif; padding: .4em 0; }}
+tr.{note} td.{code} {{ color: var(--subtext0); font-style: italic; font-family: -apple-system, sans-serif; \
+padding: .4em 0; }}
 "
     )
 });
@@ -365,7 +371,8 @@ fn source_page(text: &str, syntax: Option<&SyntaxReference>, title: &str, opts: 
         }
         let hit = if mark == Some(n) { format!(r#" class="{}""#, dom::HIT) } else { String::new() };
         let (line, num, code) = (dom::LINE, dom::NUM, dom::CODE);
-        write!(rows, r#"<tr id="{line}{n}"{hit}><td class="{num}">{n}</td><td class="{code}">{cell}</td></tr>"#).unwrap();
+        write!(rows, r#"<tr id="{line}{n}"{hit}><td class="{num}">{n}</td>"#).unwrap();
+        write!(rows, r#"<td class="{code}">{cell}</td></tr>"#).unwrap();
     }
     let body = format!(r#"<table class="{}"><tbody>{rows}</tbody></table>"#, dom::SOURCE);
     template(opts, title, "", &SOURCE_CSS, "source", &body)
