@@ -257,13 +257,16 @@ fn the_status_row_going_clears_its_row() {
     assert_eq!(v.redraw_status(false, 6.0), vec![call(Call::Draw(6.0))]);
 }
 
-/// A hover queued on the shown page, and its script started: it holds the lock.
+/// A hover queued on the shown page, and its script started: it holds the lock, with a watchdog.
 fn hovering() -> (Viewer, Reply) {
     let mut v = shown();
     v.pointer.push(Job::Hover { x: 10.0, y: 20.0 });
     let fx = v.next_job();
-    let [Effect::Eval(js, reply)] = fx.as_slice() else { panic!("{fx:?}") };
+    let [Effect::Eval(js, reply), Effect::After(1500, Timer::Watchdog(watched))] = fx.as_slice() else {
+        panic!("{fx:?}")
+    };
     assert_eq!(js, &script::hit(10.0, 20.0));
+    assert_eq!(watched, reply);
     assert_eq!(v.gate.lock, Lock::Pointer);
     (v, reply.clone())
 }
@@ -271,7 +274,7 @@ fn hovering() -> (Viewer, Reply) {
 #[test]
 fn a_pointer_script_holds_the_lock_until_its_answer() {
     let (mut v, reply) = hovering();
-    assert_eq!(reply, Reply::Pointer { marker: 1, job: Job::Hover { x: 10.0, y: 20.0 } });
+    assert_eq!(reply, Reply::Pointer { hold: v.gate.hold, marker: 1, job: Job::Hover { x: 10.0, y: 20.0 } });
     // a capture meanwhile does not get the lock, and the draw that wanted it is owed; a relayout waits in it
     assert!(!v.gate.try_take(Lock::Capture(0)));
     v.tiles.dirty = true;
@@ -309,6 +312,68 @@ fn no_pointer_script_while_the_lock_is_held_or_the_page_loads() {
     assert_eq!(v.next_job(), vec![]);
     v.doc.loaded = true;
     let fx = v.next_job();
-    let reply = Reply::Pointer { marker: 1, job: Job::Sel(SelOp::Text) };
-    assert_eq!(fx, vec![Effect::Eval(script::selection(SelOp::Text), reply)]);
+    let reply = Reply::Pointer { hold: v.gate.hold, marker: 1, job: Job::Sel(SelOp::Text) };
+    let watchdog = Effect::After(1500, Timer::Watchdog(reply.clone()));
+    assert_eq!(fx, vec![Effect::Eval(script::selection(SelOp::Text), reply), watchdog]);
+}
+
+// Behaviour decision 11: a pointer script that never answers no longer holds the lock for good.
+
+#[test]
+fn a_pointer_script_that_never_answers_lets_go_after_the_watchdog() {
+    let (mut v, reply) = hovering();
+    // a draw meanwhile found its tile missing and the lock held: its capture is owed
+    v.tiles.dirty = true;
+    // no answer: the watchdog fires and the script counts as failed, as an answer of None would
+    let fx = v.timer(Timer::Watchdog(reply), 1500.0);
+    let job = Job::Hover { x: 10.0, y: 20.0 };
+    assert_eq!(fx, vec![call(Call::Pointer(job, None)), call(Call::PointerDone)]);
+    assert_eq!(v.gate.lock, Lock::Free);
+    // the owed draw runs, and its capture gets the lock
+    assert_eq!(v.pointer_done(1500.0), vec![call(Call::Draw(1500.0)), call(Call::NextJob)]);
+    assert!(v.gate.try_take(Lock::Capture(0)));
+}
+
+#[test]
+fn an_answer_after_the_watchdog_changes_nothing() {
+    let (mut v, reply) = hovering();
+    v.gate.request_relayout(RelayoutReq { zoom: None, resize: true });
+    let fx = v.timer(Timer::Watchdog(reply.clone()), 1500.0);
+    assert_eq!(fx.first(), Some(&call(Call::Start(Next::Relayout(RelayoutReq { zoom: None, resize: true })))));
+    // the relayout holds the lock now; the script's late answer neither releases it nor reaches the viewer
+    let (lock, hold) = (v.gate.lock, v.gate.hold);
+    assert_eq!(v.replied(reply.clone(), Some("\"https://example.com\"".into()), 4000.0), vec![]);
+    assert_eq!((v.gate.lock, v.gate.hold), (lock, hold));
+    // nor with the lock free again
+    v.gate.release();
+    assert_eq!(v.replied(reply, Some("null".into()), 5000.0), vec![]);
+    assert_eq!(v.gate.lock, Lock::Free);
+}
+
+#[test]
+fn a_late_answer_leaves_the_next_script_its_lock() {
+    let (mut v, first) = hovering();
+    v.timer(Timer::Watchdog(first.clone()), 1500.0);
+    // the next script runs under a new hold
+    v.pointer.push(Job::Sel(SelOp::Text));
+    let fx = v.next_job();
+    let Some(Effect::Eval(_, second)) = fx.first().cloned() else { panic!("{fx:?}") };
+    assert_ne!(first, second);
+    // the first script's answer comes now: the second keeps the lock, and its own answer still counts
+    assert_eq!(v.replied(first, Some("null".into()), 1600.0), vec![]);
+    assert_eq!(v.gate.lock, Lock::Pointer);
+    let fx = v.replied(second, Some("\"text\"".into()), 1700.0);
+    assert_eq!(fx, vec![call(Call::Pointer(Job::Sel(SelOp::Text), Some("\"text\"".into()))), call(Call::PointerDone)]);
+    assert_eq!(v.gate.lock, Lock::Free);
+}
+
+#[test]
+fn a_watchdog_for_an_answered_script_does_nothing() {
+    let (mut v, first) = hovering();
+    v.replied(first.clone(), Some("null".into()), 30.0);
+    // the next script holds the lock when the first one's watchdog fires
+    v.pointer.push(Job::Click { x: 1.0, y: 2.0 });
+    v.next_job();
+    assert_eq!(v.timer(Timer::Watchdog(first), 1500.0), vec![]);
+    assert_eq!(v.gate.lock, Lock::Pointer);
 }

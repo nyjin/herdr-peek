@@ -41,10 +41,17 @@ pub enum Next {
     Shot,
 }
 
+/// How long a step that holds the lock (a script or a snapshot) may go unanswered before it counts as failed
+/// (behaviour decision 11).
+pub const WATCHDOG_MS: u64 = 1500;
+
 /// Not `Clone`: a copy released would free nothing.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Gate {
     pub lock: Lock,
+    /// The number of the latest hold: it moves on each time the lock is taken and never repeats, so an answer or a
+    /// watchdog about an earlier hold is told apart from the current holder's.
+    pub hold: u64,
     /// A relayout waiting for the lock: every request since the last one started, merged.
     pub relayout: Option<RelayoutReq>,
     /// Screenshots waiting for the lock: each request takes its own, in turn.
@@ -53,7 +60,7 @@ pub struct Gate {
 
 impl Default for Gate {
     fn default() -> Gate {
-        Gate { lock: Lock::Free, relayout: None, shots: 0 }
+        Gate { lock: Lock::Free, hold: 0, relayout: None, shots: 0 }
     }
 }
 
@@ -81,6 +88,7 @@ impl Gate {
             && self.shots == 0;
         if allowed {
             self.lock = what;
+            self.hold += 1;
         }
         allowed
     }
@@ -93,11 +101,13 @@ impl Gate {
         }
         if let Some(req) = self.relayout.take() {
             self.lock = Lock::Relayout(req);
+            self.hold += 1;
             return Some(Next::Relayout(req));
         }
         if self.shots > 0 {
             self.shots -= 1;
             self.lock = Lock::Shot;
+            self.hold += 1;
             return Some(Next::Shot);
         }
         None
@@ -111,6 +121,11 @@ impl Gate {
             _ => None,
         };
         self.relayout.and_then(|req| req.zoom).or(running)
+    }
+
+    /// Whether hold `hold` still has the lock: false once it was released, and so once a newer hold took it.
+    pub fn holds(&self, hold: u64) -> bool {
+        self.lock != Lock::Free && self.hold == hold
     }
 
     /// The holder lets go of the lock, and what waits starts (`start`): captures and pointer scripts resume after,

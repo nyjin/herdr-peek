@@ -322,6 +322,17 @@ Anything else that falls out of the new model and is not listed is a regression.
     `open_now` drops the find row but keeps `hover`, an index into the find row's items, so a bar item the pointer
     is not on shows as hovered until the pointer moves. Found in Task 5; the change landed with the `Row1` type
     (D12).
+11. **A script or snapshot that never answers no longer holds the lock for good** (ruled during Task 8's review).
+    At 150 % a selection script sometimes never answers during a drag; the cause inside WebKit is unknown, and main
+    has it too. On main only the pointer scripts then stalled; under decision 5's one lock the whole viewer froze
+    until another page opened. Every eval or snapshot that holds the lock gets a watchdog,
+    `After(1500, Timer::Watchdog(reply))`:
+    - if it fires first, the step counts as failed, as an answer of `None`: the lock goes and what waited starts;
+    - an answer that comes after it is dropped, by the lock hold its reply carries (`Gate::hold`, new with every
+      take of the lock).
+
+    The load poll (30 s) and `wait_width` (5 s) keep their own timeouts. Pointer scripts have the watchdog since
+    Task 9; captures, screenshots and relayouts get it as they move into core (Task 11).
 
 ## Duplication to remove (beyond the goals list)
 

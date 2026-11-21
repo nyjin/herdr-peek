@@ -567,3 +567,23 @@ fn a_zoom_under_the_list_merges_with_the_relayout_still_waiting() {
     assert_eq!(vp.zoom, 120);
     assert_eq!(gate.release(), None);
 }
+
+#[test]
+fn every_take_of_the_lock_is_a_new_hold() {
+    let mut gate = Gate::default();
+    assert!(gate.try_take(Lock::Pointer));
+    let first = gate.hold;
+    assert!(gate.holds(first));
+    // a relayout waiting when the script lets go starts under a hold of its own
+    let req = RelayoutReq { zoom: None, resize: true };
+    gate.request_relayout(req);
+    assert_eq!(gate.release(), Some(Next::Relayout(req)));
+    let second = gate.hold;
+    assert!(second != first && gate.holds(second) && !gate.holds(first));
+    // released, no hold has it; a screenshot then takes a third
+    assert_eq!(gate.release(), None);
+    assert!(!gate.holds(second));
+    gate.request_shot();
+    assert_eq!(gate.start(), Some(Next::Shot));
+    assert!(gate.hold != second && gate.holds(gate.hold));
+}

@@ -105,8 +105,8 @@ pub enum Reply {
     Find { marker: u64, t0: f64 },
     /// The find highlights cleared, on the page of load `marker`.
     FindClear { marker: u64 },
-    /// Pointer script `job`'s answer, for the page of load `marker`.
-    Pointer { marker: u64, job: pointer::Job },
+    /// Pointer script `job`'s answer, under lock hold `hold`, for the page of load `marker`.
+    Pointer { hold: u64, marker: u64, job: pointer::Job },
 }
 
 /// A timer the core set, with the epoch it belongs to.
@@ -116,6 +116,9 @@ pub enum Timer {
     Toast { id: u64 },
     /// The find highlights WebKit paints late after a load, on the page of load `marker`: capture the tiles again.
     FindPaint { marker: u64 },
+    /// A step that holds the lock has gone unanswered for `lock::WATCHDOG_MS` (behaviour decision 11): it is handled
+    /// as this reply failing (an answer of `None`), unless the answer came, which the reply's lock hold tells.
+    Watchdog(Reply),
 }
 
 /// A viewer function not in core yet (`src/mac/viewer.rs`), run in its place among the effects. Each goes when its
