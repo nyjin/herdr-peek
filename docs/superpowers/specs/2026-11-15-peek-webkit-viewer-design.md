@@ -209,6 +209,9 @@ App-injected script, so it works with page scripts off. Matches are marked with 
 DOM is untouched): all matches lightly, the current one strongly. Options: match case, whole word, regular
 expression (JavaScript syntax). Whole word and regular expression exclude each other, as in IntelliJ's and Xcode's
 find (a pattern sets its own word bounds); match case goes with either (`FindQuery::toggle`). Measured 11-23 ms for a search, about 2 ms to step.
+Find and selection pass over the same elements (`script::SKIP`): those never shown (`script`, `style`, `noscript`,
+`template`), the source view's line numbers, and its note row past the highlighting limit, which is no line of the
+file.
 
 ## Zoom
 
