@@ -114,6 +114,12 @@ fn draw_plan_captures_the_first_missing_tile_then_places_all() {
     want.sort();
     assert_eq!(gone, want);
     assert!(plan.place.iter().all(|(_, p)| !old.contains(&p.image)));
+    // a message over the page area deletes every image: nothing ready or placed, the same layout
+    let generation = tiles.generation;
+    tiles.forget();
+    assert!(tiles.ready.is_empty() && tiles.placed.is_empty());
+    assert_eq!(tiles.generation, generation);
+    tiles.ready.extend(shown.iter().copied());
     // the view never reaches past the document: a short one shows its rows only
     let short = viewport(100.0, 0);
     let plan = tiles.plan(&short, rows, FIRST_ROW);
@@ -149,7 +155,7 @@ fn lock_queues_relayouts_merging_them_latest_zoom_wins() {
     assert!(gate.try_take(Lock::Capture(3)));
     assert_eq!(gate.lock, Lock::Capture(3));
     // while the capture holds the lock, nothing else takes it, and relayout requests merge (decision 5)
-    assert!(!gate.try_take(Lock::Pointer) && !gate.try_take(Lock::Relayout) && !gate.try_take(Lock::Shot));
+    assert!(!gate.try_take(Lock::Pointer) && !gate.try_take(Lock::Capture(4)));
     gate.request_relayout(RelayoutReq { zoom: Some(110), resize: false });
     gate.request_relayout(RelayoutReq { zoom: None, resize: true });
     gate.request_relayout(RelayoutReq { zoom: Some(120), resize: false });
@@ -157,6 +163,7 @@ fn lock_queues_relayouts_merging_them_latest_zoom_wins() {
     // the release starts the one merged relayout, which holds the lock in turn
     assert_eq!(gate.release(), Some(Next::Relayout(RelayoutReq { zoom: Some(120), resize: true })));
     assert_eq!((gate.lock, gate.relayout), (Lock::Relayout, None));
+    assert_eq!(gate.start(), None, "the relayout holds the lock");
     assert_eq!(gate.release(), None);
     assert_eq!(gate.lock, Lock::Free);
 }
@@ -174,16 +181,23 @@ fn released_lock_starts_relayout_before_shot() {
     // captures and pointer jobs resume after
     assert!(gate.try_take(Lock::Capture(0)));
     assert_eq!(gate.release(), None);
-    // with nothing held, a waiting shot goes before a capture or a pointer job, and a release starts it
+    // with nothing held, a waiting shot goes before a capture or a pointer job; `start` starts it, once
     gate.request_shot();
     assert!(!gate.try_take(Lock::Capture(1)) && !gate.try_take(Lock::Pointer));
-    assert_eq!(gate.release(), Some(Next::Shot));
+    assert!(!gate.try_take(Lock::Shot), "a shot is asked for and started, not taken");
+    assert_eq!(gate.start(), Some(Next::Shot));
     assert_eq!((gate.lock, gate.shot), (Lock::Shot, false));
-    // a waiting relayout goes before a shot even when the shot asks to take the lock itself
-    gate.release();
+    assert_eq!(gate.start(), None, "held");
+    // captures and pointer scripts wait while the screenshot holds the lock
+    assert!(!gate.try_take(Lock::Capture(1)) && !gate.try_take(Lock::Pointer));
+    assert_eq!(gate.release(), None, "one request, one screenshot");
+    assert_eq!(gate.lock, Lock::Free);
+    // the same for a relayout asked for while nothing holds the lock
     gate.request_relayout(RelayoutReq { zoom: None, resize: true });
-    assert!(!gate.try_take(Lock::Shot));
-    assert_eq!(gate.release(), Some(Next::Relayout(RelayoutReq { zoom: None, resize: true })));
+    assert!(!gate.try_take(Lock::Relayout));
+    assert_eq!(gate.start(), Some(Next::Relayout(RelayoutReq { zoom: None, resize: true })));
+    assert_eq!(gate.release(), None, "one request, one relayout");
+    assert_eq!(gate.start(), None, "nothing waits");
 }
 
 #[test]

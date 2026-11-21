@@ -28,7 +28,8 @@ pub enum Next {
     Shot,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Not `Clone`: a copy released would free nothing.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Gate {
     pub lock: Lock,
     /// A relayout waiting for the lock: every request since the last one started, merged.
@@ -57,28 +58,26 @@ impl Gate {
         self.shot = true;
     }
 
-    /// Take the lock for `what` when it is free and nothing that goes first waits: a waiting relayout goes before a
-    /// screenshot, and both go before captures and pointer scripts. Waiting requests are left as they are; `release`
-    /// starts them.
+    /// Take the lock for a capture or a pointer script, when it is free and no relayout or screenshot waits (they go
+    /// first). A relayout or a screenshot is not taken this way: it is asked for, and `start` or `release` starts it,
+    /// once.
     pub fn try_take(&mut self, what: Lock) -> bool {
         let allowed = self.lock == Lock::Free
-            && match what {
-                Lock::Free => false,
-                Lock::Relayout => true,
-                Lock::Shot => self.relayout.is_none(),
-                Lock::Capture(_) | Lock::Pointer => self.relayout.is_none() && !self.shot,
-            };
+            && matches!(what, Lock::Capture(_) | Lock::Pointer)
+            && self.relayout.is_none()
+            && !self.shot;
         if allowed {
             self.lock = what;
         }
         allowed
     }
 
-    /// Let go of the lock and start what waits: a relayout first, then a screenshot, which then hold the lock.
-    /// Captures and pointer scripts resume after, when they next try to take it. With the lock already free it starts
-    /// what waits (a request made while nothing held it).
-    pub fn release(&mut self) -> Option<Next> {
-        self.lock = Lock::Free;
+    /// When the lock is free, start what waits (a request made while nothing held it): a relayout first, then a
+    /// screenshot, which then holds the lock. `None` while the lock is held or nothing waits.
+    pub fn start(&mut self) -> Option<Next> {
+        if self.lock != Lock::Free {
+            return None;
+        }
         if let Some(req) = self.relayout.take() {
             self.lock = Lock::Relayout;
             return Some(Next::Relayout(req));
@@ -88,5 +87,12 @@ impl Gate {
             return Some(Next::Shot);
         }
         None
+    }
+
+    /// The holder lets go of the lock, and what waits starts (`start`): captures and pointer scripts resume after,
+    /// when they next try to take it. Only the holder calls this.
+    pub fn release(&mut self) -> Option<Next> {
+        self.lock = Lock::Free;
+        self.start()
     }
 }

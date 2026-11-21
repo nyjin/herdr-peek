@@ -40,6 +40,13 @@ impl Tiles {
         self.ready.clear();
     }
 
+    /// The terminal let go of every image (`ansi::delete_all`, as a message over the page area does): nothing is
+    /// ready or placed. The layout, and so the generation, stays.
+    pub fn forget(&mut self) {
+        self.ready.clear();
+        self.placed.clear();
+    }
+
     /// The draw of `view_rows` rows from `vp.view_top` (never past the document's end) at terminal row `first_row`.
     /// When it places, the placed images are recorded as on screen.
     pub fn plan(&mut self, vp: &Viewport, view_rows: u32, first_row: u16) -> DrawPlan {
