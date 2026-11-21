@@ -178,3 +178,58 @@ fn status_pill_is_inverted_at_the_left() {
     assert!(row.starts_with("\x1b[24;1H\x1b[2K\x1b[7m x "), "{row:?}");
     assert!(row.ends_with("\x1b[27m"), "{row:?}");
 }
+
+/// Every row 1 the renderer draws, one line each: the bar (rendered and source view, with and without Back), the
+/// zoom row and the find row (empty, a query with options on and each position, a query too long for its field), in
+/// a wide and a narrow pane, with nothing and then each item hovered.
+fn golden_rows() -> String {
+    let mut out = String::new();
+    let mut line = |label: String, text: &str, ranges: &[(u16, u16)], caret: Option<u16>| {
+        out.push_str(&format!("{label}: {text:?} {ranges:?} {caret:?}\n"));
+    };
+    for cols in [120u16, 40] {
+        for title in ["plan.md", "a-very-long-document-name-that-does-not-fit.md"] {
+            for (source, back) in [(false, false), (true, false), (false, true), (true, true)] {
+                for hover in std::iter::once(None).chain((0..bar_items(source, back).len()).map(Some)) {
+                    let (text, ranges) = render_bar(title, source, back, cols, hover);
+                    let label = format!("bar {cols} {title} source={source} back={back} hover={hover:?}");
+                    line(label, &text, &ranges, None);
+                }
+            }
+            for zoom in [50, 110, 200] {
+                for hover in std::iter::once(None).chain((0..more_items().len()).map(Some)) {
+                    let (text, ranges) = render_more(title, zoom, cols, hover);
+                    line(format!("more {cols} {title} zoom={zoom} hover={hover:?}"), &text, &ranges, None);
+                }
+            }
+        }
+    }
+    let queries = [
+        (FindQuery::default(), 0, 0),
+        (FindQuery { text: "agent".into(), case: true, word: false, regex: true }, 22, 2),
+        (FindQuery { text: "agent".into(), case: false, word: true, regex: false }, 0, 0),
+        (FindQuery { text: "(".into(), regex: true, ..Default::default() }, -1, 0),
+        (FindQuery { text: format!("{}tail", "x".repeat(200)), ..Default::default() }, 3, -1),
+    ];
+    for cols in [100u16, 40] {
+        for (q, count, index) in &queries {
+            for hover in std::iter::once(None).chain((0..find_items().len()).map(Some)) {
+                let row = render_find(q, *count, *index, cols, hover);
+                let label = format!("find {cols} {:?} {count} {index} hover={hover:?}", q.text.len());
+                line(label, &row.text, &row.buttons, row.caret);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn golden_rows_stay_the_same() {
+    // Written against the row functions before the one row renderer replaced them; the file holds their output.
+    let want = include_str!("fixtures/rows.golden");
+    let got = golden_rows();
+    for (n, (g, w)) in got.lines().zip(want.lines()).enumerate() {
+        assert_eq!(g, w, "line {}", n + 1);
+    }
+    assert_eq!(got.lines().count(), want.lines().count());
+}
