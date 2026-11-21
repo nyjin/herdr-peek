@@ -333,7 +333,8 @@ fn esc_or_click_clears_a_selection_with_rectangles() {
 fn document_names_the_shown_file() {
     let mut doc = Document::new(PathBuf::from("/tmp/session"));
     assert_eq!(doc.file_name("page"), "page", "no item: the fallback");
-    doc.item = Some(Item { label: "~/notes/plan.md".into(), path: Some(PathBuf::from("/home/me/notes/plan.md")), url: None, line: None });
+    let path = Some(PathBuf::from("/home/me/notes/plan.md"));
+    doc.item = Some(Item { label: "~/notes/plan.md".into(), path, url: None, line: None });
     assert_eq!(doc.file_name("page"), "plan.md");
     let url = "https://github.com/o/r/pull/7";
     doc.item = Some(Item { label: url.into(), path: None, url: Some(url.into()), line: None });
