@@ -203,6 +203,8 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
 - Default keys: `j`/`k`/↑/↓ a few lines, `space`/`b`/PgDn/PgUp a screen, `g`/`G` top/bottom, `/` find (keys on the
   find row: "Top bar"), `r` reload, `v` rendered/source (was `t` until 2026-11-17), `+`/`-`/`0` zoom in/out/reset,
   `s` screenshot, `o` open in browser, `h`/Backspace back, `q` close.
+- SIGINT, SIGTERM and SIGHUP quit as `q` does; if the viewer is stuck, it restores the terminal and exits 500 ms
+  later with 128 + the signal number (since 2026-11-22).
 - The same commands exist as herdr actions, so they work from the Claude pane too.
 
 ## Top bar
