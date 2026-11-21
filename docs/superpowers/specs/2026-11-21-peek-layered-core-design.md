@@ -311,6 +311,10 @@ Anything else that falls out of the new model and is not listed is a regression.
 9. **Every way a page opens clears the choice list.** Today `r` on a link page reached under the list goes through
    `fetch_link` without `open_now`, so the list's state stays behind: pointer scripts stay blocked and the digits
    still follow the old list.
+10. **Every row-1 switch resets the hovered item**, including the find row closing because a page opened. Today
+    `open_now` drops the find row but keeps `hover`, an index into the find row's items, so a bar item the pointer
+    is not on shows as hovered until the pointer moves. Found in Task 5; the change landed with the `Row1` type
+    (D12).
 
 ## Duplication to remove (beyond the goals list)
 
@@ -395,7 +399,7 @@ If the work has to stop early, it stops at a step boundary. Steps 1–5 are wort
 - English everywhere (`tests/language.rs`); `cargo test` on Linux and macOS CI.
 - No new crates, except moving `notify` to all platforms.
 - Conventional Commits. Almost every commit is `refactor:` or `test:`, which releases nothing.
-  - Behaviour decisions 2, 3 and 5–9 are `fix:` commits, so pushing this project makes a patch release.
+  - Behaviour decisions 2, 3 and 5–9 are `fix:` commits (10 landed inside Task 5's `Row1` refactor), so pushing this project makes a patch release.
   - The text-selection `feat:` commits were already released by the earlier push.
 - The work happens in a worktree under `.worktrees/`. It is pushed to main once, at the end, as the user ordered.
 
