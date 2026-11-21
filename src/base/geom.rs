@@ -1,8 +1,9 @@
 //! The viewer's geometry. The document is measured in terminal rows (device pixels / cell height) and captured in
 //! tiles of whole rows, each image at most `TILE_BUDGET` bytes of RGBA. The screen is one placement per visible tile,
 //! with a source rect inside that tile: a rect past an image's end would stretch the picture. Whole rows everywhere
-//! mean placements need no pixel offsets. Also the `Viewport`'s conversions and the points behind terminal cells and
-//! pixels.
+//! mean placements need no pixel offsets. Also the `Viewport`'s conversions, the points behind terminal cells and
+//! pixels, and the snapshot band: the view's scroll slack and the part of the view a capture or a screenshot takes
+//! (`slack`, `Band`, `band`, `image_rows`).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geometry {
