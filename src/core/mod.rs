@@ -107,6 +107,8 @@ pub enum Reply {
     FindClear { marker: u64 },
     /// Pointer script `job`'s answer, under lock hold `hold`, for the page of load `marker`.
     Pointer { hold: u64, marker: u64, job: pointer::Job },
+    /// A no-op script sent to bring out a held answer (behaviour decision 11); its own answer is ignored.
+    Nudge,
 }
 
 /// A timer the core set, with the epoch it belongs to.
@@ -116,8 +118,11 @@ pub enum Timer {
     Toast { id: u64 },
     /// The find highlights WebKit paints late after a load, on the page of load `marker`: capture the tiles again.
     FindPaint { marker: u64 },
-    /// A step that holds the lock has gone unanswered for `lock::WATCHDOG_MS` (behaviour decision 11): it is handled
-    /// as this reply failing (an answer of `None`), unless the answer came, which the reply's lock hold tells.
+    /// Lock hold `hold`'s script may still be unanswered, `lock::NUDGE_MS` on: while it is, a no-op script goes to
+    /// the web view and the next nudge is set (behaviour decision 11).
+    Nudge { hold: u64 },
+    /// A step that holds the lock has stayed silent for `lock::WATCHDOG_MS` (behaviour decision 11): it fails, unless
+    /// the answer came, which the reply's lock hold tells.
     Watchdog(Reply),
 }
 

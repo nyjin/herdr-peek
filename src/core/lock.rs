@@ -41,9 +41,12 @@ pub enum Next {
     Shot,
 }
 
-/// How long a step that holds the lock (a script or a snapshot) may go unanswered before it counts as failed
-/// (behaviour decision 11).
-pub const WATCHDOG_MS: u64 = 1500;
+/// How long a script that holds the lock goes unanswered before it is nudged, and again between nudges (behaviour
+/// decision 11): WebKit sometimes holds an answer until the next script is sent, so a no-op script brings it out.
+pub const NUDGE_MS: u64 = 100;
+/// How long a step that holds the lock (a script or a snapshot) may stay silent, nudges and all, before it counts as
+/// failed (behaviour decision 11).
+pub const WATCHDOG_MS: u64 = 5000;
 
 /// Not `Clone`: a copy released would free nothing.
 #[derive(Debug, PartialEq, Eq)]

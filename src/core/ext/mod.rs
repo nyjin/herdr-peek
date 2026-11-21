@@ -94,6 +94,7 @@ impl Viewer {
             Reply::Find { marker, t0 } => self.found(marker, t0, answer, now_ms),
             Reply::FindClear { marker } => self.find_cleared(marker, now_ms),
             Reply::Pointer { hold, marker, job } => self.pointer_answered(hold, marker, job, answer),
+            Reply::Nudge => Vec::new(),
         }
     }
 
@@ -103,7 +104,10 @@ impl Viewer {
             Timer::Toast { id } if self.last.end_toast_if(id) => self.row_back_to_page(now_ms),
             Timer::Toast { .. } => Vec::new(),
             Timer::FindPaint { marker } => self.find_paint(marker, now_ms),
-            Timer::Watchdog(reply) => self.replied(reply, None, now_ms),
+            Timer::Nudge { hold } => self.nudge(hold),
+            Timer::Watchdog(Reply::Pointer { hold, marker, job }) => self.pointer_failed(hold, marker, job),
+            // only steps that hold the lock set a watchdog
+            Timer::Watchdog(_) => Vec::new(),
         }
     }
 

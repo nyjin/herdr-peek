@@ -199,10 +199,12 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
   starts on the release, before the next capture or pointer script. Pointer scripts run one at a time and keep their
   coalescing. Tiles already captured are still placed while a pointer script runs (changed 2026-11-21, behaviour
   decision 5 of the layered-core design: until then a pointer script did not hold the view, relayouts took no lock,
-  and a polling screenshot could lose its turn to the next capture). A pointer script that has not answered after
-  1.5 s counts as failed: it lets go of the lock, what waited starts, and its answer, if it comes later, is dropped
-  (since 2026-11-22, behaviour decision 11 of the layered-core design: WebKit sometimes never answers one during a
-  drag, which froze the viewer).
+  and a polling screenshot could lose its turn to the next capture). A held page-script reply is nudged; only 5 s
+  of silence fails the step: a pointer script unanswered after 100 ms gets a no-op script sent after it every
+  100 ms, since WebKit sometimes holds an answer until the next script comes; after 5 s it fails, the lock goes and
+  what waited starts, a later answer is dropped, and a failed selection step still counts as a selection for Esc
+  and clicks (since 2026-11-22, behaviour decision 11 of the layered-core design: the held answer froze the
+  viewer).
 - Default keys: `j`/`k`/↑/↓ a few lines, `space`/`b`/PgDn/PgUp a screen, `g`/`G` top/bottom, `/` find (keys on the
   find row: "Top bar"), `r` reload, `v` rendered/source (was `t` until 2026-11-17), `+`/`-`/`0` zoom in/out/reset,
   `s` screenshot, `o` open in browser, `h`/Backspace back, `q` close.

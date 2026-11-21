@@ -322,17 +322,21 @@ Anything else that falls out of the new model and is not listed is a regression.
     `open_now` drops the find row but keeps `hover`, an index into the find row's items, so a bar item the pointer
     is not on shows as hovered until the pointer moves. Found in Task 5; the change landed with the `Row1` type
     (D12).
-11. **A script or snapshot that never answers no longer holds the lock for good** (ruled during Task 8's review).
-    At 150 % a selection script sometimes never answers during a drag; the cause inside WebKit is unknown, and main
-    has it too. On main only the pointer scripts then stalled; under decision 5's one lock the whole viewer froze
-    until another page opened. Every eval or snapshot that holds the lock gets a watchdog,
-    `After(1500, Timer::Watchdog(reply))`:
-    - if it fires first, the step counts as failed, as an answer of `None`: the lock goes and what waited starts;
-    - an answer that comes after it is dropped, by the lock hold its reply carries (`Gate::hold`, new with every
-      take of the lock).
+11. **A held page-script reply is nudged; only 5 s of silence fails the step** (ruled during Task 8's review, made
+    concrete in Task 9's). WebKit sometimes holds a script's answer, a drag's selection script for instance, and
+    delivers it only when the next script is sent (traced in Task 9; main has it too). On main the captures kept
+    sending scripts, so it seldom showed; under decision 5's one lock nothing else is sent, and the whole viewer
+    froze until another page opened. While a script that holds the lock is unanswered:
+    - after 100 ms, and every 100 ms after that, a no-op script goes to the web view, which brings the held answer
+      out: `'0'`, a string, as every page script's answer must be (`Reply::Nudge`, its answer ignored;
+      `After(100, Timer::Nudge { hold })`, stopped once the hold has let go of the lock);
+    - only after 5000 ms of silence (`After(5000, Timer::Watchdog(reply))`) does the step fail: the lock goes and
+      what waited starts. An answer that comes later is dropped, by the lock hold its reply carries (`Gate::hold`,
+      new with every take of the lock). A failed selection step leaves "has a selection" set, since the page may
+      still hold one, so Esc or a click still clears it.
 
-    The load poll (30 s) and `wait_width` (5 s) keep their own timeouts. Pointer scripts have the watchdog since
-    Task 9; captures, screenshots and relayouts get it as they move into core (Task 11).
+    The load poll (30 s) and `wait_width` (5 s) keep their own timeouts. Pointer scripts have this since Task 9;
+    captures, screenshots and relayouts get it as they move into core (Task 11).
 
 ## Duplication to remove (beyond the goals list)
 
