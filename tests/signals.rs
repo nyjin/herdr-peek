@@ -1,45 +1,57 @@
 //! A signal always ends the viewer (Task 8 ruling A): SIGINT, SIGTERM and SIGHUP set a flag the input thread turns
 //! into a clean quit, and if the process is still there 500 ms later (its input thread or main loop stuck), a
-//! fallback writes the quit sequence, restores the terminal mode and exits with 128 + the signal number.
+//! fallback restores the terminal mode, writes the quit sequence and exits with 128 + the signal number.
 //!
-//! The stuck process is this test binary run again as `stuck_child` (ignored unless `$PEEK_SIGNAL_CHILD` is set): it
-//! makes the `UnixTty`, says "ready" and sleeps, with nothing reading the flag.
+//! The stuck process is this test binary run again for the same test with `$PEEK_SIGNAL_CHILD` set: a test that sees
+//! it acts as the child instead (`stuck_child`). The child makes the `UnixTty`, says "ready" on stderr and sleeps,
+//! with nothing reading the flag.
 #![cfg(unix)]
 use std::io::{BufRead, BufReader, Read};
-use std::process::{Command, Stdio};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const LEAVE: &str = "<the quit sequence>";
+const CHILD: &str = "PEEK_SIGNAL_CHILD";
 
-#[test]
-#[ignore]
+/// When this run is a child, be it and never return. `full` first fills stdout, which nobody reads, so a write to it
+/// blocks.
 fn stuck_child() {
-    if std::env::var_os("PEEK_SIGNAL_CHILD").is_none() {
-        return;
-    }
+    let Some(how) = std::env::var_os(CHILD) else { return };
     let _tty = peek::unix::tty::UnixTty::new(LEAVE);
-    println!("ready");
+    if how == "full" {
+        let chunk = [b'x'; 4096];
+        // SAFETY: fcntl(2) and write(2) on fd 1 with buffers on the stack.
+        unsafe {
+            let flags = libc::fcntl(1, libc::F_GETFL);
+            libc::fcntl(1, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            while libc::write(1, chunk.as_ptr() as *const libc::c_void, chunk.len()) > 0 {}
+            while libc::write(1, chunk.as_ptr() as *const libc::c_void, 1) > 0 {}
+            libc::fcntl(1, libc::F_SETFL, flags);
+        }
+    }
+    eprintln!("ready");
     loop {
         std::thread::sleep(Duration::from_secs(60));
     }
 }
 
-/// Run `stuck_child`, send it `signal` once it is ready, and return how long it took to exit, its exit code and what
-/// it wrote after "ready".
-fn signal_a_stuck_child(signal: libc::c_int) -> (Duration, Option<i32>, String) {
+/// Run `test` again as a stuck child (`how`), send it `signal` once it is ready, and return how long it took to end
+/// (`None` past 3 s, when it is killed) and the child, whose stdout is still unread.
+fn signal_a_stuck_child(test: &str, how: &str, signal: libc::c_int) -> (Duration, Option<ExitStatus>, Child) {
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "stuck_child", "--ignored", "--nocapture", "--test-threads=1"])
-        .env("PEEK_SIGNAL_CHILD", "1")
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env(CHILD, how)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut err = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     while !line.contains("ready") {
         line.clear();
-        assert!(out.read_line(&mut line).unwrap() > 0, "the child ended before it was ready");
+        assert!(err.read_line(&mut line).unwrap() > 0, "the child ended before it was ready");
     }
     let t0 = Instant::now();
     // SAFETY: kill(2) on our own child's pid.
@@ -56,19 +68,31 @@ fn signal_a_stuck_child(signal: libc::c_int) -> (Duration, Option<i32>, String) 
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let elapsed = t0.elapsed();
-    let mut rest = String::new();
-    let _ = out.read_to_string(&mut rest);
-    (elapsed, status.and_then(|s| s.code()), rest)
+    (t0.elapsed(), status, child)
 }
 
 #[test]
 fn a_signal_ends_a_stuck_viewer_within_half_a_second() {
+    stuck_child();
     for (signal, name) in [(libc::SIGTERM, "SIGTERM"), (libc::SIGINT, "SIGINT"), (libc::SIGHUP, "SIGHUP")] {
-        let (elapsed, code, rest) = signal_a_stuck_child(signal);
+        let (elapsed, status, mut child) =
+            signal_a_stuck_child("a_signal_ends_a_stuck_viewer_within_half_a_second", "stuck", signal);
+        let code = status.and_then(|s| s.code());
         assert_eq!(code, Some(128 + signal), "{name}: the fallback exits with 128 + the signal (took {elapsed:?})");
         assert!(elapsed >= Duration::from_millis(450), "{name}: the clean quit gets its 500 ms first ({elapsed:?})");
         assert!(elapsed < Duration::from_millis(1500), "{name}: and not much more ({elapsed:?})");
-        assert!(rest.contains(LEAVE), "{name}: the fallback writes the quit sequence: {rest:?}");
+        let mut out = String::new();
+        let _ = child.stdout.take().unwrap().read_to_string(&mut out);
+        assert!(out.contains(LEAVE), "{name}: the fallback writes the quit sequence: {out:?}");
     }
+}
+
+#[test]
+fn a_full_pane_does_not_keep_the_fallback_alive() {
+    stuck_child();
+    let (elapsed, status, _child) =
+        signal_a_stuck_child("a_full_pane_does_not_keep_the_fallback_alive", "full", libc::SIGTERM);
+    let alarm = status.and_then(|s| s.signal());
+    assert_eq!(alarm, Some(libc::SIGALRM), "the blocked write ends by the alarm (took {elapsed:?}, {status:?})");
+    assert!(elapsed < Duration::from_millis(2500), "a second after the fallback starts ({elapsed:?})");
 }

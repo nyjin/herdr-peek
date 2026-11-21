@@ -38,9 +38,10 @@ extern "C" fn on_stop(signal: libc::c_int) {
 }
 
 /// Waits for a stopping signal (a byte on the pipe), gives the clean quit `GRACE`, then does what quitting does and
-/// exits: the quit sequence, the terminal mode found, `_exit(128 + signal)`. It touches nothing the stuck threads may
+/// exits: the terminal mode found, the quit sequence, `_exit(128 + signal)`. It touches nothing the stuck threads may
 /// hold (no Rust stdout, no allocation after the wait), so neither a stuck input thread nor a stuck main loop can stop
-/// it.
+/// it. Nothing may block before `_exit`: a pane whose output is full blocks `write(1)`, so an alarm armed first ends
+/// the process (SIGALRM's default action) if the writes have not finished a second later.
 fn fallback(read_end: libc::c_int) {
     let mut byte = 0u8;
     loop {
@@ -52,9 +53,13 @@ fn fallback(read_end: libc::c_int) {
         }
     }
     std::thread::sleep(GRACE);
-    // SAFETY: write(2) of bytes that live as long as the process, then tcsetattr(3) with the mode `raw` read, then
-    // _exit(2): no destructor, no atexit handler, no flush of a stdout another thread may hold.
+    // SAFETY: alarm(2), then tcsetattr(3) with the mode `raw` read, then write(2) of bytes that live as long as the
+    // process, then _exit(2): no destructor, no atexit handler, no flush of a stdout another thread may hold.
     unsafe {
+        libc::alarm(1);
+        if let Some(t) = SAVED.get() {
+            libc::tcsetattr(0, libc::TCSANOW, t);
+        }
         if let Some(leave) = LEAVE.get() {
             let mut rest: &[u8] = leave;
             while !rest.is_empty() {
@@ -64,9 +69,6 @@ fn fallback(read_end: libc::c_int) {
                 }
                 rest = &rest[n as usize..];
             }
-        }
-        if let Some(t) = SAVED.get() {
-            libc::tcsetattr(0, libc::TCSANOW, t);
         }
         libc::_exit(128 + SIGNAL.load(Ordering::SeqCst));
     }
@@ -85,8 +87,12 @@ impl UnixTty {
     pub fn new(leave: &str) -> UnixTty {
         let _ = LEAVE.set(leave.as_bytes().to_vec());
         let mut fds = [-1; 2];
-        // SAFETY: pipe(2) into a two-element array.
+        // SAFETY: pipe(2) into a two-element array, then fcntl(2) on the two descriptors it made: close-on-exec, so the
+        // children the viewer starts (the opener, git, herdr) do not inherit them.
         if WAKE.load(Ordering::SeqCst) < 0 && unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
+            for fd in fds {
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            }
             WAKE.store(fds[1], Ordering::SeqCst);
             let read_end = fds[0];
             std::thread::spawn(move || fallback(read_end));
