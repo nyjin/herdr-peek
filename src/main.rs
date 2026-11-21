@@ -63,7 +63,7 @@ fn watch() -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn auth(args: &[String]) -> std::io::Result<()> {
-    peek::cli::auth::run(args, &peek::mac::keychain::Keychain)
+    peek::cli::auth::run_auth(args, &peek::mac::keychain::Keychain)
 }
 
 #[cfg(not(target_os = "macos"))]

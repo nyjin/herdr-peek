@@ -323,7 +323,7 @@ fn unreachable_gives_error_page() {
 
 // ---- peek auth --------------------------------------------------------------------------------
 
-/// Runs this test binary again as a child that calls `cli::auth::run` with real stdin (a pipe) and writes what it stored.
+/// Runs this test binary again as a child that calls `run_auth` with real stdin (a pipe) and writes what it stored.
 fn auth_child(args: &str, stdin: &str) -> (String, String) {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("stored");
@@ -347,7 +347,7 @@ fn auth_reads_secret_from_stdin() {
     if let (Ok(args), Ok(out)) = (std::env::var("PEEK_TEST_AUTH_ARGS"), std::env::var("PEEK_TEST_AUTH_OUT")) {
         let store = Mem::default();
         let args: Vec<String> = args.split_whitespace().map(String::from).collect();
-        let report = match peek::cli::auth::run(&args, &store) {
+        let report = match peek::cli::auth::run_auth(&args, &store) {
             Ok(()) => {
                 let mut stored: Vec<String> = store.0.lock().unwrap().iter().map(|(k, v)| format!("{k}={v}")).collect();
                 stored.sort();
