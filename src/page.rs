@@ -1,8 +1,10 @@
 //! The page the viewer loads: markdown, source, image, SVG, HTML or fetched content in peek's template (theme,
 //! font size, CSP, find highlight styles). (Task 3)
-use crate::fetch::Fetched;
-use crate::state::Mode;
-use crate::theme::{css_code_fonts, PageTheme, Rgb};
+use crate::base::color::Rgb;
+use crate::base::filekind::{kind_of, syntax_for, FileKind, SYNTAXES};
+use crate::base::model::{Fetched, Mode};
+use crate::base::text::esc;
+use crate::theme::{css_code_fonts, PageTheme};
 use pulldown_cmark::{html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::{Captures, Regex};
 use std::fmt::Write as _;
@@ -14,22 +16,12 @@ use std::sync::{Arc, LazyLock};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
 use syntect::html::{append_highlighted_html_for_styled_line, IncludeBackground};
-use syntect::parsing::{SyntaxReference, SyntaxSet};
+use syntect::parsing::SyntaxReference;
 use syntect::util::LinesWithEndings;
 
 pub enum Doc {
     File(PathBuf),
     Fetched(Fetched),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileKind {
-    Markdown,
-    Source,
-    Image,
-    Svg,
-    Html,
-    Text,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,33 +47,7 @@ const MARKDOWN_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_TASKLISTS)
     .union(Options::ENABLE_FOOTNOTES);
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
-
-fn lower_ext(path: &Path) -> String {
-    path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
-}
-
-/// syntect's syntax for a file, matched by file name (`Makefile`) then extension; none for plain text.
-fn syntax_for(path: &Path) -> Option<&'static SyntaxReference> {
-    let name = path.file_name()?.to_str()?;
-    let ext = path.extension().and_then(|e| e.to_str());
-    SYNTAXES
-        .find_syntax_by_extension(name)
-        .or_else(|| ext.and_then(|e| SYNTAXES.find_syntax_by_extension(e)))
-        .filter(|s| s.name != "Plain Text")
-}
-
-pub fn kind_of(path: &Path) -> FileKind {
-    match lower_ext(path).as_str() {
-        "md" | "markdown" | "mdown" | "mkd" | "mkdn" => FileKind::Markdown,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "avif" | "heic" => FileKind::Image,
-        "svg" => FileKind::Svg,
-        "html" | "htm" | "xhtml" => FileKind::Html,
-        _ if syntax_for(path).is_some() => FileKind::Source,
-        _ => FileKind::Text,
-    }
-}
 
 pub fn build(doc: &Doc, opts: &PageOptions) -> io::Result<String> {
     page(doc, opts, false)
@@ -404,21 +370,6 @@ fn thousands(n: usize) -> String {
             out.push(',');
         }
         out.push(c);
-    }
-    out
-}
-
-fn esc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
     }
     out
 }

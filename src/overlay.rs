@@ -1,21 +1,12 @@
 //! The selection's overlay: its colour, and its rectangles drawn into strips, one transparent RGBA image per
 //! document cell row, that lie over the page tiles. Herdr places every image in whole cells, so a strip is a whole
 //! row; the rectangle's pixels are coloured inside it. Platform-neutral.
+use crate::base::ansi;
+use crate::base::color::Rgb;
+use crate::base::geom::Rect;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
-
-use crate::kitty;
-use crate::theme::Rgb;
-
-/// A rectangle in device pixels, `y` from the document's top.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
 
 /// WCAG relative luminance, 0 (black) to 1 (white): sRGB channels linearised, weighted 0.2126 / 0.7152 / 0.0722.
 fn relative_luminance(c: Rgb) -> f64 {
@@ -66,7 +57,7 @@ pub fn strip(rects: &[Rect], row: u64, width: u32, cell_h: u32, color: [u8; 4]) 
     any.then_some(px)
 }
 
-/// The image id of a document row's strip: in `1..1 << 15`, below every tile id (`kitty::image_id`).
+/// The image id of a document row's strip: in `1..1 << 15`, below every tile id (`geom::image_id`).
 pub fn strip_id(row: u64) -> u32 {
     (row % 32_767) as u32 + 1
 }
@@ -108,17 +99,17 @@ impl Strips {
         let gone: Vec<u64> = self.sent.keys().copied().filter(|row| !wanted.iter().any(|(r, ..)| r == row)).collect();
         for row in gone {
             self.sent.remove(&row);
-            out.push_str(&kitty::delete_image(strip_id(row)));
+            out.push_str(&ansi::delete_image(strip_id(row)));
         }
         for (row, px, fingerprint) in &wanted {
             if self.sent.get(row) != Some(&(geometry, *fingerprint)) {
-                out.push_str(&kitty::transmit_direct(strip_id(*row), view.width, view.cell_h, px));
+                out.push_str(&ansi::transmit_direct(strip_id(*row), view.width, view.cell_h, px));
                 self.sent.insert(*row, (geometry, *fingerprint));
             }
         }
         for (row, ..) in &wanted {
             let screen = view.first_screen_row as u64 + (row - view.top);
-            out.push_str(&kitty::place_at(strip_id(*row), screen as u16, view.width, view.cell_h, 1));
+            out.push_str(&ansi::place_at(strip_id(*row), screen as u16, view.width, view.cell_h, 1));
         }
         out
     }

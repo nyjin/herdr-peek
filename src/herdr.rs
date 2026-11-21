@@ -1,10 +1,9 @@
 //! Calls to the herdr CLI: `$PEEK_HERDR` (may hold arguments, split on whitespace), `$HERDR_BIN_PATH` or `herdr`.
+use crate::base::proc::output_within;
 use serde_json::Value;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
-use std::thread;
+use std::process::Command;
 use std::time::Duration;
 
 const PLUGIN_ID: &str = "nyjin.peek";
@@ -118,23 +117,4 @@ fn call(args: &[&str]) -> io::Result<Value> {
 
 fn bad_reply(what: &str, result: &Value) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("herdr {what}: unexpected reply {result}"))
-}
-
-/// `cmd.output()` that gives up (and kills the process) after `timeout`. Used for herdr and git.
-pub(crate) fn output_within(cmd: &mut Command, timeout: Duration) -> io::Result<Output> {
-    let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let pid = child.id() as libc::pid_t;
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    match rx.recv_timeout(timeout) {
-        Ok(out) => out,
-        Err(_) => {
-            // SAFETY: kill(2) takes no pointers. Should the child have exited at this very moment, its pid is not
-            // reused that fast.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-            Err(io::Error::new(io::ErrorKind::TimedOut, format!("{:?} did not finish in {timeout:?}", cmd.get_program())))
-        }
-    }
 }

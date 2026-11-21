@@ -1,57 +1,10 @@
-//! Kitty graphics for the viewer. The document is measured in terminal rows (device pixels / cell height) and
-//! captured in tiles of whole rows, each image at most `TILE_BUDGET` bytes of RGBA, sent through POSIX shared
-//! memory. The screen is one placement per visible tile, with a source rect inside that tile: a rect past an
-//! image's end would stretch the picture. Whole rows everywhere mean placements need no pixel offsets.
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Geometry {
-    pub cols: u16,
-    /// All rows of the pane, the top bar included.
-    pub rows: u16,
-    pub cell_w: u32,
-    pub cell_h: u32,
-}
-
-/// Above about 12 MiB per image herdr gets much slower (spike: 91 ms at 12 MB, 318 ms at 21.5 MB; 67 MB refused).
-pub const TILE_BUDGET: usize = 12 * 1024 * 1024;
-
-/// Whole cell rows per tile within `budget` bytes of RGBA, at least 1.
-pub fn tile_rows(g: &Geometry, budget: usize) -> u32 {
-    let row_bytes = (g.cols as usize * g.cell_w as usize * 4).max(1) * (g.cell_h as usize).max(1);
-    ((budget / row_bytes) as u32).max(1)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Placement {
-    pub image: u32,
-    /// First row of the tile shown, and how many rows; `src_row + rows` never exceeds the tile's rows.
-    pub src_row: u32,
-    pub rows: u32,
-    /// 1-based terminal row where the placement starts.
-    pub row: u16,
-}
-
-/// Placements that show `view_rows` rows of the document from `view_top_row`, starting at terminal row
-/// `first_screen_row`: `(tile index, placement)` per visible tile, top to bottom.
-pub fn layout(view_top_row: u64, view_rows: u32, tile_rows: u32, first_screen_row: u16, generation: u32) -> Vec<(u64, Placement)> {
-    let tile_rows = tile_rows.max(1) as u64;
-    let mut out = Vec::new();
-    let (mut doc_row, mut screen_row, end) = (view_top_row, first_screen_row as u64, view_top_row + view_rows as u64);
-    while doc_row < end {
-        let tile = doc_row / tile_rows;
-        let src_row = doc_row % tile_rows;
-        let rows = (tile_rows - src_row).min(end - doc_row);
-        out.push((tile, Placement { image: image_id(generation, tile), src_row: src_row as u32, rows: rows as u32, row: screen_row as u16 }));
-        doc_row += rows;
-        screen_row += rows;
-    }
-    out
-}
-
-/// Image id for a tile of one document layout (`generation`), so a new layout never shows an old image. Never 0.
-pub fn image_id(generation: u32, tile: u64) -> u32 {
-    (((generation % 65_535) + 1) << 15) | (tile % 32_768) as u32
-}
+//! Escape sequences the viewer writes: Kitty graphics commands, the mouse modes, the caret, the colour query, and
+//! the pill and cleared row on the pane's last row.
+//!
+//! Kitty images are sent through POSIX shared memory (`transmit_shm`), or in the sequence itself when small
+//! (`transmit_direct`), and placed in whole cells.
+use crate::base::geom::Placement;
+use crate::base::text::display_width;
 
 /// Transmit an RGBA image held in shared memory `shm_name` (the terminal reads and unlinks it). Errors are
 /// reported (`q=1`): an image too large comes back as `ENOMEM`.
@@ -120,4 +73,41 @@ fn base64(data: &[u8]) -> String {
         }
     }
     s
+}
+
+/// Presses, releases, moves (drags and hover) and wheel, as SGR reports in cells. Not in pixels (`?1016h`): herdr
+/// before 0.9.4 answers that with cell numbers, which cannot be told apart from pixels; `geom::cell_center` does what
+/// herdr 0.9.4 and later do with a cell.
+pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1003h\x1b[?1006h";
+pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1003l\x1b[?1000l";
+
+/// The terminal cursor for row 1: a blinking bar at `caret` (the find field), or hidden.
+pub fn caret(caret: Option<u16>) -> String {
+    match caret {
+        Some(col) => format!("\x1b[1;{col}H\x1b[5 q\x1b[?25h"),
+        None => "\x1b[?25l".to_string(),
+    }
+}
+
+/// Foreground, background and the 16 palette colours, then the primary device attributes, which every terminal
+/// answers: an answer to it with no colour answer means none will come.
+pub fn color_query() -> String {
+    let mut q = String::from("\x1b]10;?\x1b\\\x1b]11;?\x1b\\");
+    for n in 0..16 {
+        q.push_str(&format!("\x1b]4;{n};?\x1b\\"));
+    }
+    q.push_str("\x1b[c");
+    q
+}
+
+/// The cursor at the start of row `row`, and the row cleared.
+pub fn clear_row(row: u16) -> String {
+    format!("\x1b[{row};1H\x1b[2K")
+}
+
+/// `text` in an inverted pill on row `row`, the rest of the row cleared: centred on the `cols`-wide row when
+/// `centred`, else at its left (`cols` unused). The caller fits `text` to the row.
+pub fn pill(text: &str, row: u16, cols: u16, centred: bool) -> String {
+    let lead = if centred { (cols as usize).saturating_sub(display_width(text) + 2) / 2 } else { 0 };
+    format!("{}{}\x1b[7m {text} \x1b[27m", clear_row(row), " ".repeat(lead))
 }

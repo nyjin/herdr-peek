@@ -1,57 +1,7 @@
-//! Tile and placement arithmetic and the Kitty commands the viewer writes.
-use peek::kitty::*;
-
-const RETINA: Geometry = Geometry { cols: 176, rows: 51, cell_w: 17, cell_h: 37 };
-
-#[test]
-fn tile_rows_from_budget() {
-    // 12 MiB / (176 cells * 17 px * 4 bytes) / 37 px per row
-    assert_eq!(tile_rows(&RETINA, TILE_BUDGET), (TILE_BUDGET / (176 * 17 * 4) / 37) as u32);
-    assert_eq!(tile_rows(&RETINA, TILE_BUDGET), 28);
-}
-
-#[test]
-fn tile_rows_at_least_one() {
-    let wide = Geometry { cols: 2000, rows: 5, cell_w: 40, cell_h: 90 };
-    assert_eq!(tile_rows(&wide, TILE_BUDGET), 1);
-    let tiny = Geometry { cols: 1, rows: 1, cell_w: 1, cell_h: 1 };
-    assert!(tile_rows(&tiny, 0) >= 1);
-}
-
-#[test]
-fn layout_single_tile() {
-    let l = layout(3, 10, 28, 2, 1);
-    assert_eq!(l.len(), 1);
-    let (tile, p) = l[0];
-    assert_eq!(tile, 0);
-    assert_eq!((p.src_row, p.rows, p.row), (3, 10, 2));
-    assert_eq!(p.image, image_id(1, 0));
-}
-
-#[test]
-fn layout_spans_two_tiles() {
-    // view rows 20..50 with 28-row tiles: rows 20..28 of tile 0, then 0..22 of tile 1
-    let l = layout(20, 30, 28, 2, 1);
-    assert_eq!(l.len(), 2);
-    assert_eq!((l[0].0, l[0].1.src_row, l[0].1.rows, l[0].1.row), (0, 20, 8, 2));
-    assert_eq!((l[1].0, l[1].1.src_row, l[1].1.rows, l[1].1.row), (1, 0, 22, 10));
-}
-
-#[test]
-fn source_rect_never_past_tile_end() {
-    for top in 0..200u64 {
-        for (_, p) in layout(top, 49, 7, 2, 3) {
-            assert!(p.src_row + p.rows <= 7, "top {top}: {p:?}");
-        }
-    }
-}
-
-#[test]
-fn image_ids_change_with_generation() {
-    assert_ne!(image_id(1, 0), image_id(2, 0));
-    assert_ne!(image_id(1, 0), image_id(1, 1));
-    assert_ne!(image_id(0, 0), 0); // Kitty image id 0 means "none"
-}
+//! The escape sequences the viewer writes: Kitty graphics commands, the mouse modes, the caret, the colour query
+//! and the last row's pill.
+use peek::base::ansi::*;
+use peek::base::geom::Placement;
 
 #[test]
 fn transmit_shm_command() {
@@ -116,4 +66,39 @@ fn unbase64(s: &str) -> Vec<u8> {
         out.extend_from_slice(&n.to_be_bytes()[1..v.len()]);
     }
     out
+}
+
+#[test]
+fn mouse_reports_are_asked_for_in_cells() {
+    // herdr before 0.9.4 answers ?1016h (pixels) with cell numbers, which cannot be told apart from pixels
+    for mode in ["?1000h", "?1003h", "?1006h"] {
+        assert!(MOUSE_ON.contains(mode), "{mode}");
+    }
+    assert!(!MOUSE_ON.contains("1016") && !MOUSE_OFF.contains("1016"));
+    for mode in ["?1000l", "?1003l", "?1006l"] {
+        assert!(MOUSE_OFF.contains(mode), "{mode}");
+    }
+}
+
+#[test]
+fn caret_shows_or_hides_the_cursor() {
+    assert_eq!(caret(Some(9)), "\x1b[1;9H\x1b[5 q\x1b[?25h");
+    assert_eq!(caret(None), "\x1b[?25l");
+}
+
+#[test]
+fn query_asks_eighteen_colours_then_attributes() {
+    let q = color_query();
+    assert!(q.starts_with("\x1b]10;?\x1b\\\x1b]11;?\x1b\\"), "{q:?}");
+    assert_eq!(q.matches("\x1b]4;").count(), 16);
+    assert!(q.contains("\x1b]4;15;?\x1b\\"));
+    assert!(q.ends_with("\x1b[c"), "{q:?}");
+}
+
+#[test]
+fn a_pill_stands_centred_or_at_the_left_of_a_cleared_row() {
+    assert_eq!(clear_row(24), "\x1b[24;1H\x1b[2K");
+    assert_eq!(pill("x", 24, 80, false), "\x1b[24;1H\x1b[2K\x1b[7m x \x1b[27m");
+    // " ok " is four columns: (10 - 4) / 2 = 3 spaces before it
+    assert_eq!(pill("ok", 3, 10, true), "\x1b[3;1H\x1b[2K   \x1b[7m ok \x1b[27m");
 }

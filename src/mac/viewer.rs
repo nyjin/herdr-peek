@@ -2,16 +2,15 @@
 //! the hidden WebKit view and shows it as Kitty tiles below a one-row top bar. Everything runs on the main queue;
 //! an input thread and a state thread only post work to it.
 use super::render::{after, Renderer};
-use crate::kitty::{self, Geometry, TILE_BUDGET};
-use crate::overlay::{self, Rect, StripView, Strips};
-use crate::page::{self, Doc, PageOptions};
-use crate::state::{self, Item, Mode, ViewState};
+use crate::base::geom::{self, Geometry, Rect, TILE_BUDGET};
+use crate::base::input::{self, Gesture, Gestures, Input, Key, Mouse, MouseKind};
+use crate::base::model::{self, FindQuery, Item, Mode, SelOp, ViewState};
+use crate::base::{ansi, text};
 use crate::fetch::{self, Endpoints};
-use crate::gesture::{self, Gesture, Gestures};
-use crate::script::{FindQuery, SelOp};
-use crate::term::{self, Input, Key, MouseKind};
+use crate::overlay::{self, StripView, Strips};
+use crate::page::{self, Doc, PageOptions};
 use crate::theme::{self, PageTheme};
-use crate::{herdr, script, target};
+use crate::{herdr, script, state, term};
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen};
@@ -37,7 +36,7 @@ struct Find {
     index: i64,
 }
 
-/// A script about the point under the pointer (document CSS px: `gesture::page_point` plus the view's top), run by
+/// A script about the point under the pointer (document CSS px: `geom::page_point` plus the view's top), run by
 /// `next_job`.
 enum Job {
     /// The link under a resting pointer, for the status row.
@@ -251,11 +250,11 @@ fn terminal_on() {
         }
         libc::signal(libc::SIGWINCH, on_winch as *const () as libc::sighandler_t);
     }
-    out(&format!("\x1b[?1049h\x1b[?25l\x1b[2J{}", term::MOUSE_ON));
+    out(&format!("\x1b[?1049h\x1b[?25l\x1b[2J{}", ansi::MOUSE_ON));
 }
 
 fn quit() -> ! {
-    out(&format!("{}{}\x1b[0 q\x1b[?25h\x1b[?1049l", kitty::delete_all(), term::MOUSE_OFF));
+    out(&format!("{}{}\x1b[0 q\x1b[?25h\x1b[?1049l", ansi::delete_all(), ansi::MOUSE_OFF));
     if let Some(t) = ORIG.get() {
         unsafe { libc::tcsetattr(0, libc::TCSANOW, t) };
     }
@@ -271,7 +270,7 @@ fn apply_geometry() {
     let g = term::geometry();
     with(|v| {
         v.g = g;
-        v.tile_rows = kitty::tile_rows(&g, TILE_BUDGET);
+        v.tile_rows = geom::tile_rows(&g, TILE_BUDGET);
         v.css_w = (g.cols as f64 * g.cell_w as f64 / v.dpr).floor();
         v.r.set_frame(v.css_w, v.tile_rows as f64 * g.cell_h as f64 / v.dpr);
     });
@@ -296,7 +295,7 @@ fn draw_bar() {
         v.caret = caret;
         (text, caret)
     });
-    out(&format!("{text}{}", term::caret(caret)));
+    out(&format!("{text}{}", ansi::caret(caret)));
 }
 
 /// Device px per CSS px of the page: the device pixel ratio times the page zoom (at zoom Z % one CSS px is Z / 100
@@ -349,7 +348,7 @@ fn ask_terminal(then: impl FnOnce() + 'static) {
         v.asker.start()
     });
     let Some(id) = id else { return };
-    out(&theme::query());
+    out(&ansi::color_query());
     std::thread::spawn(move || {
         let t0 = now_ms();
         let fonts = theme::read_code_fonts();
@@ -398,7 +397,7 @@ fn finish_asking(deadline: Option<u64>) {
 
 /// Clear the page area and say something there (loading, errors, the choice list).
 fn message(lines: &[String]) {
-    let mut s = format!("{}\x1b[{FIRST_ROW};1H\x1b[J", kitty::delete_all());
+    let mut s = format!("{}\x1b[{FIRST_ROW};1H\x1b[J", ansi::delete_all());
     for (n, l) in lines.iter().enumerate() {
         s.push_str(&format!("\x1b[{};3H{l}", FIRST_ROW as usize + 1 + n));
     }
@@ -471,7 +470,7 @@ fn open_now(item: Item, mode: Mode, keep_top: Option<u64>) {
 fn fetch_link(url: String, fresh: bool) {
     let cache = fetch::cache::links_dir();
     std::thread::spawn(move || {
-        let t = target::classify(&url);
+        let t = model::classify(&url);
         let fetched = match fetch::fetch(&t, &super::keychain::Keychain, &cache, fresh, &Endpoints::default()) {
             Ok(f) => f,
             Err(e) => fetch::error_page(&e, &t),
@@ -590,7 +589,7 @@ fn draw(t_key: f64) {
     }
     let (lay, rows, missing) = with(|v| {
         let rows = (view_rows(v) as u64).min(doc_rows(v).saturating_sub(v.view_top)).max(1) as u32;
-        let lay = kitty::layout(v.view_top, rows, v.tile_rows, FIRST_ROW, v.generation);
+        let lay = geom::layout(v.view_top, rows, v.tile_rows, FIRST_ROW, v.generation);
         let missing = lay.iter().map(|(t, _)| *t).find(|t| !v.ready.contains(t));
         (lay, rows, missing)
     });
@@ -606,11 +605,11 @@ fn draw(t_key: f64) {
     let (shown, captured) = with(|v| {
         let new: HashSet<u32> = lay.iter().map(|(_, p)| p.image).collect();
         for gone in v.placed.difference(&new) {
-            s.push_str(&kitty::unplace(*gone));
+            s.push_str(&ansi::unplace(*gone));
         }
         let w = v.g.cols as u32 * v.g.cell_w;
         for (_, p) in &lay {
-            s.push_str(&kitty::place(p, w, v.g.cell_h));
+            s.push_str(&ansi::place(p, w, v.g.cell_h));
         }
         v.placed = new;
         // the selection over the tiles, on the rows they show
@@ -620,10 +619,10 @@ fn draw(t_key: f64) {
             s.push_str(&term::render_toast(text, v.g.rows, v.g.cols));
         } else if let Some(href) = v.status.as_ref().filter(|_| !v.gestures.held()) {
             // `status_text` leaves out the pill's two padding columns
-            s.push_str(&term::render_status(&term::status_text(href, (v.g.cols as usize).saturating_sub(2)), v.g.rows));
+            s.push_str(&term::render_status(&text::status_text(href, (v.g.cols as usize).saturating_sub(2)), v.g.rows));
         }
         // placing tiles moves the cursor: put it back in the find field (or keep it hidden)
-        s.push_str(&term::caret(v.caret));
+        s.push_str(&ansi::caret(v.caret));
         (v.view_top, v.ready.len())
     });
     out(&s);
@@ -655,7 +654,7 @@ fn capture(tile: u64, done: impl FnOnce(bool) + 'static) {
         let current = with(|v| v.generation == generation);
         let ok = match res {
             Ok(()) if current => {
-                out(&kitty::transmit_shm(kitty::image_id(generation, tile), &name, w, h));
+                out(&ansi::transmit_shm(geom::image_id(generation, tile), &name, w, h));
                 with(|v| v.ready.insert(tile));
                 true
             }
@@ -692,7 +691,7 @@ fn prefetch() {
         let mut s = String::new();
         for x in far {
             v.ready.remove(&x);
-            s.push_str(&kitty::delete_image(kitty::image_id(v.generation, x)));
+            s.push_str(&ansi::delete_image(geom::image_id(v.generation, x)));
         }
         if !s.is_empty() {
             out(&s);
@@ -940,8 +939,8 @@ fn screenshot() {
                 Ok(()) => {
                     let copied = super::clipboard::copy_png(&shown).is_ok();
                     let (head, tail) = ("\u{25cf} Screenshot saved to ", if copied { " \u{b7} copied to clipboard" } else { "" });
-                    let room = with(|v| v.g.cols as usize).saturating_sub(2 + term::display_width(head) + term::display_width(tail));
-                    toast(format!("{head}{}{tail}", term::shorten_path(&shown.to_string_lossy(), room)));
+                    let room = with(|v| v.g.cols as usize).saturating_sub(2 + text::display_width(head) + text::display_width(tail));
+                    toast(format!("{head}{}{tail}", text::shorten_path(&shown.to_string_lossy(), room)));
                     log(serde_json::json!({"ev": "screenshot", "path": shown}));
                 }
                 Err(e) => toast(format!("\u{2715} Screenshot failed: {e}")),
@@ -982,7 +981,7 @@ fn end_toast() {
         v.toast = None;
         v.g.rows
     });
-    out(&format!("\x1b[{rows};1H\x1b[2K"));
+    out(&ansi::clear_row(rows));
     draw(now_ms());
 }
 
@@ -1122,7 +1121,7 @@ fn hovered(href: Option<String>) {
 fn redraw_status(was_shown: bool) {
     let (shown, rows, caret) = with(|v| (status_shown(v), v.g.rows, v.caret));
     if was_shown && !shown {
-        out(&format!("\x1b[{rows};1H\x1b[2K{}", term::caret(caret)));
+        out(&format!("{}{}", ansi::clear_row(rows), ansi::caret(caret)));
     }
     draw(now_ms());
 }
@@ -1131,14 +1130,14 @@ fn follow(href: &str) {
     if let Some(frag) = href.strip_prefix('#') {
         return scroll_to_anchor(frag);
     }
-    if href.starts_with("http://") || href.starts_with("https://") || href.starts_with("mailto:") {
+    if text::is_web_address(href) || href.starts_with("mailto:") {
         let _ = std::process::Command::new("open").arg(href).spawn();
         return;
     }
     let Some(rest) = href.strip_prefix("file://") else { return };
     let (path, fragment) = match rest.split_once('#') {
-        Some((p, f)) => (term::percent_decode(p), Some(f.to_string())),
-        None => (term::percent_decode(rest), None),
+        Some((p, f)) => (text::percent_decode(p), Some(f.to_string())),
+        None => (text::percent_decode(rest), None),
     };
     let path = PathBuf::from(path);
     let same_doc = with(|v| v.item.as_ref().and_then(|i| i.path.as_ref()).and_then(|p| p.parent()) == Some(path.as_path()) || v.item.as_ref().and_then(|i| i.path.as_ref()) == Some(&path));
@@ -1158,7 +1157,7 @@ fn follow(href: &str) {
 /// Scroll to the element with id `frag` in the shown page.
 fn scroll_to_anchor(frag: &str) {
     let r = with(|v| v.r.clone());
-    let id = serde_json::to_string(&term::percent_decode(frag)).unwrap();
+    let id = serde_json::to_string(&text::percent_decode(frag)).unwrap();
     let js = format!("(() => {{ const e = document.getElementById({id}); return JSON.stringify(e ? e.getBoundingClientRect().top + window.scrollY : -1); }})()");
     r.eval(&js, |y| {
         if let Some(y) = y.and_then(|y| y.parse::<f64>().ok()).filter(|y| *y >= 0.0) {
@@ -1291,11 +1290,11 @@ fn on_key(k: Key, t: f64) {
     }
 }
 
-fn on_mouse(m: term::Mouse, t: f64) {
+fn on_mouse(m: Mouse, t: f64) {
     let (cell_w, cell_h) = with(|v| (v.g.cell_w.max(1), v.g.cell_h.max(1)));
     // A report names a cell (herdr before 0.9.4 sends cells even when asked for pixels): its centre stands for the
     // pointer, so positions move in steps of a cell.
-    let px = term::cell_center(m.col, m.row, cell_w, cell_h);
+    let px = geom::cell_center(m.col, m.row, cell_w, cell_h);
     let row = (px.1 / cell_h) as u16 + 1;
     let col = (px.0 / cell_w) as u16 + 1;
     let on_bar = row == BAR_ROW;
@@ -1330,12 +1329,12 @@ fn on_mouse(m: term::Mouse, t: f64) {
 /// after either copies it; a click takes the selection away and follows the link under it; a resting pointer asks
 /// for the link under it. Points are taken at `px`, the pixel the report stands for, on the page as it stood before
 /// the report (a drag past the page at its nearest row), in document CSS px.
-fn pointer(m: term::Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
+fn pointer(m: Mouse, cell: (u16, u16), px: (u32, u32), on_bar: bool, t: f64) {
     let (gesture, (x, y), was, held, on_page) = with(|v| {
         let was = status_shown(v);
         let held = v.gestures.held();
         let scale = css_scale(v);
-        let (x, y) = gesture::page_point(px.0, px.1, v.g.cell_h, FIRST_ROW, view_rows(v), scale);
+        let (x, y) = geom::page_point(px.0, px.1, v.g.cell_h, FIRST_ROW, view_rows(v), scale);
         let point = (x, y + v.view_top as f64 * v.g.cell_h as f64 / scale);
         let gesture = v.gestures.on(m.kind, m.button, cell, t);
         if on_bar && m.kind == MouseKind::Move && m.button == 3 {
@@ -1392,7 +1391,7 @@ fn read_input() {
                     Ok(0) | Err(_) => DispatchQueue::main().exec_async(|| quit()),
                     Ok(n) => pending.extend_from_slice(&buf[..n]),
                 }
-                let (got, used) = term::parse(&pending);
+                let (got, used) = input::parse(&pending);
                 pending.drain(..used);
                 if used > 0 {
                     stuck = None;
@@ -1408,7 +1407,7 @@ fn read_input() {
             if pending.len() < 2 {
                 stuck = None;
             } else if stuck.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(300) {
-                let (got, used) = term::give_up(&pending);
+                let (got, used) = input::give_up(&pending);
                 pending.drain(..used);
                 inputs.extend(got);
                 stuck = None;

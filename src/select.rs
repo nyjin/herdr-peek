@@ -4,20 +4,18 @@
 //! A selection has no link handler pattern in front of it, so the text must look like a path, and nothing is judged
 //! by script: when the text as selected resolves to nothing, characters are dropped from its end (a Korean particle
 //! written right after a path) and the file system decides.
-use crate::page::{kind_of, FileKind};
+use crate::base::filekind::is_binary;
+use crate::base::model::split_line;
+use crate::base::text::is_web_address;
 use crate::resolve::{self, Context};
 use regex::Regex;
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 /// The longest clipboard text that is looked at, in characters.
 pub const MAX_CHARS: usize = 1024;
 /// How many characters may be dropped from the end of a selection.
 pub const MAX_TRIM: usize = 4;
-/// How much of a file is read to tell text from binary.
-const SNIFF: usize = 8 * 1024;
 
 static EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.\w{1,10}$").unwrap());
 
@@ -55,7 +53,7 @@ pub fn forms(text: &str) -> Vec<&str> {
 
 /// Whether a form looks like a path: it holds a `/`, ends in a file extension, or ends in a `:line`.
 pub fn path_shaped(form: &str) -> bool {
-    let (t, line) = resolve::split_line(form);
+    let (t, line) = split_line(form);
     line.is_some() || t.contains('/') || EXTENSION.is_match(&t)
 }
 
@@ -64,8 +62,8 @@ pub fn path_shaped(form: &str) -> bool {
 /// anything else that is not a file.
 pub fn resolve(text: &str, ctx: &Context) -> Option<(Vec<PathBuf>, Option<u32>)> {
     for form in forms(text) {
-        let (t, line) = resolve::split_line(form);
-        if t.starts_with("http://") || t.starts_with("https://") {
+        let (t, line) = split_line(form);
+        if is_web_address(&t) {
             return None;
         }
         if !path_shaped(form) {
@@ -77,14 +75,4 @@ pub fn resolve(text: &str, ctx: &Context) -> Option<(Vec<PathBuf>, Option<u32>)>
         }
     }
     None
-}
-
-/// A file that is not an image and has a NUL byte in its first 8 KiB.
-pub fn is_binary(path: &Path) -> bool {
-    if matches!(kind_of(path), FileKind::Image | FileKind::Svg) {
-        return false;
-    }
-    let Ok(file) = File::open(path) else { return false };
-    let mut head = Vec::with_capacity(SNIFF);
-    file.take(SNIFF as u64).read_to_end(&mut head).is_ok() && head.contains(&0)
 }

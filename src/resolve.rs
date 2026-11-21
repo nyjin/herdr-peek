@@ -4,6 +4,8 @@
 //! Claude Code often prints a path relative to its working folder, cut short with `…/`, or as a bare file name.
 //! Candidates are gathered from every source at once and de-duplicated by real path; no source is trusted over
 //! another. The caller decides what to do with zero, one or several of them.
+use crate::base::model::split_line;
+use crate::base::proc::output_within;
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
@@ -18,12 +20,8 @@ use std::time::Duration;
 /// An absolute or `~/` path as it appears in a transcript line (JSON text).
 static TRANSCRIPT_PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?:/|~/)[^\s"'`()<>\[\]{}|,:;\\]+\.\w{1,10}\b"#).unwrap());
-/// A trailing `:line` or `:line:col` after a file extension.
-static LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.+?\.\w+):([0-9]+)(?::[0-9]+)?$").unwrap());
 static UP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\./|\.\./)+").unwrap());
 
-const WRAPPERS: &[char] = &['"', '\'', '`', '(', ')', '[', ']', '<', '>', '{', '}'];
-const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?'];
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
@@ -43,26 +41,6 @@ pub struct Context {
 /// Strip `file://`, a trailing `:line[:col]`, quotes, brackets and punctuation.
 pub fn normalize(text: &str) -> String {
     split_line(text).0
-}
-
-/// `normalize`, also giving the line of a `:line[:col]` suffix. A web address keeps its `:port`.
-pub(crate) fn split_line(text: &str) -> (String, Option<u32>) {
-    let t = text.trim();
-    let mut t = t.strip_prefix("file://").unwrap_or(t);
-    let mut line = None;
-    loop {
-        let before = t;
-        t = t.trim_matches(WRAPPERS).trim_end_matches(TRAILING);
-        if !(t.starts_with("http://") || t.starts_with("https://")) {
-            if let Some(m) = LINE.captures(t) {
-                line = line.or_else(|| m[2].parse().ok());
-                t = m.get(1).unwrap().as_str();
-            }
-        }
-        if t == before {
-            return (t.to_string(), line);
-        }
-    }
 }
 
 /// Existing files the text may mean, without duplicates (by real path), the most recent in the transcript first.
@@ -165,7 +143,7 @@ fn git_files(cwd: &Path) -> Vec<PathBuf> {
     let git = |dir: &Path, args: &[&str]| -> Option<Vec<u8>> {
         let mut cmd = Command::new("git");
         cmd.arg("-C").arg(dir).args(args);
-        let out = crate::herdr::output_within(&mut cmd, GIT_TIMEOUT).ok()?;
+        let out = output_within(&mut cmd, GIT_TIMEOUT).ok()?;
         out.status.success().then_some(out.stdout)
     };
     let Some(top) = git(cwd, &["rev-parse", "--show-toplevel"]) else { return Vec::new() };

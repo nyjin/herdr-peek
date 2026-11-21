@@ -1,55 +1,12 @@
 //! The page's colours and code font, from the terminal the viewer runs in.
 //!
-//! Colours: the viewer asks the terminal (`query`) for its foreground, background and 16 palette colours; herdr
-//! answers with the outer terminal's. `PageTheme::from_terminal` turns the answers into the page palette, with
-//! today's built-in Catppuccin Mocha / Latte for whatever is not answered. Design:
+//! Colours: the viewer asks the terminal (`ansi::color_query`) for its foreground, background and 16 palette
+//! colours; herdr answers with the outer terminal's. `PageTheme::from_terminal` turns the answers into the page
+//! palette, with today's built-in Catppuccin Mocha / Latte for whatever is not answered. Design:
 //! `docs/superpowers/specs/2026-11-18-peek-terminal-theme-and-fonts-design.md`.
 
-/// An sRGB colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rgb(pub u8, pub u8, pub u8);
-
-impl Rgb {
-    /// `#rrggbb`.
-    pub fn hex(self) -> String {
-        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
-    }
-}
-
-/// `a` moved `pct` percent of the way to `b`, per channel, rounded.
-pub fn mix(a: Rgb, b: Rgb, pct: u32) -> Rgb {
-    let m = |x: u8, y: u8| ((x as u32 * (100 - pct) + y as u32 * pct + 50) / 100) as u8;
-    Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
-}
-
-/// herdr's rule for a light background.
-pub fn is_light(c: Rgb) -> bool {
-    299 * c.0 as u32 + 587 * c.1 as u32 + 114 * c.2 as u32 >= 128_000
-}
-
-/// A colour as terminals answer it: `rgb:R/G/B` with 1 to 4 hex digits per channel, or `#rrggbb`.
-pub fn parse_color(s: &str) -> Option<Rgb> {
-    if let Some(hex) = s.strip_prefix('#') {
-        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let ch = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-        return Some(Rgb(ch(0)?, ch(2)?, ch(4)?));
-    }
-    let parts: Vec<&str> = s.strip_prefix("rgb:")?.split('/').collect();
-    let channel = |p: &str| -> Option<u8> {
-        if p.is_empty() || p.len() > 4 || !p.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let max = (1u32 << (4 * p.len())) - 1;
-        let v = u32::from_str_radix(p, 16).ok()?;
-        Some(((v * 255 + max / 2) / max) as u8)
-    };
-    match parts[..] {
-        [r, g, b] => Some(Rgb(channel(r)?, channel(g)?, channel(b)?)),
-        _ => None,
-    }
-}
+use crate::base::color::{is_light, mix, parse_color, Rgb};
+use crate::base::proc::output_within;
 
 /// What the terminal answered.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,7 +21,7 @@ impl TermColors {
         usize::from(self.fg.is_some()) + usize::from(self.bg.is_some()) + self.ansi.iter().flatten().count()
     }
 
-    /// Every colour `query` asks for.
+    /// Every colour `ansi::color_query` asks for.
     pub fn complete(&self) -> bool {
         self.answered() == 18
     }
@@ -92,17 +49,6 @@ pub fn take_answer(colors: &mut TermColors, osc_body: &str) -> bool {
         }
         None => false,
     }
-}
-
-/// Foreground, background and the 16 palette colours, then the primary device attributes, which every terminal
-/// answers: an answer to it with no colour answer means none will come.
-pub fn query() -> String {
-    let mut q = String::from("\x1b]10;?\x1b\\\x1b]11;?\x1b\\");
-    for n in 0..16 {
-        q.push_str(&format!("\x1b]4;{n};?\x1b\\"));
-    }
-    q.push_str("\x1b[c");
-    q
 }
 
 /// Everything a page's look needs.
@@ -251,40 +197,13 @@ pub fn ghostty_fonts(show_config: &str) -> Vec<String> {
 /// `term_program` names no other terminal: Ghostty, herdr (herdr 0.9.5 sets `TERM_PROGRAM=herdr` in its panes) or
 /// unset. Runs `ghostty +show-config`, given `limit` to answer; empty otherwise, or when it fails or takes too long.
 pub fn fonts_from(term_program: Option<&str>, bin_dir: Option<&std::path::Path>, limit: std::time::Duration) -> Vec<String> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
     let Some(dir) = bin_dir else { return Vec::new() };
     if term_program.is_some_and(|p| !p.eq_ignore_ascii_case("ghostty") && !p.eq_ignore_ascii_case("herdr")) {
         return Vec::new();
     }
-    let Ok(mut child) = Command::new(dir.join("ghostty"))
-        .arg("+show-config")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return Vec::new();
-    };
-    // Read on a thread so a full pipe never stalls the command; it is left behind if the command is killed.
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        text
-    });
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return reader.join().map(|t| ghostty_fonts(&t)).unwrap_or_default(),
-            Ok(Some(_)) | Err(_) => return Vec::new(),
-            Ok(None) if start.elapsed() >= limit => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Vec::new();
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-        }
+    match output_within(std::process::Command::new(dir.join("ghostty")).arg("+show-config"), limit) {
+        Ok(out) if out.status.success() => String::from_utf8(out.stdout).map(|t| ghostty_fonts(&t)).unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 

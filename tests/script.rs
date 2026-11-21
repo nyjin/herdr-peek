@@ -3,7 +3,8 @@
 //! query, flags, coordinates and marker go. What the bodies do in a page was checked by hand in a WebKit view
 //! with page scripts off (the spike renderer's `eval` command); the selection script's behaviour is checked by hand
 //! against the spec's copy table (plan task 8).
-use peek::script::{anchor, find, find_clear, hit, images_pending, ready, restore, selection, FindQuery, SelOp};
+use peek::base::model::{FindQuery, SelOp};
+use peek::script::{anchor, find, find_clear, hit, images_pending, ready, restore, selection};
 use serde_json::{json, Value};
 
 /// The JSON argument of a script `(function (a) { ... })(<JSON>)`.

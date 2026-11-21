@@ -1,7 +1,8 @@
 //! GitHub PR fetching against a local fake server (`tiny_http`) with an in-memory token store.
 //! Nothing here talks to the real services or the Keychain.
-use peek::fetch::{self, Endpoints, FetchError, Fetched, TokenStore};
-use peek::target::Target;
+use peek::base::model::{Fetched, Target};
+use peek::base::platform::TokenStore;
+use peek::fetch::{self, Endpoints, FetchError};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;

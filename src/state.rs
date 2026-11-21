@@ -5,45 +5,15 @@
 //! `ViewState`), `<source>.viewer` (the viewer's pane id) and, while `peek link` checks for a viewer,
 //! `<source>.lock`. `zoom` holds the zoom preference, `select` the select-to-open switch, `watch-*.lock` and
 //! `watch.log` belong to the clipboard watcher (`watcher`).
-use serde::{Deserialize, Serialize};
-use std::fs::{self, DirBuilder};
+use crate::base::fsutil::{private_dir, write_atomic};
+use crate::base::model::ViewState;
+use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const ZOOM_MIN: u32 = 50;
 const ZOOM_MAX: u32 = 200;
 const ZOOM_DEFAULT: u32 = 100;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Mode {
-    Rendered,
-    Source,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Item {
-    /// The path with the home folder as `~`, or the web address.
-    pub label: String,
-    pub path: Option<PathBuf>,
-    pub url: Option<String>,
-    pub line: Option<u32>,
-}
-
-/// Written by `peek link` / `peek action`, read by the viewer. A new `seq` means "look again".
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ViewState {
-    /// Nanoseconds since the epoch, always larger than the previous state's.
-    pub seq: u128,
-    pub items: Vec<Item>,
-    /// A click keeps the mode the state already holds; `peek action toggle` does not change it (the viewer runs
-    /// the command).
-    pub mode: Mode,
-    /// One of `link::ACTIONS`, set by a herdr action for the viewer to run once: when it sees a new `seq`, not
-    /// from the state it starts with. A click clears it.
-    pub command: Option<String>,
-}
 
 /// `$PEEK_STATE_DIR` or `~/.local/state/peek`.
 ///
@@ -116,27 +86,6 @@ pub fn session_dir(project: &str, session: &str) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Creates `dir` 0700 or checks the one there: a real folder (not a link), ours, tightened to 0700.
-fn private_dir(dir: &Path, uid: u32) -> io::Result<()> {
-    match DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
-    }
-    let meta = fs::symlink_metadata(dir)?;
-    if !meta.file_type().is_dir() {
-        let what = if meta.file_type().is_symlink() { "a link" } else { "not a folder" };
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is {what}", dir.display())));
-    }
-    if meta.uid() != uid {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is not ours", dir.display())));
-    }
-    if meta.mode() & 0o777 != 0o700 {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
 /// Page zoom in percent, 50..=200, default 100.
 pub fn zoom() -> u32 {
     fs::read_to_string(state_dir().join("zoom"))
@@ -157,18 +106,4 @@ pub fn select_enabled() -> bool {
 
 pub fn set_select_enabled(on: bool) -> io::Result<()> {
     write_atomic(&state_dir().join("select"), if on { b"on" } else { b"off" })
-}
-
-/// Writes through a temp file in the same folder and renames it over `path`, so a reader never sees half a file.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.{n}.tmp", std::process::id()));
-    fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path)).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
 }

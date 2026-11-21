@@ -1,5 +1,5 @@
 //! Tokens in the macOS Keychain: generic passwords, service `peek`, account = token key.
-use crate::fetch::TokenStore;
+use crate::base::platform::TokenStore;
 use security_framework::passwords::{generic_password, set_generic_password, PasswordOptions};
 use std::io;
 

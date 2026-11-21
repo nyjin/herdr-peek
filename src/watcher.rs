@@ -9,6 +9,7 @@
 //! `/dev/null`, in a process group of its own, by `peek watch --spawn`; that returns at once, from a `[[startup]]`
 //! hook or from any other peek run that finds no watcher (`ensure_running`). It exits when the server's socket
 //! stops answering, or when the peek binary is replaced (the next peek run starts the new one).
+use crate::base::platform::Clipboard;
 use crate::{link, state};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -26,21 +27,6 @@ const TICK: Duration = Duration::from_millis(150);
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// Failed socket checks in a row before the watcher decides the server is gone.
 const MISSES: u32 = 2;
-
-/// The system clipboard as the watcher sees it.
-pub trait Clipboard {
-    /// Goes up with every write to the clipboard; reading it does not read the contents.
-    fn change_count(&self) -> isize;
-    fn text(&self) -> Option<String>;
-    /// Whether the clipboard's current contents were put there by peek itself (they carry `PEEK_COPY_TYPE`).
-    fn from_peek(&self) -> bool {
-        false
-    }
-}
-
-/// The private pasteboard type peek's own copies carry, next to the text. herdr's next copy clears it, as any write
-/// to the pasteboard does.
-pub const PEEK_COPY_TYPE: &str = "local.peek.copy";
 
 /// Tells a clipboard change from the previous look; what was there when it started does not count.
 pub struct Poll {

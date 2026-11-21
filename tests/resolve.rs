@@ -1,7 +1,6 @@
 //! Path resolution and link classification: the Python cases of tests/test_resolve.py, ported, plus names with
 //! spaces and Korean characters.
 use peek::resolve::{candidates, normalize, Context};
-use peek::target::{classify, Target};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -162,24 +161,4 @@ fn resolves_path_with_space_and_korean() {
     let far = touch(&f.home.join("문서/요약.md"), "# far\n");
     f.transcript(&[&far]);
     assert_eq!(f.find("…/문서/요약.md"), vec![far]);
-}
-
-#[test]
-fn classify_targets() {
-    // Jira and Confluence were removed (2026-11-18): their addresses are plain web addresses, which go to the browser.
-    for web in ["https://example.atlassian.net/browse/ABC-12", "https://example.atlassian.net/wiki/spaces/X/pages/12345/Title"] {
-        assert_eq!(classify(web), Target::Path { text: web.into(), line: None });
-        assert_eq!(classify(web).url(), None);
-    }
-
-    let pr = classify("https://github.com/o/r/pull/12/files");
-    assert_eq!(pr, Target::GithubPr { repo: "o/r".into(), number: 12 });
-    assert_eq!(pr.url().as_deref(), Some("https://github.com/o/r/pull/12"));
-
-    assert_eq!(classify("docs/b.py:7"), Target::Path { text: "docs/b.py".into(), line: Some(7) });
-    assert_eq!(classify("(docs/a.md:3:1)"), Target::Path { text: "docs/a.md".into(), line: Some(3) });
-    assert_eq!(classify("a.rs:99999999999"), Target::Path { text: "a.rs".into(), line: None });
-    let blob = "https://github.com/o/r/blob/main/README.md";
-    assert_eq!(classify(blob), Target::Path { text: blob.into(), line: None });
-    assert_eq!(classify(blob).url(), None);
 }

@@ -9,7 +9,7 @@ use std::path::Path;
 /// hours without an event loop to drain one.
 pub struct Pasteboard;
 
-impl crate::watcher::Clipboard for Pasteboard {
+impl crate::base::platform::Clipboard for Pasteboard {
     fn change_count(&self) -> isize {
         autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount())
     }
@@ -25,7 +25,7 @@ impl crate::watcher::Clipboard for Pasteboard {
         autoreleasepool(|_| {
             NSPasteboard::generalPasteboard()
                 .types()
-                .is_some_and(|types| types.iter().any(|t| t.to_string() == crate::watcher::PEEK_COPY_TYPE))
+                .is_some_and(|types| types.iter().any(|t| t.to_string() == crate::base::platform::PEEK_COPY_TYPE))
         })
     }
 }
@@ -35,7 +35,7 @@ impl crate::watcher::Clipboard for Pasteboard {
 pub fn copy_text(text: &str) -> io::Result<()> {
     let board = NSPasteboard::generalPasteboard();
     board.clearContents();
-    let mark = NSString::from_str(crate::watcher::PEEK_COPY_TYPE);
+    let mark = NSString::from_str(crate::base::platform::PEEK_COPY_TYPE);
     let ok = board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString })
         && board.setString_forType(&NSString::from_str("1"), &mark);
     if ok {

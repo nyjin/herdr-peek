@@ -3,11 +3,12 @@
 //!
 //! Nothing opens without a click or a selection: they write the source pane's state file and open the viewer pane
 //! when the source pane has none. The viewer follows the state file.
+use crate::base::model::{classify, Item, Mode, Target, ViewState};
+use crate::base::text::is_web_address;
 use crate::herdr;
 use crate::resolve::{self, Context};
 use crate::select::{self, Screen};
-use crate::state::{self, Item, Mode, ViewState};
-use crate::target::{classify, Target};
+use crate::state;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -34,7 +35,7 @@ pub fn run_link(clicked: &str, pane: &str) -> io::Result<()> {
     }
     let items = match classify(clicked) {
         // A web address that only looks like a file (…/blob/main/README.md) goes to the browser.
-        Target::Path { text, .. } if text.starts_with("http://") || text.starts_with("https://") => {
+        Target::Path { text, .. } if is_web_address(&text) => {
             return open_in_browser(&text);
         }
         Target::Path { text, line } => {

@@ -5,23 +5,15 @@
 //! `Fetched.title` is plain text; `Fetched.html` is a body fragment for peek's page template, which shows the title
 //! and the fetch time itself. Every request goes to a configured base (`Endpoints`) plus a path; a URL found in
 //! fetched content never reaches the HTTP client, so the token stays on its own site.
-use crate::target::Target;
+use crate::base::model::{Fetched, Target};
+use crate::base::platform::TokenStore;
+use crate::base::text::{esc, now};
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 pub mod cache;
 pub mod github;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Fetched {
-    pub title: String,
-    /// Body HTML (what goes inside peek's page template).
-    pub html: String,
-    pub url: String,
-    /// RFC 3339.
-    pub fetched_at: String,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FetchError {
@@ -30,12 +22,6 @@ pub enum FetchError {
     Http { status: u16, url: String },
     Timeout,
     Other(String),
-}
-
-/// Key `github` holds a GitHub token.
-pub trait TokenStore {
-    fn get(&self, key: &str) -> Option<String>;
-    fn set(&self, key: &str, value: &str) -> io::Result<()>;
 }
 
 #[derive(Clone, Debug)]
@@ -54,7 +40,7 @@ impl Default for Endpoints {
 /// The page content for a link target; the cached copy unless `fresh`.
 pub fn fetch(target: &Target, tokens: &dyn TokenStore, cache: &Path, fresh: bool, ep: &Endpoints) -> Result<Fetched, FetchError> {
     let url = target.url()
-        .ok_or_else(|| FetchError::Other(format!("{} is not a GitHub PR link.", name(target))))?;
+        .ok_or_else(|| FetchError::Other(format!("{} is not a GitHub PR link.", target.name())))?;
     if !fresh {
         if let Some(page) = cache::load(cache, &url) {
             return Ok(page);
@@ -72,7 +58,7 @@ pub fn fetch(target: &Target, tokens: &dyn TokenStore, cache: &Path, fresh: bool
 
 /// A page that says what went wrong and how to fix it.
 pub fn error_page(err: &FetchError, target: &Target) -> Fetched {
-    let hint = auth_hint(target).unwrap_or_default();
+    let hint = target.auth_hint().unwrap_or_default();
     let (cause, fix) = match err {
         FetchError::NoToken { hint } => (
             "peek has no token for this service yet.".to_string(),
@@ -109,7 +95,7 @@ pub fn error_page(err: &FetchError, target: &Target) -> Fetched {
         let u = esc(&url);
         html += &format!("<p>Link: <a href=\"{u}\">{u}</a> (press <kbd>o</kbd> to open it in the browser)</p>\n");
     }
-    Fetched { title: format!("Could not fetch {}", name(target)), html, url, fetched_at: now() }
+    Fetched { title: format!("Could not fetch {}", target.name()), html, url, fetched_at: now() }
 }
 
 /// `peek auth github`: the token comes from stdin.
@@ -130,22 +116,7 @@ pub fn run_auth(args: &[String], tokens: &dyn TokenStore) -> io::Result<()> {
     Ok(())
 }
 
-// ---- targets ----------------------------------------------------------------------------------
-
-/// The link's web address (what `o` opens and what the cache is keyed by).
-fn name(target: &Target) -> String {
-    match target {
-        Target::GithubPr { repo, number } => format!("{repo}#{number}"),
-        Target::Path { text, .. } => text.clone(),
-    }
-}
-
-fn auth_hint(target: &Target) -> Option<String> {
-    match target {
-        Target::GithubPr { .. } => Some("peek auth github".into()),
-        Target::Path { .. } => None,
-    }
-}
+// ---- clients ----------------------------------------------------------------------------------
 
 /// `https://API.github.com/repos` → `api.github.com`.
 fn host_of(site: &str) -> String {
@@ -234,32 +205,7 @@ fn timed_out(t: &ureq::Transport) -> bool {
     false
 }
 
-// ---- text -------------------------------------------------------------------------------------
-
-pub(crate) fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
-}
-
-/// `2026-11-01T10:00:00.000+0900` → `2026-11-01 10:00`.
-pub(crate) fn short_time(iso: &str) -> String {
-    iso.chars().take(16).collect::<String>().replace('T', " ")
-}
-
-/// Now in UTC, RFC 3339 to the second.
-fn now() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
-    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
-}
+// ---- token entry ------------------------------------------------------------------------------
 
 /// One secret line from stdin after a prompt on stderr; without echo when stdin is a terminal.
 fn read_secret(prompt: &str) -> io::Result<String> {

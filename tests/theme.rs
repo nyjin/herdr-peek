@@ -1,4 +1,5 @@
 //! Page colours from the terminal's colour answers, source highlighting in its colours, and code fonts from Ghostty.
+use peek::base::color::Rgb;
 use peek::theme::*;
 
 fn rgb(hex: u32) -> Rgb {
@@ -15,18 +16,6 @@ fn mocha() -> TermColors {
 }
 
 #[test]
-fn colour_forms() {
-    for s in ["rgb:cdcd/d6d6/f4f4", "rgb:cd/d6/f4", "#CDD6F4"] {
-        assert_eq!(parse_color(s), Some(rgb(0xcdd6f4)), "{s}");
-    }
-    assert_eq!(parse_color("rgb:f/0/8"), Some(Rgb(255, 0, 136)));
-    assert_eq!(parse_color("rgb:FFFF/0000/8080"), Some(Rgb(255, 0, 128)));
-    for s in ["rgba:1/2/3/4", "rgb:12/34", "rgb:12/34/zz", "rgb:12345/0/0", "#12345", "nonsense", ""] {
-        assert_eq!(parse_color(s), None, "{s}");
-    }
-}
-
-#[test]
 fn answers_fill_the_colours() {
     let mut c = TermColors::default();
     assert!(take_answer(&mut c, "10;rgb:cdcd/d6d6/f4f4"));
@@ -39,22 +28,6 @@ fn answers_fill_the_colours() {
     assert_eq!(c.answered(), 3);
     assert!(!c.complete());
     assert!(mocha().complete());
-}
-
-#[test]
-fn query_asks_eighteen_colours_then_attributes() {
-    let q = query();
-    assert!(q.starts_with("\x1b]10;?\x1b\\\x1b]11;?\x1b\\"), "{q:?}");
-    assert_eq!(q.matches("\x1b]4;").count(), 16);
-    assert!(q.contains("\x1b]4;15;?\x1b\\"));
-    assert!(q.ends_with("\x1b[c"), "{q:?}");
-}
-
-#[test]
-fn light_or_dark() {
-    assert!(!is_light(rgb(0x1e1e2e)));
-    assert!(!is_light(rgb(0x303446))); // Catppuccin Frappe: Ghostty's "light" theme here, a dark background
-    assert!(is_light(rgb(0xeff1f5)));
 }
 
 #[test]

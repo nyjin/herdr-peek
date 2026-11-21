@@ -4,7 +4,7 @@
 //! The commands run as child processes with their own environment: herdr's variables of the session running the
 //! tests (HERDR_PANE_ID, HERDR_BIN_PATH) must never reach them, and environment variables are shared by every
 //! test thread of this process.
-use peek::state::{Item, Mode, ViewState};
+use peek::base::model::{Item, Mode, ViewState};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

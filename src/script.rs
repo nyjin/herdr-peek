@@ -6,32 +6,7 @@
 //! script knows: nothing in the page is painted for it. The script answers with the text's rectangles, which peek
 //! draws as overlay strips, and with the selected text, which peek copies.
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FindQuery {
-    pub text: String,
-    pub case: bool,
-    pub word: bool,
-    pub regex: bool,
-}
-
-impl FindQuery {
-    /// Turn option `case`, `word` or `regex` on or off. Whole word and regular expression exclude each other, as in
-    /// IntelliJ's and Xcode's find (a pattern sets its own word bounds); match case goes with either.
-    pub fn toggle(&mut self, option: &str) {
-        match option {
-            "case" => self.case = !self.case,
-            "word" => {
-                self.word = !self.word;
-                self.regex &= !self.word;
-            }
-            "regex" => {
-                self.regex = !self.regex;
-                self.word &= !self.regex;
-            }
-            _ => {}
-        }
-    }
-}
+use crate::base::model::{FindQuery, SelOp};
 
 /// A word character for "whole word": any letter, combining mark or digit (not only ASCII), or `_`.
 const WORD_CHAR: &str = r"[\p{L}\p{M}\p{N}_]";
@@ -366,24 +341,6 @@ pub fn ready(marker: u64) -> String {
 /// Number of images not finished loading.
 pub fn images_pending() -> String {
     IMAGES_PENDING.to_string()
-}
-
-/// What the selection script does; points are document CSS px (from the document's top left).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum SelOp {
-    /// The button went down: the selection starts at the point. Reply `null`.
-    Press { x: f64, y: f64 },
-    /// Select the word at the point. Reply: the selection's rectangles.
-    Word { x: f64, y: f64 },
-    /// Select from where the press was to the point. Reply: the selection's rectangles.
-    Extend { x: f64, y: f64 },
-    /// The selection's rectangles again (after a re-layout). `[]` without a selection.
-    Rects,
-    /// The selected text, or `null` without a selection: rendered text as Safari copies it, in the source view the
-    /// file's lines without line numbers.
-    Text,
-    /// Forget the selection. Reply `null`.
-    Clear,
 }
 
 /// The selection script doing `op`. The point ops (`Press`, `Word`, `Extend`) scroll their point into the viewport

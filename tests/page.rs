@@ -1,8 +1,7 @@
 //! The page the viewer loads: template (theme, font size, CSP, find styles), markdown, source, images, HTML files,
 //! fetched content, URLs. Files are written to temporary folders so every path in an assertion is known.
-use peek::fetch::Fetched;
-use peek::page::{browser_page, build, kind_of, page_url, Doc, FileKind, PageOptions};
-use peek::state::Mode;
+use peek::base::model::{Fetched, Mode};
+use peek::page::{browser_page, build, page_url, Doc, PageOptions};
 use peek::theme::{take_answer, PageTheme, TermColors};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -255,27 +254,6 @@ fn html_file_keeps_its_own_page() {
     let own = page_of(&write(&folder, "own.html", own_base), &rendered());
     assert_eq!(own.matches("<base").count(), 1);
     assert!(own.contains("https://x.org/"));
-}
-
-#[test]
-fn kind_by_name_and_extension() {
-    let cases = [
-        ("README.md", FileKind::Markdown),
-        ("notes.MARKDOWN", FileKind::Markdown),
-        ("main.rs", FileKind::Source),
-        ("Makefile", FileKind::Source),
-        ("x.PNG", FileKind::Image),
-        ("x.jpeg", FileKind::Image),
-        ("x.svg", FileKind::Svg),
-        ("x.htm", FileKind::Html),
-        ("notes.txt", FileKind::Text),
-        ("server.log", FileKind::Text),
-        ("blob.unknownext", FileKind::Text),
-        ("LICENSE", FileKind::Text),
-    ];
-    for (name, kind) in cases {
-        assert_eq!(kind_of(Path::new(name)), kind, "{name}");
-    }
 }
 
 #[test]

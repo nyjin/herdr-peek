@@ -5,7 +5,8 @@
 //! selected. The strings are the sample content those rules are about.
 use peek::resolve::Context;
 use peek::select::{forms, path_shaped, resolve, source_pane, usable, Screen};
-use peek::watcher::{selected_text, Clipboard, Poll};
+use peek::base::platform::Clipboard;
+use peek::watcher::{selected_text, Poll};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -1,11 +1,12 @@
 //! The selection's colour, and rectangles drawn into one-row strips.
+use peek::base::color::{parse_color, Rgb};
+use peek::base::geom::Rect;
 use peek::overlay::*;
-use peek::theme::Rgb;
 
 const C: [u8; 4] = [255, 255, 255, 71];
 
 fn hex(s: &str) -> Rgb {
-    peek::theme::parse_color(s).unwrap()
+    parse_color(s).unwrap()
 }
 
 #[test]
