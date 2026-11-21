@@ -22,6 +22,8 @@ log=$(mktemp "${TMPDIR:-/tmp}/peek-test-linux.XXXXXX")
 trap 'rm -f "$log"' EXIT
 
 status=0
+# cargo's stderr (`Running ...`) joins its stdout inside the container: Docker carries the two streams apart, and
+# merged here they can split a `test result:` line, which the total below would then miss.
 docker --context colima run --rm \
     "${mounts[@]}" \
     -v peek-target:/target \
@@ -29,7 +31,7 @@ docker --context colima run --rm \
     -e CARGO_TARGET_DIR=/target \
     -w "$top" \
     rust:1-bookworm \
-    sh -c "git config --global --add safe.directory '*' && cargo test --color never" >"$log" 2>&1 || status=$?
+    sh -c "git config --global --add safe.directory '*' && cargo test --color never 2>&1" >"$log" 2>&1 || status=$?
 
 if [ "$status" -ne 0 ]; then
     cat "$log"
