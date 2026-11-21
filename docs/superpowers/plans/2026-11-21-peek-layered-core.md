@@ -174,14 +174,14 @@ Move data types and pure helpers into `src/base/`, with no behaviour change.
     fails with `file:line` on:
     - an import of a higher layer;
     - an adapter importing anything but `base` or its own directory.
-  - Exceptions: `mac/viewer.rs` and `mac/render.rs` count as layer 4, with the comment "until Task 12".
+  - Exceptions: `mac/viewer.rs` ("until Task 12") and `mac/render.rs` ("until Task 8") count as layer 4.
   - Tests:
     - `layers_only_import_downwards`;
     - `layer_map_covers_every_source_file` (no file without a layer);
     - `a_planted_upward_import_is_caught` (the checker run on an in-memory sample `base` file importing
       `crate::services::page`).
-- [ ] **Step 2:** `cargo test --test layers` fails on today's tree (for example `select → page`, and `term` not
-  yet split).
+- [ ] **Step 2:** `cargo test --test layers` fails on today's tree: the neutral modules still at `src/*.rs` have no
+  layer (`layer_map_covers_every_source_file`).
 - [ ] **Step 3: Do the moves and the `watch::run` injection.**
   - Write `tests/common/mod.rs` from the shared fixtures (D35):
     - a temp repository with `git init` and its canonicalized path;
@@ -522,7 +522,8 @@ implementer before Task 8 starts.
   - `wait_width(inner, done)`;
   - `capture_band(top_css, …, done)`, built on `geom::band` and `script::scroll_probe`.
 
-  These move here from `render.rs`, which is then deleted. `mac::webview` holds only the WKWebView primitives.
+  These move here from `render.rs`, which is then deleted, and so is its exception in `tests/layers.rs`.
+  `mac::webview` holds only the WKWebView primitives.
 
 - [ ] **Step 1: Write the failing tests:**
   - `tests/watch.rs` runs on Linux (ungated);
@@ -549,8 +550,8 @@ implementer before Task 8 starts.
 **Interfaces:**
 - `core::Viewer` holds the sub-states and the viewer's own data (no platform handles). `mac/viewer.rs` keeps
   `with` over `{ core: core::Viewer, p: Platform }` until Task 12.
-- `Effect` and `Event` follow the spec's sketch. `driver::run(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event))`
-  executes effects. Replies come back as `Event`s that a viewer function hands to the matching core method.
+- `Effect` and `Event` follow the spec's sketch. `driver::execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event))`
+  executes effects (Task 12's `driver::run` is the viewer's entry, a different function). Replies come back as `Event`s that a viewer function hands to the matching core method.
 - The functions that move into core methods returning `Vec<Effect>`, each taking `now_ms` where it needs time:
   - `draw_bar` (with `Row1State`);
   - `message`;
@@ -561,7 +562,7 @@ implementer before Task 8 starts.
   - `row_click`;
   - find (`run_find`, `close_find`, `on_find_key`, `find_option`, `find_step`, `find_edit` into `core::ext::find`).
 
-  After this task, each viewer function in this list is one line: `let fx = with(|v| v.core.x(..)); driver::run(..)`.
+  After this task, each viewer function in this list is one line: `let fx = with(|v| v.core.x(..)); driver::execute(..)`.
 
 - [ ] **Step 1: Write the failing tests.** They feed core methods and assert effects:
   - `toast_timer_for_an_earlier_toast_does_nothing`;
