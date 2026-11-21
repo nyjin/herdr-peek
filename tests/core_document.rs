@@ -459,6 +459,22 @@ fn reload_toggle_and_back_under_the_list_do_what_they_did() {
     list(&mut v);
     let Some(Effect::Measure(Measure::Open(ask))) = v.on_key(Key::Char('h'), 1.0).pop() else { panic!() };
     assert_eq!((ask.item.label.as_str(), ask.keep_top), ("/a.md", Some(4)));
+    // a link page: once the theme is built, `r` fetches it again, fresh, for the press's open; the list is done, and
+    // the view goes back to the old top once the page loads (decision 9)
+    let mut v = shown(&e);
+    let url = "https://github.com/o/r/pull/1".to_string();
+    v.doc.item = Some(Item { label: url.clone(), path: None, url: Some(url.clone()), line: None });
+    v.vp.view_top = 7;
+    list(&mut v);
+    let before = v.doc.asked;
+    assert_eq!(v.on_key(Key::Char('r'), 1.0), asks(1));
+    let token = v.doc.asked;
+    assert_ne!(token, before);
+    assert!(v.choices.standing());
+    let fx = v.timer(Timer::AskDeadline { id: 1 }, 301.0);
+    assert_eq!(fx.last(), Some(&Effect::Fetch { url, fresh: true, token }));
+    assert!(!v.choices.standing());
+    assert_eq!(v.doc.keep_top, Some(7));
 }
 
 #[test]
