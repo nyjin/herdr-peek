@@ -176,7 +176,7 @@ fn platform(mtm: MainThreadMarker) -> Platform {
         tokens: Arc::new(Keychain),
         watch: Rc::new(NotifyWatch),
         opener: Arc::new(CommandOpener::from_env()),
-        tty: Arc::new(UnixTty::new()),
+        tty: Arc::new(UnixTty::new(&leave_sequence())),
         images,
     }
 }
@@ -216,10 +216,16 @@ fn terminal_on() {
 /// The images and mouse reporting off, the cursor back, the main screen back, then the mode found at start (the guard
 /// dropped). Touches no viewer state, so the panic hook can call it whatever was borrowed.
 fn leave_terminal() {
-    out(&format!("{}{}\x1b[0 q\x1b[?25h\x1b[?1049l", ansi::delete_all(), ansi::MOUSE_OFF));
+    out(&leave_sequence());
     if let Ok(mut raw) = RAW.lock() {
         raw.take();
     }
+}
+
+/// What quitting writes: the images and mouse reporting off, the cursor and the main screen back. The terminal adapter
+/// writes it too when a signal's clean quit does not come (`UnixTty::new`).
+fn leave_sequence() -> String {
+    format!("{}{}\x1b[0 q\x1b[?25h\x1b[?1049l", ansi::delete_all(), ansi::MOUSE_OFF)
 }
 
 fn quit() -> ! {
@@ -1385,7 +1391,7 @@ fn read_input() {
             if tty.resized() {
                 post(Box::new(resized));
             }
-            // SIGINT or SIGTERM, or the pane gone: quit as `q` does, which leaves the terminal as it was found
+            // SIGINT, SIGTERM or SIGHUP, or the pane gone: quit as `q` does, which leaves the terminal as it was found
             if tty.interrupted() || tty.closed() {
                 post(Box::new(|| quit()));
                 return;

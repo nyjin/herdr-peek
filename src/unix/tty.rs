@@ -1,21 +1,75 @@
-//! The terminal on POSIX: the pane's size (`TIOCGWINSZ`), raw mode as a guard, SIGWINCH, SIGINT and SIGTERM as
-//! flags, stdin read with a timeout (`UnixTty`, the viewer's `Tty`), and stdin read without echo for a secret
-//! (`NoEcho`, the second guard).
+//! The terminal on POSIX: the pane's size (`TIOCGWINSZ`), raw mode as a guard, SIGWINCH as a flag, SIGINT, SIGTERM
+//! and SIGHUP as a flag with a fallback, stdin read with a timeout (`UnixTty`, the viewer's `Tty`), and stdin read
+//! without echo for a secret (`NoEcho`, the second guard).
 use crate::base::geom::Geometry;
 use crate::base::platform::Tty;
 use std::any::Any;
 use std::io::{self, BufRead, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 static WINCH: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
+/// The last stopping signal's number, for the fallback's exit code.
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+/// The write end of the pipe that wakes the fallback thread (-1 without one).
+static WAKE: AtomicI32 = AtomicI32::new(-1);
+/// The terminal mode `raw` found, for the fallback.
+static SAVED: OnceLock<libc::termios> = OnceLock::new();
+/// What the viewer writes when it quits, for the fallback.
+static LEAVE: OnceLock<Vec<u8>> = OnceLock::new();
+/// How long the clean quit gets before the fallback ends the process.
+const GRACE: Duration = Duration::from_millis(500);
 
 extern "C" fn on_winch(_: libc::c_int) {
     WINCH.store(true, Ordering::SeqCst);
 }
 
-extern "C" fn on_stop(_: libc::c_int) {
+extern "C" fn on_stop(signal: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
+    SIGNAL.store(signal, Ordering::SeqCst);
+    let fd = WAKE.load(Ordering::SeqCst);
+    if fd >= 0 {
+        let byte = 1u8;
+        // SAFETY: write(2) of one byte from the stack is async-signal-safe.
+        unsafe { libc::write(fd, &byte as *const u8 as *const libc::c_void, 1) };
+    }
+}
+
+/// Waits for a stopping signal (a byte on the pipe), gives the clean quit `GRACE`, then does what quitting does and
+/// exits: the quit sequence, the terminal mode found, `_exit(128 + signal)`. It touches nothing the stuck threads may
+/// hold (no Rust stdout, no allocation after the wait), so neither a stuck input thread nor a stuck main loop can stop
+/// it.
+fn fallback(read_end: libc::c_int) {
+    let mut byte = 0u8;
+    loop {
+        // SAFETY: read(2) of one byte into the stack.
+        match unsafe { libc::read(read_end, &mut byte as *mut u8 as *mut libc::c_void, 1) } {
+            1 => break,
+            0 => return,
+            _ => continue,
+        }
+    }
+    std::thread::sleep(GRACE);
+    // SAFETY: write(2) of bytes that live as long as the process, then tcsetattr(3) with the mode `raw` read, then
+    // _exit(2): no destructor, no atexit handler, no flush of a stdout another thread may hold.
+    unsafe {
+        if let Some(leave) = LEAVE.get() {
+            let mut rest: &[u8] = leave;
+            while !rest.is_empty() {
+                let n = libc::write(1, rest.as_ptr() as *const libc::c_void, rest.len());
+                if n <= 0 {
+                    break;
+                }
+                rest = &rest[n as usize..];
+            }
+        }
+        if let Some(t) = SAVED.get() {
+            libc::tcsetattr(0, libc::TCSANOW, t);
+        }
+        libc::_exit(128 + SIGNAL.load(Ordering::SeqCst));
+    }
 }
 
 /// The viewer's terminal: stdin and stdout.
@@ -24,14 +78,25 @@ pub struct UnixTty {
 }
 
 impl UnixTty {
-    /// Watches SIGWINCH, SIGINT and SIGTERM from now on: they set flags (`resized`, `interrupted`) instead of the
-    /// default action, so the viewer quits through its own path and leaves the terminal as it found it.
-    pub fn new() -> UnixTty {
-        // SAFETY: the handlers only store to atomics, which is async-signal-safe.
+    /// Watches SIGWINCH, SIGINT, SIGTERM and SIGHUP from now on. They set flags (`resized`, `interrupted`) instead of
+    /// the default action, so the viewer quits through its own path and leaves the terminal as it found it. A
+    /// stopping signal also wakes the fallback, which ends the process `GRACE` later if it is still there: `leave` is
+    /// what the viewer writes when it quits, and the fallback writes it too.
+    pub fn new(leave: &str) -> UnixTty {
+        let _ = LEAVE.set(leave.as_bytes().to_vec());
+        let mut fds = [-1; 2];
+        // SAFETY: pipe(2) into a two-element array.
+        if WAKE.load(Ordering::SeqCst) < 0 && unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
+            WAKE.store(fds[1], Ordering::SeqCst);
+            let read_end = fds[0];
+            std::thread::spawn(move || fallback(read_end));
+        }
+        // SAFETY: the handlers only store to atomics and write one byte to a pipe, which is async-signal-safe.
         unsafe {
             libc::signal(libc::SIGWINCH, on_winch as *const () as libc::sighandler_t);
-            libc::signal(libc::SIGINT, on_stop as *const () as libc::sighandler_t);
-            libc::signal(libc::SIGTERM, on_stop as *const () as libc::sighandler_t);
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                libc::signal(signal, on_stop as *const () as libc::sighandler_t);
+            }
         }
         UnixTty { closed: AtomicBool::new(false) }
     }
@@ -56,6 +121,7 @@ impl Tty for UnixTty {
             let mut t: libc::termios = std::mem::zeroed();
             if libc::tcgetattr(0, &mut t) == 0 {
                 let saved = t;
+                let _ = SAVED.set(saved);
                 libc::cfmakeraw(&mut t);
                 libc::tcsetattr(0, libc::TCSANOW, &t);
                 Some(saved)

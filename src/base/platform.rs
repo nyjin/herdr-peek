@@ -103,7 +103,8 @@ pub trait Tty {
     fn pixel_size_known(&self) -> bool;
     /// Whether the pane changed size since the last call (takes the flag).
     fn resized(&self) -> bool;
-    /// Whether the process was asked to stop (SIGINT or SIGTERM) since the last call (takes the flag).
+    /// Whether the process was asked to stop (SIGINT, SIGTERM or SIGHUP) since the last call (takes the flag). An
+    /// adapter ends the process itself if the caller has not quit shortly after.
     fn interrupted(&self) -> bool;
     /// What arrives within `timeout_ms`; empty when nothing did, or when the input has closed (`closed`).
     fn read(&self, timeout_ms: u64) -> Vec<u8>;
