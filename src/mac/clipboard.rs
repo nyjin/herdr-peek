@@ -29,18 +29,20 @@ impl crate::base::platform::Clipboard for Pasteboard {
     }
 
     /// Plain text, with peek's private mark next to it so the watcher does not take the copy for a path to open.
-    fn copy_text(&self, text: &str) -> bool {
+    fn copy_text(&self, text: &str) -> Result<(), String> {
         let board = NSPasteboard::generalPasteboard();
         board.clearContents();
         let mark = NSString::from_str(crate::base::platform::PEEK_COPY_TYPE);
-        board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString })
-            && board.setString_forType(&NSString::from_str("1"), &mark)
+        let ok = board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString })
+            && board.setString_forType(&NSString::from_str("1"), &mark);
+        ok.then_some(()).ok_or_else(|| "the clipboard refused the text".to_string())
     }
 
-    fn copy_png(&self, path: &Path) -> bool {
-        let Ok(bytes) = std::fs::read(path) else { return false };
+    fn copy_png(&self, path: &Path) -> Result<(), String> {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let board = NSPasteboard::generalPasteboard();
         board.clearContents();
-        board.setData_forType(Some(&NSData::with_bytes(&bytes)), unsafe { NSPasteboardTypePNG })
+        let ok = board.setData_forType(Some(&NSData::with_bytes(&bytes)), unsafe { NSPasteboardTypePNG });
+        ok.then_some(()).ok_or_else(|| "the clipboard refused the image".to_string())
     }
 }

@@ -107,6 +107,13 @@ fn shm_stash_and_discard() {
     assert_ne!(&second, &payload);
     shm.discard(&payload);
     shm.discard(&second);
+    // a buffer that cannot be mapped (no bytes) says why, as the capture log did, and leaves no object behind
+    let err = shm.stash(0, 0, &mut |_| {}).unwrap_err();
+    assert!(err.starts_with(&format!("mapping /pk{}_", std::process::id())) && err.ends_with(" failed"), "{err}");
+    let name = err.trim_start_matches("mapping ").trim_end_matches(" failed");
+    let c0 = CString::new(name).unwrap();
+    // SAFETY: shm_open of a name that should not exist.
+    assert!(unsafe { libc::shm_open(c0.as_ptr(), libc::O_RDONLY, 0) } < 0, "unlinked after the failure");
     // SAFETY: shm_open of a name that should be gone.
     let gone = unsafe { libc::shm_open(c.as_ptr(), libc::O_RDONLY, 0) };
     assert!(gone < 0, "discard unlinks the object");

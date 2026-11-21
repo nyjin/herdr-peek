@@ -45,12 +45,12 @@ impl MacWebView {
 }
 
 impl WebView for MacWebView {
-    /// A URL that does not parse loads nothing (the readiness poll then times out).
-    fn load(&self, url: &str) {
-        let Some(page) = NSURL::URLWithString(&NSString::from_str(url)) else { return };
+    fn load(&self, url: &str) -> Result<(), String> {
+        let page = NSURL::URLWithString(&NSString::from_str(url)).ok_or_else(|| format!("bad page URL {url}"))?;
         // The read-access root must cover both the page and the document's folder (relative images).
         let root = NSURL::from_file_path("/").unwrap();
         unsafe { self.web.loadFileURL_allowingReadAccessToURL(&page, &root) };
+        Ok(())
     }
 
     fn eval(&self, js: &str, done: Box<dyn FnOnce(Option<String>)>) {
@@ -82,7 +82,14 @@ impl WebView for MacWebView {
         unsafe { self.web.pageZoom() }
     }
 
-    fn snapshot(&self, rect_pt: [f64; 4], out_px: (u32, u32), bg: [u8; 3], sink: Sink, done: Box<dyn FnOnce(Option<Payload>)>) {
+    fn snapshot(
+        &self,
+        rect_pt: [f64; 4],
+        out_px: (u32, u32),
+        bg: [u8; 3],
+        sink: Sink,
+        done: Box<dyn FnOnce(Result<Payload, String>)>,
+    ) {
         let [x, y, w, h] = rect_pt;
         // The tile's height in points: the view is a tile and the slack tall.
         let tile_h_pt = self.frame().1 - geom::slack(self.zoom());
@@ -95,30 +102,42 @@ impl WebView for MacWebView {
         }
         let images = self.images.clone();
         let finish = once(move |img: *mut NSImage| {
-            let payload = unsafe { img.as_ref() }.and_then(|image| match sink {
-                Sink::Tile => {
-                    let rows = geom::image_rows(&Band { offset_pt: y, height_pt: h }, tile_h_pt, out_px.1);
-                    draw_tile(image, &*images, out_px, rows, bg)
-                }
-                Sink::Png(path) => write_png(image, &path).then_some(Payload::Png(path)),
-            });
-            done(payload)
+            let result = match unsafe { img.as_ref() } {
+                None => Err("snapshot failed".to_string()),
+                Some(image) => match sink {
+                    Sink::Tile => {
+                        let rows = geom::image_rows(&Band { offset_pt: y, height_pt: h }, tile_h_pt, out_px.1);
+                        draw_tile(image, &*images, out_px, rows, bg)
+                    }
+                    Sink::Png(path) => write_png(image, &path).map(|()| Payload::Png(path)),
+                },
+            };
+            done(result)
         });
         let block = RcBlock::new(move |img: *mut NSImage, _e: *mut NSError| finish(img));
         unsafe { self.web.takeSnapshotWithConfiguration_completionHandler(Some(&cfg), &block) };
     }
 }
 
-fn write_png(image: &NSImage, path: &std::path::Path) -> bool {
-    let Some(tiff) = image.TIFFRepresentation() else { return false };
-    let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff) else { return false };
-    let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
-    png.is_some_and(|png| std::fs::write(path, png.to_vec()).is_ok())
+fn write_png(image: &NSImage, path: &std::path::Path) -> Result<(), String> {
+    let tiff = image.TIFFRepresentation().ok_or("no image data")?;
+    let rep = NSBitmapImageRep::imageRepWithData(&tiff).ok_or("no bitmap")?;
+    let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }
+        .ok_or("PNG encoding failed")?;
+    std::fs::write(path, png.to_vec()).map_err(|e| e.to_string())
 }
 
 /// A stashed `w` x `h` tile: the page background, with the snapshot drawn over its top `image_h` rows.
-fn draw_tile(image: &NSImage, images: &dyn ImageTransport, (w, h): (u32, u32), image_h: usize, bg: [u8; 3]) -> Option<Payload> {
-    let cg = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+fn draw_tile(
+    image: &NSImage,
+    images: &dyn ImageTransport,
+    (w, h): (u32, u32),
+    image_h: usize,
+    bg: [u8; 3],
+) -> Result<Payload, String> {
+    let Some(cg) = (unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }) else {
+        return Err("no image in the snapshot".into());
+    };
     let (wu, hu) = (w as usize, h as usize);
     images.stash(w, h, &mut |px: &mut [u8]| {
         for chunk in px.chunks_exact_mut(4) {
@@ -127,10 +146,12 @@ fn draw_tile(image: &NSImage, images: &dyn ImageTransport, (w, h): (u32, u32), i
         let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
         let data = px.as_mut_ptr() as *mut std::ffi::c_void;
         // SAFETY: the context draws into `px`, which is `wu * hu * 4` bytes, `wu * 4` per row, and outlives it.
-        let ctx = unsafe { CGBitmapContextCreate(data, wu, hu, 8, wu * 4, space.as_deref(), CGImageAlphaInfo::PremultipliedLast.0) };
+        let alpha = CGImageAlphaInfo::PremultipliedLast.0;
+        let ctx = unsafe { CGBitmapContextCreate(data, wu, hu, 8, wu * 4, space.as_deref(), alpha) };
         if let Some(ctx) = ctx {
             // Bitmap context y grows upwards: the top `image_h` rows of the buffer are y = h - image_h .. h.
-            let rect = CGRect::new(CGPoint::new(0.0, (hu - image_h.min(hu)) as f64), CGSize::new(wu as f64, image_h.min(hu) as f64));
+            let rows = image_h.min(hu);
+            let rect = CGRect::new(CGPoint::new(0.0, (hu - rows) as f64), CGSize::new(wu as f64, rows as f64));
             CGContext::draw_image(Some(&ctx), rect, Some(&cg));
         }
     })

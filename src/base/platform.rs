@@ -34,8 +34,9 @@ pub enum Payload {
 /// The hidden web view pages are rendered in. Main thread only; every answer comes back through a callback on the
 /// main loop.
 pub trait WebView {
-    /// Load the page at `url` (a `file://` URL). Readiness is the page's own to report (`driver::web` polls it).
-    fn load(&self, url: &str);
+    /// Load the page at `url` (a `file://` URL); a URL that does not parse fails at once. Readiness is the page's own
+    /// to report (`driver::web` polls it).
+    fn load(&self, url: &str) -> Result<(), String>;
     /// Run `js`, which evaluates to a string, and hand its result to `done` (`None` on an error).
     fn eval(&self, js: &str, done: Box<dyn FnOnce(Option<String>)>);
     /// Size the view in points: `w_pt` wide and a tile (`h_pt`) tall, plus `geom::slack` of its page zoom.
@@ -49,8 +50,15 @@ pub trait WebView {
     /// Snapshot `rect_pt` (`[x, y, w, h]` in view points, inside the frame; an adapter that cannot snapshot a
     /// rectangle crops the visible area) into `sink`. For a tile, `out_px` is the tile's size: the band fills its top
     /// rows (`geom::image_rows`, from the band's height and the view's tile height) and `bg` the rest. `done` gets the
-    /// payload, or `None` when the snapshot failed; it is called once whatever happens.
-    fn snapshot(&self, rect_pt: [f64; 4], out_px: (u32, u32), bg: [u8; 3], sink: Sink, done: Box<dyn FnOnce(Option<Payload>)>);
+    /// payload, or why the snapshot failed; it is called once whatever happens.
+    fn snapshot(
+        &self,
+        rect_pt: [f64; 4],
+        out_px: (u32, u32),
+        bg: [u8; 3],
+        sink: Sink,
+        done: Box<dyn FnOnce(Result<Payload, String>)>,
+    );
 }
 
 /// Posts work to the main loop from any thread (`MainLoop::poster`).
@@ -114,8 +122,8 @@ pub trait Tty {
 
 /// Pixels stashed under a name for the terminal to read, and freed when the terminal will not.
 pub trait ImageTransport {
-    /// A `w` x `h` RGBA buffer that `fill` draws into, stashed; `None` when it could not be made.
-    fn stash(&self, w: u32, h: u32, fill: &mut dyn FnMut(&mut [u8])) -> Option<Payload>;
+    /// A `w` x `h` RGBA buffer that `fill` draws into, stashed; or why it could not be made.
+    fn stash(&self, w: u32, h: u32, fill: &mut dyn FnMut(&mut [u8])) -> Result<Payload, String>;
     /// Free a payload the terminal was never sent.
     fn discard(&self, payload: &Payload);
 }
@@ -130,10 +138,10 @@ pub trait Clipboard {
     fn from_peek(&self) -> bool {
         false
     }
-    /// Put `text` on the clipboard as plain text, marked as peek's own copy (`PEEK_COPY_TYPE`); false when refused.
-    fn copy_text(&self, text: &str) -> bool;
-    /// Put the PNG at `path` on the clipboard; false when it could not be read or was refused.
-    fn copy_png(&self, path: &Path) -> bool;
+    /// Put `text` on the clipboard as plain text, marked as peek's own copy (`PEEK_COPY_TYPE`); or why not.
+    fn copy_text(&self, text: &str) -> Result<(), String>;
+    /// Put the PNG at `path` on the clipboard; or why not (it could not be read, or was refused).
+    fn copy_png(&self, path: &Path) -> Result<(), String>;
 }
 
 /// The private pasteboard type peek's own copies carry, next to the text. herdr's next copy clears it, as any write

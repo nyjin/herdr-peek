@@ -16,7 +16,9 @@ pub struct LoadInfo {
 /// Load the page at `url` (a `file://` URL carrying `?peek=<marker>`); `done` runs once the page is current and
 /// complete, or with an error after 30 s.
 pub fn load_and_wait(p: &Platform, url: &str, marker: u64, done: impl FnOnce(Result<LoadInfo, String>) + 'static) {
-    p.web.load(url);
+    if let Err(e) = p.web.load(url) {
+        return done(Err(e));
+    }
     let ready = |v: &Value| match ReadyReply::deserialize(v) {
         Ok(ReadyReply(true, doc_h, top_hint)) => Some(LoadInfo { doc_h, top_hint }),
         _ => None,
@@ -42,7 +44,7 @@ pub fn wait_width(p: &Platform, inner_width: f64, done: impl FnOnce(f64) + 'stat
 
 /// Scroll the view's top to `top_css`, then snapshot the band below where it stopped (`geom::band`): a tile tall, or
 /// `want_h_css` CSS px at the page zoom of that moment, into `sink` (`out_px`: the tile's size). `done` gets the
-/// payload, or `None` when the snapshot failed.
+/// payload, or why the snapshot failed.
 pub fn capture_band(
     p: &Platform,
     top_css: f64,
@@ -50,7 +52,7 @@ pub fn capture_band(
     out_px: (u32, u32),
     bg: [u8; 3],
     sink: Sink,
-    done: impl FnOnce(Option<Payload>) + 'static,
+    done: impl FnOnce(Result<Payload, String>) + 'static,
 ) {
     let web = p.web.clone();
     p.web.eval(

@@ -596,23 +596,23 @@ fn capture(tile: u64, done: impl FnOnce(bool) + 'static) {
         let current = with(|v| v.tiles.generation == generation);
         let id = geom::image_id(generation, tile);
         let ok = match res {
-            Some(Payload::Shm { name, w, h }) if current => {
+            Ok(Payload::Shm { name, w, h }) if current => {
                 out(&ansi::transmit_shm(id, &name, w, h));
                 with(|v| v.tiles.ready.insert(tile));
                 true
             }
-            Some(Payload::Rgba { w, h, bytes }) if current => {
+            Ok(Payload::Rgba { w, h, bytes }) if current => {
                 out(&ansi::transmit_direct(id, w, h, &bytes));
                 with(|v| v.tiles.ready.insert(tile));
                 true
             }
-            Some(payload) => {
+            Ok(payload) => {
                 // A newer layout replaced this one while capturing: the terminal never reads it, so free it.
                 images.discard(&payload);
                 false
             }
-            None => {
-                log(serde_json::json!({"ev": "error", "what": "capture", "error": "snapshot failed"}));
+            Err(e) => {
+                log(serde_json::json!({"ev": "error", "what": "capture", "error": e}));
                 false
             }
         };
@@ -962,14 +962,14 @@ fn start_shot() {
         web::capture_band(&p, top_css, Some(h_css), (0, 0), bg, Sink::Png(path), move |res| {
             release();
             match res {
-                Some(_) => {
-                    let copied = clipboard.copy_png(&shown);
+                Ok(_) => {
+                    let copied = clipboard.copy_png(&shown).is_ok();
                     let (head, tail) = ("\u{25cf} Screenshot saved to ", if copied { " \u{b7} copied to clipboard" } else { "" });
                     let room = with(|v| v.vp.g.cols as usize).saturating_sub(2 + text::display_width(head) + text::display_width(tail));
                     toast(format!("{head}{}{tail}", text::shorten_path(&shown.to_string_lossy(), room)));
                     log(serde_json::json!({"ev": "screenshot", "path": shown}));
                 }
-                None => toast("\u{2715} Screenshot failed".into()),
+                Err(e) => toast(format!("\u{2715} Screenshot failed: {e}")),
             }
             next_job();
         });
@@ -1106,10 +1106,10 @@ fn selected(op: SelOp, reply: Option<String>) {
             let text = script::decode::<Option<String>>(reply).flatten();
             let Some(text) = text.filter(|t| !t.is_empty()) else { return };
             let copied = with(|v| v.p.clipboard.clone()).copy_text(&text);
-            log(serde_json::json!({"ev": "copy", "chars": text.chars().count(), "ok": copied}));
+            log(serde_json::json!({"ev": "copy", "chars": text.chars().count(), "ok": copied.is_ok()}));
             match copied {
-                true => toast_for("\u{25cf} Copied to clipboard".into(), 2000),
-                false => toast_for("\u{2715} Copy failed".into(), 2000),
+                Ok(()) => toast_for("\u{25cf} Copied to clipboard".into(), 2000),
+                Err(e) => toast_for(format!("\u{2715} Copy failed: {e}"), 2000),
             }
         }
     }

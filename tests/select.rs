@@ -215,12 +215,12 @@ impl Clipboard for FakeClipboard {
         self.peek.get()
     }
 
-    fn copy_text(&self, _: &str) -> bool {
-        false
+    fn copy_text(&self, _: &str) -> Result<(), String> {
+        Err("the fake clipboard copies nothing".into())
     }
 
-    fn copy_png(&self, _: &std::path::Path) -> bool {
-        false
+    fn copy_png(&self, _: &std::path::Path) -> Result<(), String> {
+        Err("the fake clipboard copies nothing".into())
     }
 }
 
