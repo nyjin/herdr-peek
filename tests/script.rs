@@ -6,8 +6,9 @@
 use peek::base::model::{FindQuery, SelOp};
 use peek::services::script::{
     anchor, decode, element_top, find, find_clear, hit, images_pending, ready, restore, scroll_anchor, scroll_probe,
-    selection, top_source_line, width_probe, FindReply, ReadyReply, WidthReply,
+    selection, top_source_line, width_probe, FindReply, ReadyReply, WidthReply, SKIP,
 };
+use peek::services::script::dom;
 use serde_json::{json, Value};
 
 /// The JSON argument of a script `(function (a) { ... })(<JSON>)`.
@@ -241,4 +242,19 @@ fn inline_scripts_take_their_values_as_json() {
     let w = width_probe();
     assert_replies_json(&w);
     assert!(w.contains("[window.innerWidth, document.documentElement.scrollHeight]"), "{w}");
+}
+
+#[test]
+fn find_and_selection_skip_the_same_nodes() {
+    // Behaviour decision 2: one list for both walks over the page's text. Find no longer matches the source view's
+    // note row ("Highlighting stops at line ..."), which selection already passed over.
+    assert_eq!(SKIP, "script, style, noscript, template, td.n, tr.note");
+    assert!(SKIP.ends_with(&format!("td.{}, tr.{}", dom::NUM, dom::NOTE)), "the source view's own names");
+    let (find_js, sel_js) = (find(&q("x", false, false, false), 0), selection(SelOp::Rects));
+    for s in [&find_js, &sel_js] {
+        assert_eq!(s.matches(SKIP).count(), 1, "the one list, from the helpers: {s}");
+    }
+    assert!(find_js.contains("n.matches(SKIP)"), "{find_js}");
+    assert!(sel_js.contains("closest(SKIP)"), "{sel_js}");
+    assert!(!find_js.contains("'script, style, noscript, template, td.n'") && !sel_js.contains("'td.n, tr.note'"));
 }

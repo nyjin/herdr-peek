@@ -31,8 +31,12 @@ pub mod dom {
     pub const CODE: &str = "c";
 }
 
-/// What every script starts with: `DOM`, the source view's selectors (from `dom`), and the snippets several scripts
-/// share.
+/// The elements whose text the walks over the page's text pass over, find and selection alike: what is never shown,
+/// the source view's line numbers, and its note row, which is no line of the file.
+pub const SKIP: &str = "script, style, noscript, template, td.n, tr.note";
+
+/// What every script starts with: `DOM`, the source view's selectors (from `dom`), `SKIP`, and the snippets several
+/// scripts share.
 static HELPERS: LazyLock<String> = LazyLock::new(|| {
     let selectors = json!({
         "source": format!("table.{}", dom::SOURCE),
@@ -43,7 +47,9 @@ static HELPERS: LazyLock<String> = LazyLock::new(|| {
         "num": format!("td.{}", dom::NUM),
         "code": format!("td.{}", dom::CODE),
     });
-    format!("const DOM = {selectors};\n{SHARED}")
+    let skip = json!(SKIP);
+    let skip = format!("// The walks over the page's text pass over these.\nconst SKIP = {skip};");
+    format!("const DOM = {selectors};\n{skip}\n{SHARED}")
 });
 
 const SHARED: &str = r#"// Find's marks: every match, and the current one.
@@ -82,7 +88,6 @@ const WORD_CHAR: &str = r"[\p{L}\p{M}\p{N}_]";
 /// page scripts are off, so the DOM does not change), the last query's matches, and the marked window: at most
 /// `LIMIT` matches around the current one are marked, and stepping inside that window only moves the current mark.
 const FIND: &str = r#"  const LIMIT = 10000;
-  const SKIP = 'script, style, noscript, template, td.n';
   const BLOCK = 'address, article, aside, blockquote, body, dd, details, div, dl, dt, fieldset, figcaption, figure, '
     + 'footer, form, h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, ol, p, pre, section, summary, table, td, '
     + 'th, tr, ul';
@@ -203,8 +208,6 @@ const SEL: &str = r#"  const st = window.peekSel || (window.peekSel = { anchor: 
     const c = n && n.parentElement.querySelector(DOM.code);
     return c ? { node: c, offset: atEnd ? c.childNodes.length : 0 } : p;
   };
-  // Not painted and not copied: line numbers, and the source view's note row (it is not a file line).
-  const SKIP = 'td.n, tr.note';
   const rects = () => {
     const out = [], range = st.range;
     if (!range || range.collapsed) return out;
