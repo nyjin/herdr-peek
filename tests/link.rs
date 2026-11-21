@@ -338,7 +338,7 @@ fn mode_of(path: &Path) -> u32 {
 #[test]
 fn session_dir_is_private() {
     let project = TmpProject::new("ok");
-    let dir = peek::state::session_dir(&project.0, "s1").unwrap();
+    let dir = peek::services::state::session_dir(&project.0, "s1").unwrap();
     assert_eq!(dir, project.1.join("s1"));
     for path in [dir.parent().unwrap().parent().unwrap(), &project.1, &dir] {
         assert_eq!(mode_of(path), 0o700, "{}", path.display());
@@ -348,27 +348,27 @@ fn session_dir_is_private() {
     }
     // Again, with a folder someone loosened: still fine, tightened back.
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(peek::state::session_dir(&project.0, "s1").unwrap(), dir);
+    assert_eq!(peek::services::state::session_dir(&project.0, "s1").unwrap(), dir);
     assert_eq!(mode_of(&dir), 0o700);
 
     let elsewhere = tempfile::tempdir().unwrap();
     let linked = TmpProject::new("link");
     fs::create_dir_all(&linked.1).unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), linked.1.join("s1")).unwrap();
-    assert!(peek::state::session_dir(&linked.0, "s1").is_err());
+    assert!(peek::services::state::session_dir(&linked.0, "s1").is_err());
     let whole = TmpProject::new("whole");
     std::os::unix::fs::symlink(elsewhere.path(), &whole.1).unwrap();
-    assert!(peek::state::session_dir(&whole.0, "s1").is_err());
+    assert!(peek::services::state::session_dir(&whole.0, "s1").is_err());
     assert!(fs::read_dir(elsewhere.path()).unwrap().next().is_none(), "wrote through a link");
 
-    assert!(peek::state::session_dir("..", "s1").is_err());
-    assert!(peek::state::session_dir(&project.0, "a/b").is_err());
+    assert!(peek::services::state::session_dir("..", "s1").is_err());
+    assert!(peek::services::state::session_dir(&project.0, "a/b").is_err());
 }
 
 #[test]
 fn project_name_matches_claude() {
-    assert_eq!(peek::state::project_name(Path::new("/Users/a/src/x.y")), "-Users-a-src-x-y");
-    assert_eq!(peek::state::project_name(Path::new("/Users/a/my_dir 2")), "-Users-a-my-dir-2");
+    assert_eq!(peek::services::state::project_name(Path::new("/Users/a/src/x.y")), "-Users-a-src-x-y");
+    assert_eq!(peek::services::state::project_name(Path::new("/Users/a/my_dir 2")), "-Users-a-my-dir-2");
 }
 
 /// The tests below set PEEK_STATE_DIR in this process; they take turns.
@@ -386,20 +386,20 @@ fn with_state_dir(run: impl FnOnce(&Path)) {
 #[test]
 fn zoom_is_remembered_and_clamped() {
     with_state_dir(|_| {
-        assert_eq!(peek::state::zoom(), 100);
-        peek::state::set_zoom(130).unwrap();
-        assert_eq!(peek::state::zoom(), 130);
-        peek::state::set_zoom(500).unwrap();
-        assert_eq!(peek::state::zoom(), 200);
-        peek::state::set_zoom(10).unwrap();
-        assert_eq!(peek::state::zoom(), 50);
+        assert_eq!(peek::services::state::zoom(), 100);
+        peek::services::state::set_zoom(130).unwrap();
+        assert_eq!(peek::services::state::zoom(), 130);
+        peek::services::state::set_zoom(500).unwrap();
+        assert_eq!(peek::services::state::zoom(), 200);
+        peek::services::state::set_zoom(10).unwrap();
+        assert_eq!(peek::services::state::zoom(), 50);
     });
 }
 
 #[test]
 fn state_and_viewer_files() {
     with_state_dir(|dir| {
-        use peek::state::*;
+        use peek::services::state::*;
         assert_eq!(state_dir(), dir);
         assert_eq!(read_state(SRC), None);
         let st = ViewState { seq: 1_800_000_000_000_000_000, items: vec![], mode: Mode::Source, command: Some("back".into()) };
@@ -418,7 +418,7 @@ fn state_and_viewer_files() {
     // Without PEEK_STATE_DIR: under the home folder.
     let _turn = STATE_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let home = std::env::var("HOME").unwrap();
-    assert_eq!(peek::state::state_dir(), Path::new(&home).join(".local/state/peek"));
+    assert_eq!(peek::services::state::state_dir(), Path::new(&home).join(".local/state/peek"));
 }
 
 /// Panes of a fake herdr for select to open: `(pane id, tab id, focused, what it shows)`.

@@ -1,29 +1,8 @@
-//! Terminal side of the viewer: the pane's geometry, row 1 (the top bar, the zoom row behind its `…`, and the find
-//! row), and the toast and status row on the pane's last row.
+//! The viewer's terminal widgets: row 1 (the top bar, the zoom row behind its `…`, and the find row), and the toast
+//! and status pills on the pane's last row.
 use crate::base::ansi;
-use crate::base::geom::Geometry;
 use crate::base::model::FindQuery;
 use crate::base::text::{display_width, fit, fit_tail};
-
-/// The pane's cells and pixels from `TIOCGWINSZ`; without pixels, 8 x 18 px cells; without a size, 80 x 24.
-pub fn geometry() -> Geometry {
-    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
-    let (cols, rows) = if ok && ws.ws_col > 0 && ws.ws_row > 0 { (ws.ws_col, ws.ws_row) } else { (80, 24) };
-    let (cell_w, cell_h) = if ok && ws.ws_xpixel > 0 && ws.ws_ypixel > 0 {
-        (ws.ws_xpixel as u32 / cols as u32, ws.ws_ypixel as u32 / rows as u32)
-    } else {
-        (8, 18)
-    };
-    Geometry { cols, rows, cell_w: cell_w.max(1), cell_h: cell_h.max(1) }
-}
-
-/// Whether the pane reports its size in pixels yet. herdr sends it a moment after the pane starts; until then
-/// `geometry` falls back to 8 x 18 px cells.
-pub fn pixel_size_known() -> bool {
-    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    (unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0) && ws.ws_xpixel > 0 && ws.ws_ypixel > 0
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BarItem {
@@ -31,7 +10,7 @@ pub struct BarItem {
     pub label: &'static str,
     /// The key that does the same, `""` when there is none.
     pub key: &'static str,
-    /// One of `link::ACTIONS`, or a row's own: `more` (open the zoom row), `close` (leave the row),
+    /// One of `cli::link::ACTIONS`, or a row's own: `more` (open the zoom row), `close` (leave the row),
     /// `case`, `word`, `regex`, `prev`, `next` (find row).
     pub action: &'static str,
     /// The item's symbol, `""` for a word alone.

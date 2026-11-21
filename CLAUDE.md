@@ -5,9 +5,14 @@ in the pane beside it with Kitty graphics. One Rust crate; the repository root i
 
 ## Layout
 
-- `src/`: platform-neutral modules (build and test anywhere); `src/mac/`: WebKit renderer, viewer, FSEvents, Keychain,
-  pasteboard (macOS only).
-- `tests/`: `cargo test`, including `tests/language.rs` (the language rule below).
+- `src/`: layers, each importing only its own layer or lower ones (`tests/layers.rs` fails otherwise):
+  - `base/`: data types, pure helpers, platform traits;
+  - `services/`: pages, themes, page scripts, fetching, path resolution, state files, herdr calls, row-1 widgets;
+  - entry points: `main.rs` and `cli/` (link, actions, select to open, the watcher, auth).
+  - Adapters import only `base`: `unix/` (the terminal) and `mac/` (WebKit renderer, viewer, FSEvents, Keychain,
+    pasteboard; macOS only). `tests/layers.rs` lists the temporary exceptions (the viewer in `mac/`). Everything
+    else builds and tests on Linux too.
+- `tests/`: `cargo test`, including `tests/language.rs` (the language rule below) and `tests/layers.rs`.
 - `bin/peek`: runs `target/release/peek` from the checkout.
 - `evals/`: the rendering spike and integration test records; `evals/screens/` stays local (git-ignored: real,
   partly private documents).

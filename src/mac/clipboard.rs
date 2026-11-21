@@ -5,7 +5,7 @@ use objc2_foundation::{NSData, NSString};
 use std::io;
 use std::path::Path;
 
-/// The general pasteboard for `watcher::run`. Each look runs in its own autorelease pool: the watcher runs for
+/// The general pasteboard for `cli::watch::run`. Each look runs in its own autorelease pool: the watcher runs for
 /// hours without an event loop to drain one.
 pub struct Pasteboard;
 

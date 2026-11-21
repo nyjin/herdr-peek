@@ -2,15 +2,15 @@
 //! open".
 //!
 //! herdr gives plugins no selection event, but `copy_on_select` puts a selection on the clipboard. The watcher
-//! looks at the clipboard's change count every 150 ms and, after a change, hands the text to
-//! `link::run_select`. The text stays in memory: only opened paths and errors reach `watch.log`.
+//! looks at the clipboard's change count every 150 ms and, after a change, hands the text to the select handler it
+//! was given (`cli::link::run_select`). The text stays in memory: only opened paths and errors reach `watch.log`.
 //!
 //! herdr reads a plugin command's stdout and stderr to the end, so the watcher is started with both on
 //! `/dev/null`, in a process group of its own, by `peek watch --spawn`; that returns at once, from a `[[startup]]`
 //! hook or from any other peek run that finds no watcher (`ensure_running`). It exits when the server's socket
 //! stops answering, or when the peek binary is replaced (the next peek run starts the new one).
 use crate::base::platform::Clipboard;
-use crate::{link, state};
+use crate::services::state;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -56,9 +56,9 @@ pub fn selected_text(poll: &mut Poll, clip: &impl Clipboard, enabled: bool) -> O
     clip.text()
 }
 
-/// Runs until the herdr server behind `$HERDR_SOCKET_PATH` goes away. Returns at once when another watcher holds
-/// this server's lock.
-pub fn run(clip: &impl Clipboard) -> io::Result<()> {
+/// Runs until the herdr server behind `$HERDR_SOCKET_PATH` goes away, handing each selection to `on_select`, which
+/// returns what it opened. Returns at once when another watcher holds this server's lock.
+pub fn run(clip: &impl Clipboard, mut on_select: impl FnMut(&str) -> io::Result<Option<String>>) -> io::Result<()> {
     let socket = socket_path().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "HERDR_SOCKET_PATH is not set: peek watch runs under herdr")
     })?;
@@ -79,7 +79,7 @@ pub fn run(clip: &impl Clipboard) -> io::Result<()> {
         thread::sleep(TICK);
         if let Some(text) = selected_text(&mut poll, clip, state::select_enabled()) {
             let seen = Instant::now();
-            match link::run_select(&text) {
+            match on_select(&text) {
                 Ok(Some(opened)) => log.line(&format!("opened {opened} ({} ms)", seen.elapsed().as_millis())),
                 Ok(None) => {}
                 Err(e) => log.line(&format!("error: {e}")),

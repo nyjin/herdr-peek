@@ -59,19 +59,13 @@ pub fn panes() -> io::Result<Vec<PaneEntry>> {
 
 /// The rows the pane shows now (`herdr pane read --source visible`), as text.
 pub fn pane_text(pane: &str) -> io::Result<String> {
-    let args = ["pane", "read", pane, "--source", "visible", "--lines", "500"];
-    let out = output_within(&mut command(&args), TIMEOUT)?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(io::Error::other(format!("herdr pane read failed: {}", err.trim())));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = run(&["pane", "read", pane, "--source", "visible", "--lines", "500"])?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+/// The ids of the panes in `herdr pane list`.
 pub fn pane_ids() -> io::Result<Vec<String>> {
-    let result = call(&["pane", "list"])?;
-    let panes = result["panes"].as_array().ok_or_else(|| bad_reply("pane list", &result))?;
-    Ok(panes.iter().filter_map(|p| p["pane_id"].as_str().map(String::from)).collect())
+    Ok(panes()?.into_iter().map(|p| p.pane_id).collect())
 }
 
 /// Opens the viewer pane to the right of `source` without taking focus; returns its pane id.
@@ -103,14 +97,20 @@ fn command(args: &[&str]) -> Command {
     cmd
 }
 
-/// Runs herdr and returns the `result` of its JSON reply.
-fn call(args: &[&str]) -> io::Result<Value> {
+/// Runs herdr and returns its output; an exit other than success is an error with herdr's message
+/// (`herdr pane list failed: ...`).
+fn run(args: &[&str]) -> io::Result<Vec<u8>> {
     let out = output_within(&mut command(args), TIMEOUT)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(io::Error::other(format!("herdr {} failed: {}", args[..2].join(" "), err.trim())));
     }
-    let reply: Value = serde_json::from_slice(&out.stdout)
+    Ok(out.stdout)
+}
+
+/// Runs herdr and returns the `result` of its JSON reply.
+fn call(args: &[&str]) -> io::Result<Value> {
+    let reply: Value = serde_json::from_slice(&run(args)?)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("herdr {}: {e}", args[..2].join(" "))))?;
     Ok(reply["result"].clone())
 }

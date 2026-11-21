@@ -10,17 +10,17 @@ fn main() -> ExitCode {
     let pane = std::env::var("HERDR_PANE_ID").unwrap_or_default();
     // Any run inside herdr makes sure select to open has its watcher, so a fresh `herdr plugin link` needs no restart.
     if matches!(args.first().map(String::as_str), Some("link" | "action" | "viewer")) {
-        peek::watcher::ensure_running();
+        peek::cli::watch::ensure_running();
     }
     let result = match args.first().map(String::as_str) {
-        Some("link") => peek::link::run_link(&std::env::var("HERDR_PLUGIN_CLICKED_URL").unwrap_or_default(), &pane),
-        Some("action") if args.len() == 2 && args[1] == "select-to-open" => peek::link::toggle_select(),
-        Some("action") if args.len() == 2 => peek::link::run_action(&args[1], &pane),
+        Some("link") => peek::cli::link::run_link(&std::env::var("HERDR_PLUGIN_CLICKED_URL").unwrap_or_default(), &pane),
+        Some("action") if args.len() == 2 && args[1] == "select-to-open" => peek::cli::link::toggle_select(),
+        Some("action") if args.len() == 2 => peek::cli::link::run_action(&args[1], &pane),
         Some("viewer") => viewer(args.get(1).map(std::path::Path::new)),
-        Some("watch") if args.get(1).is_some_and(|a| a == "--spawn") => peek::watcher::spawn(),
+        Some("watch") if args.get(1).is_some_and(|a| a == "--spawn") => peek::cli::watch::spawn(),
         Some("watch") if args.len() == 1 => watch(),
         // One selection through select to open, as the watcher would; for tests and by hand.
-        Some("select") if args.len() == 2 => peek::link::run_select(&args[1]).map(|opened| {
+        Some("select") if args.len() == 2 => peek::cli::link::run_select(&args[1]).map(|opened| {
             if let Some(opened) = opened {
                 println!("opened {opened}");
             }
@@ -53,7 +53,7 @@ fn viewer(_path: Option<&std::path::Path>) -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn watch() -> std::io::Result<()> {
-    peek::watcher::run(&peek::mac::clipboard::Pasteboard)
+    peek::cli::watch::run(&peek::mac::clipboard::Pasteboard, peek::cli::link::run_select)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -63,7 +63,7 @@ fn watch() -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn auth(args: &[String]) -> std::io::Result<()> {
-    peek::fetch::run_auth(args, &peek::mac::keychain::Keychain)
+    peek::cli::auth::run(args, &peek::mac::keychain::Keychain)
 }
 
 #[cfg(not(target_os = "macos"))]

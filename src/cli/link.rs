@@ -5,10 +5,9 @@
 //! when the source pane has none. The viewer follows the state file.
 use crate::base::model::{classify, Item, Mode, Target, ViewState};
 use crate::base::text::is_web_address;
-use crate::herdr;
-use crate::resolve::{self, Context};
-use crate::select::{self, Screen};
-use crate::state;
+use crate::services::resolve::{self, Context};
+use crate::services::select::{self, Screen};
+use crate::services::{herdr, state};
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};

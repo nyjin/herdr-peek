@@ -4,7 +4,7 @@
 //! The state folder holds, per source pane `<source>` (a pane id, `/` written as `_`): `<source>.json` (the
 //! `ViewState`), `<source>.viewer` (the viewer's pane id) and, while `peek link` checks for a viewer,
 //! `<source>.lock`. `zoom` holds the zoom preference, `select` the select-to-open switch, `watch-*.lock` and
-//! `watch.log` belong to the clipboard watcher (`watcher`).
+//! `watch.log` belong to the clipboard watcher (`cli::watch`).
 use crate::base::fsutil::{private_dir, write_atomic};
 use crate::base::model::ViewState;
 use std::fs;

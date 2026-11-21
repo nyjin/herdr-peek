@@ -6,8 +6,8 @@
 //! written right after a path) and the file system decides.
 use crate::base::model::split_line;
 use crate::base::text::is_web_address;
-use crate::resolve::{self, Context};
 use crate::services::filekind::is_binary;
+use crate::services::resolve::{self, Context};
 use regex::Regex;
 use std::path::PathBuf;
 use std::sync::LazyLock;

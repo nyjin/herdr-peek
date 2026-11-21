@@ -8,7 +8,7 @@
 use crate::base::model::{Fetched, Target};
 use crate::base::platform::TokenStore;
 use crate::base::text::{esc, now};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Read};
 use std::path::Path;
 use std::time::Duration;
 
@@ -98,24 +98,6 @@ pub fn error_page(err: &FetchError, target: &Target) -> Fetched {
     Fetched { title: format!("Could not fetch {}", target.name()), html, url, fetched_at: now() }
 }
 
-/// `peek auth github`: the token comes from stdin.
-pub fn run_auth(args: &[String], tokens: &dyn TokenStore) -> io::Result<()> {
-    let usage = || io::Error::new(io::ErrorKind::InvalidInput, "Usage: peek auth github");
-    let missing = || io::Error::new(io::ErrorKind::InvalidInput, "nothing was entered; nothing was saved");
-    match args {
-        [service] if service == "github" => {
-            let token = read_secret("GitHub token with read access to the repositories: ")?;
-            if token.is_empty() {
-                return Err(missing());
-            }
-            tokens.set("github", &token)?;
-            eprintln!("Saved the GitHub token.");
-        }
-        _ => return Err(usage()),
-    }
-    Ok(())
-}
-
 // ---- clients ----------------------------------------------------------------------------------
 
 /// `https://API.github.com/repos` → `api.github.com`.
@@ -203,50 +185,4 @@ fn timed_out(t: &ureq::Transport) -> bool {
         source = e.source();
     }
     false
-}
-
-// ---- token entry ------------------------------------------------------------------------------
-
-/// One secret line from stdin after a prompt on stderr; without echo when stdin is a terminal.
-fn read_secret(prompt: &str) -> io::Result<String> {
-    eprint!("{prompt}");
-    io::stderr().flush()?;
-    let quiet = NoEcho::on_stdin();
-    let mut line = String::new();
-    io::stdin().lock().read_line(&mut line)?;
-    if quiet.is_some() {
-        eprintln!();
-    }
-    Ok(line.trim().to_string())
-}
-
-/// Terminal echo off on stdin until dropped.
-struct NoEcho(libc::termios);
-
-impl NoEcho {
-    fn on_stdin() -> Option<NoEcho> {
-        // SAFETY: termios calls on fd 0 with a zeroed struct that tcgetattr fills before use.
-        unsafe {
-            if libc::isatty(0) != 1 {
-                return None;
-            }
-            let mut t: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(0, &mut t) != 0 {
-                return None;
-            }
-            let saved = t;
-            t.c_lflag &= !libc::ECHO;
-            libc::tcsetattr(0, libc::TCSANOW, &t);
-            Some(NoEcho(saved))
-        }
-    }
-}
-
-impl Drop for NoEcho {
-    fn drop(&mut self) {
-        // SAFETY: restores the settings read in `on_stdin`.
-        unsafe {
-            libc::tcsetattr(0, libc::TCSANOW, &self.0);
-        }
-    }
 }

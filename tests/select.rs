@@ -3,10 +3,10 @@
 //! Korean appears here on purpose: Korean attaches particles to the word before them without a space, so herdr's
 //! double-click copies a path together with its particle, and Korean folder and file names must still open as
 //! selected. The strings are the sample content those rules are about.
-use peek::resolve::Context;
-use peek::select::{forms, path_shaped, resolve, source_pane, usable, Screen};
 use peek::base::platform::Clipboard;
-use peek::watcher::{selected_text, Poll};
+use peek::cli::watch::{selected_text, Poll};
+use peek::services::resolve::Context;
+use peek::services::select::{forms, path_shaped, resolve, source_pane, usable, Screen};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::PathBuf;

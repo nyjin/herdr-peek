@@ -1,14 +1,6 @@
-//! Pane geometry, row 1 (the top bar, the zoom row and the find row), and the toast and status on the last row.
+//! Row 1 (the top bar, the zoom row and the find row), and the toast and status on the last row.
 use peek::base::model::FindQuery;
-use peek::term::*;
-
-#[test]
-fn geometry_without_pixels_falls_back() {
-    // under cargo test stdout is not a terminal: no size at all
-    let g = geometry();
-    assert_eq!((g.cell_w, g.cell_h), (8, 18));
-    assert!(g.cols > 0 && g.rows > 0);
-}
+use peek::services::widgets::*;
 
 #[test]
 fn bar_order_icons_and_words() {

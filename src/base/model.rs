@@ -31,7 +31,7 @@ pub struct ViewState {
     /// A click keeps the mode the state already holds; `peek action toggle` does not change it (the viewer runs
     /// the command).
     pub mode: Mode,
-    /// One of `link::ACTIONS`, set by a herdr action for the viewer to run once: when it sees a new `seq`, not
+    /// One of `cli::link::ACTIONS`, set by a herdr action for the viewer to run once: when it sees a new `seq`, not
     /// from the state it starts with. A click clears it.
     pub command: Option<String>,
 }

@@ -1,7 +1,7 @@
 //! GitHub PRs: the PR, issue comments and review comments with `Accept: application/vnd.github.html+json`, which
 //! puts the rendered markdown in `body_html`. Comments are read 100 to a page until a short page.
 use crate::base::text::{esc, short_time};
-use crate::fetch::{Client, FetchError};
+use crate::services::fetch::{Client, FetchError};
 
 const PAGE: usize = 100;
 const MAX_PAGES: usize = 20;

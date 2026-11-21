@@ -4,7 +4,7 @@ use crate::base::color::Rgb;
 use crate::base::model::{Fetched, Mode};
 use crate::base::text::esc;
 use crate::services::filekind::{kind_of, syntax_for, FileKind, SYNTAXES};
-use crate::theme::{css_code_fonts, PageTheme};
+use crate::services::theme::{css_code_fonts, PageTheme};
 use pulldown_cmark::{html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::{Captures, Regex};
 use std::fmt::Write as _;

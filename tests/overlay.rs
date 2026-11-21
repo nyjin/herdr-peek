@@ -1,7 +1,7 @@
 //! The selection's colour, and rectangles drawn into one-row strips.
 use peek::base::color::{parse_color, Rgb};
 use peek::base::geom::Rect;
-use peek::overlay::*;
+use peek::services::overlay::*;
 
 const C: [u8; 4] = [255, 255, 255, 71];
 

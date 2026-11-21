@@ -1,8 +1,8 @@
 //! The page the viewer loads: template (theme, font size, CSP, find styles), markdown, source, images, HTML files,
 //! fetched content, URLs. Files are written to temporary folders so every path in an assertion is known.
 use peek::base::model::{Fetched, Mode};
-use peek::page::{browser_page, build, page_url, Doc, PageOptions};
-use peek::theme::{take_answer, PageTheme, TermColors};
+use peek::services::page::{browser_page, build, page_url, Doc, PageOptions};
+use peek::services::theme::{take_answer, PageTheme, TermColors};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -269,8 +269,8 @@ fn html_file_blocks_scripts_but_keeps_its_styles() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("report.html");
     std::fs::write(&file, "<!doctype html><html><head><link rel=\"stylesheet\" href=\"style.css\"></head><body><script>x()</script>hi</body></html>").unwrap();
-    let opts = peek::page::PageOptions { font_px: 14.0, ..rendered() };
-    for page in [peek::page::build(&peek::page::Doc::File(file.clone()), &opts).unwrap(), peek::page::browser_page(&peek::page::Doc::File(file.clone()), &opts).unwrap()] {
+    let opts = peek::services::page::PageOptions { font_px: 14.0, ..rendered() };
+    for page in [peek::services::page::build(&peek::services::page::Doc::File(file.clone()), &opts).unwrap(), peek::services::page::browser_page(&peek::services::page::Doc::File(file.clone()), &opts).unwrap()] {
         assert!(page.contains("script-src 'none'; object-src 'none'"), "{page}");
         assert!(!page.contains("default-src 'none'")); // its own stylesheet must still load
         assert!(page.contains("style.css"));
@@ -283,8 +283,8 @@ fn headings_get_github_style_ids() {
     let file = dir.path().join("toc.md");
     // a Korean heading keeps its letters, as on GitHub
     std::fs::write(&file, "# Page A\n\n## The end\n\n## The end\n\n## \u{d55c}\u{ae00} \u{c81c}\u{baa9}!\n\n## Custom {#own}\n").unwrap();
-    let opts = peek::page::PageOptions { font_px: 14.0, ..rendered() };
-    let page = peek::page::build(&peek::page::Doc::File(file), &opts).unwrap();
+    let opts = peek::services::page::PageOptions { font_px: 14.0, ..rendered() };
+    let page = peek::services::page::build(&peek::services::page::Doc::File(file), &opts).unwrap();
     for id in ["page-a", "the-end", "the-end-1", "\u{d55c}\u{ae00}-\u{c81c}\u{baa9}"] {
         assert!(page.contains(&format!("id=\"{id}\"")), "{id}: {page}");
     }

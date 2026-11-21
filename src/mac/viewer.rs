@@ -6,11 +6,12 @@ use crate::base::geom::{self, Geometry, Rect, TILE_BUDGET};
 use crate::base::input::{self, Gesture, Gestures, Input, Key, Mouse, MouseKind};
 use crate::base::model::{self, FindQuery, Item, Mode, SelOp, ViewState};
 use crate::base::{ansi, text};
-use crate::fetch::{self, Endpoints};
-use crate::overlay::{self, StripView, Strips};
-use crate::page::{self, Doc, PageOptions};
-use crate::theme::{self, PageTheme};
-use crate::{herdr, script, state, term};
+use crate::services::fetch::{self, Endpoints};
+use crate::services::overlay::{self, StripView, Strips};
+use crate::services::page::{self, Doc, PageOptions};
+use crate::services::theme::{self, PageTheme};
+use crate::services::{herdr, script, state, widgets};
+use crate::unix::tty;
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen};
@@ -161,7 +162,7 @@ pub fn run(source: &str, path: Option<&Path>) -> io::Result<()> {
     V.with(|v| {
         *v.borrow_mut() = Some(Viewer {
             r: Renderer::new(mtm),
-            g: term::geometry(),
+            g: tty::geometry(),
             dpr,
             tile_rows: 1,
             css_w: 0.0,
@@ -267,7 +268,7 @@ extern "C" fn on_winch(_: libc::c_int) {
 
 /// Re-measure the pane and size the web view: as wide as the pane, as tall as one tile.
 fn apply_geometry() {
-    let g = term::geometry();
+    let g = tty::geometry();
     with(|v| {
         v.g = g;
         v.tile_rows = geom::tile_rows(&g, TILE_BUDGET);
@@ -282,13 +283,13 @@ fn apply_geometry() {
 fn draw_bar() {
     let (text, caret) = with(|v| {
         let (text, ranges, caret) = if let Some(f) = &v.find {
-            let row = term::render_find(&f.q, f.count, f.index, v.g.cols, v.hover);
+            let row = widgets::render_find(&f.q, f.count, f.index, v.g.cols, v.hover);
             (row.text, row.buttons, row.caret)
         } else if v.menu {
-            let (text, ranges) = term::render_more(&v.title, v.zoom, v.g.cols, v.hover);
+            let (text, ranges) = widgets::render_more(&v.title, v.zoom, v.g.cols, v.hover);
             (text, ranges, None)
         } else {
-            let (text, ranges) = term::render_bar(&v.title, v.mode == Mode::Source, !v.history.is_empty(), v.g.cols, v.hover);
+            let (text, ranges) = widgets::render_bar(&v.title, v.mode == Mode::Source, !v.history.is_empty(), v.g.cols, v.hover);
             (text, ranges, None)
         };
         v.bar = ranges;
@@ -420,11 +421,11 @@ fn open(item: Item, mode: Mode, keep_top: Option<u64>) {
 /// The page's font size comes from the cell size, which herdr reports a moment after the pane starts: wait for
 /// it (up to a second) before the first page is built.
 fn open_when_measured(item: Item, mode: Mode, keep_top: Option<u64>, tries: u32) {
-    if (!term::pixel_size_known() || with(|v| v.asker.in_flight())) && tries < 20 {
+    if (!tty::pixel_size_known() || with(|v| v.asker.in_flight())) && tries < 20 {
         return after(50, move || open_when_measured(item, mode, keep_top, tries + 1));
     }
     // The size may have arrived since the viewer measured at start: measure again before building the page.
-    if with(|v| v.g) != term::geometry() {
+    if with(|v| v.g) != tty::geometry() {
         apply_geometry();
         draw_bar();
     }
@@ -616,10 +617,10 @@ fn draw(t_key: f64) {
         let view = StripView { top: v.view_top, rows, first_screen_row: FIRST_ROW, width: w, cell_h: v.g.cell_h };
         s.push_str(&v.strips.update(&v.sel_rects, view, overlay::selection_color(v.theme.base)));
         if let Some((text, _)) = &v.toast {
-            s.push_str(&term::render_toast(text, v.g.rows, v.g.cols));
+            s.push_str(&widgets::render_toast(text, v.g.rows, v.g.cols));
         } else if let Some(href) = v.status.as_ref().filter(|_| !v.gestures.held()) {
             // `status_text` leaves out the pill's two padding columns
-            s.push_str(&term::render_status(&text::status_text(href, (v.g.cols as usize).saturating_sub(2)), v.g.rows));
+            s.push_str(&widgets::render_status(&text::status_text(href, (v.g.cols as usize).saturating_sub(2)), v.g.rows));
         }
         // placing tiles moves the cursor: put it back in the find field (or keep it hidden)
         s.push_str(&ansi::caret(v.caret));
@@ -1232,7 +1233,7 @@ fn close_menu() {
 fn row_click(n: usize) {
     let (finding, menu, source) = with(|v| (v.find.is_some(), v.menu, v.mode == Mode::Source));
     if finding {
-        match term::find_items().get(n).map(|i| i.action) {
+        match widgets::find_items().get(n).map(|i| i.action) {
             Some(option @ ("case" | "word" | "regex")) => find_option(option),
             Some("prev") => find_step(-1),
             Some("next") => find_step(1),
@@ -1240,12 +1241,12 @@ fn row_click(n: usize) {
             _ => {}
         }
     } else if menu {
-        match term::more_items().get(n).map(|i| i.action) {
+        match widgets::more_items().get(n).map(|i| i.action) {
             Some("close") => close_menu(),
             Some(action) => act(action),
             None => {}
         }
-    } else if let Some(item) = term::bar_items(source, with(|v| !v.history.is_empty())).get(n) {
+    } else if let Some(item) = widgets::bar_items(source, with(|v| !v.history.is_empty())).get(n) {
         act(item.action);
     }
 }

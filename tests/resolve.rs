@@ -1,6 +1,5 @@
-//! Path resolution and link classification: the Python cases of tests/test_resolve.py, ported, plus names with
-//! spaces and Korean characters.
-use peek::resolve::{candidates, normalize, Context};
+//! Path resolution: the Python cases of tests/test_resolve.py, ported, plus names with spaces and Korean characters.
+use peek::services::resolve::{candidates, normalize, Context};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -1,7 +1,7 @@
 //! Hidden `WKWebView` with page scripts off: load a page and tell when it is ready, capture a band of it into
 //! shared memory, wait for a new width to take effect, zoom, and run peek's own scripts. Main thread only; every
 //! answer comes back through a callback on the main queue.
-use crate::script;
+use crate::services::script;
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
