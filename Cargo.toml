@@ -33,6 +33,11 @@ security-framework = "3"
 tiny_http = "0.12"
 tempfile = "3"
 
+# WebKit needs the main thread and its run loop, which the test harness does not give a test
+[[test]]
+name = "mac_snapshot"
+harness = false
+
 [profile.release]
 lto = true
 strip = true

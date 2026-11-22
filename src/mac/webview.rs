@@ -38,13 +38,19 @@ pub struct MacWebView {
 
 impl MacWebView {
     pub fn new(mtm: MainThreadMarker, images: Rc<dyn ImageTransport>) -> MacWebView {
+        let scale = NSScreen::mainScreen(mtm).map(|s| s.backingScaleFactor()).unwrap_or(2.0);
+        MacWebView::with_scale(mtm, images, scale)
+    }
+
+    /// A web view that first expects its snapshots at `px_per_pt` pixels per point (`new`: the main screen's scale);
+    /// the first snapshot measures it.
+    pub fn with_scale(mtm: MainThreadMarker, images: Rc<dyn ImageTransport>, px_per_pt: f64) -> MacWebView {
         let config = unsafe { WKWebViewConfiguration::new(mtm) };
         // Page scripts never run; peek's own scripts still do (evaluateJavaScript).
         unsafe { config.defaultWebpagePreferences().setAllowsContentJavaScript(false) };
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
         let web = unsafe { WKWebView::initWithFrame_configuration(mtm.alloc(), frame, &config) };
-        let scale = NSScreen::mainScreen(mtm).map(|s| s.backingScaleFactor()).unwrap_or(2.0);
-        MacWebView { web, images, px_per_pt: Rc::new(Cell::new(scale)) }
+        MacWebView { web, images, px_per_pt: Rc::new(Cell::new(px_per_pt)) }
     }
 }
 
@@ -118,7 +124,8 @@ impl WebView for MacWebView {
 
 /// Snapshot `rect` rendered `target` px wide: WebKit is asked for the `snapshotWidth` that gives it at the measured
 /// scale (`px_per_pt`), and renders the page at that width, not scaled from another density. Each image measures the
-/// scale again; one that comes back narrower than `target` (the main screen changed) is taken once more (`retry`).
+/// scale again; one that comes back more than 1 % off `target`, narrower or wider (the main screen's scale changed),
+/// is taken once more (`retry`).
 /// `done` gets the image, or none when the snapshot failed.
 fn snapshot_at(
     web: Retained<WKWebView>,
@@ -143,7 +150,9 @@ fn snapshot_at(
             px_per_pt.set(px / width);
         }
         match px {
-            Some(px) if retry && px < 0.99 * target => snapshot_at(again, rect, target, px_per_pt, false, done),
+            Some(px) if retry && (px - target).abs() > 0.01 * target => {
+                snapshot_at(again, rect, target, px_per_pt, false, done)
+            }
             _ => done(img),
         }
     });
