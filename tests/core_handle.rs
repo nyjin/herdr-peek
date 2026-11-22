@@ -19,7 +19,7 @@ const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
 
 /// Nothing shown, with its session folder in `dir`.
 fn viewer(dir: &Temp) -> Viewer {
-    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 0.0, view_top: 0 };
+    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 0.0, view_top: 0, cell_h_pt: None };
     Viewer::new(vp, dir.root.join("session"), 500.0, false)
 }
 

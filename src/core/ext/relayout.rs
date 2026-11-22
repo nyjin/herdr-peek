@@ -3,11 +3,10 @@
 //! Also the lock's release and start, which hand it to the relayout or the screenshot that waited.
 use super::jobs::held_eval;
 use super::log_since;
-use crate::base::geom::Geometry;
 use crate::base::model::Action;
 use crate::core::lock::{Next, RelayoutReq};
 use crate::core::row1;
-use crate::core::{Effect, Fallback, Measure, Relayout, Reply, Timer, Viewer};
+use crate::core::{Effect, Fallback, Measure, Reading, Relayout, Reply, Timer, Viewer};
 use crate::services::script::{self, WidthReply};
 use serde_json::json;
 
@@ -81,10 +80,15 @@ impl Viewer {
         held_eval(script::scroll_anchor(top_css), Reply::ScrollAnchor(relayout), hold)
     }
 
-    /// A relayout without its page: the pane's new size (`size`, a resize's measure) and the zoom apply, the bar is
-    /// drawn again, and the lock goes. It holds the lock until here, so nothing else starts before the size applies.
-    pub(super) fn relayout_unloaded(&mut self, req: RelayoutReq, size: Option<Geometry>, now_ms: f64) -> Vec<Effect> {
-        let mut fx = size.map_or_else(Vec::new, |g| self.apply_geometry(g));
+    /// A relayout without its page: the pane's new size (`measured`, a resize's measure) and the zoom apply, the bar
+    /// is drawn again, and the lock goes. It holds the lock until here, so nothing else starts before the size applies.
+    pub(super) fn relayout_unloaded(
+        &mut self,
+        req: RelayoutReq,
+        measured: Option<Reading>,
+        now_ms: f64,
+    ) -> Vec<Effect> {
+        let mut fx = measured.map_or_else(Vec::new, |r| self.apply_geometry(r.size, r.pixels_known));
         fx.extend(self.apply_zoom(req));
         fx.extend(self.draw_bar());
         fx.extend(self.release(now_ms));

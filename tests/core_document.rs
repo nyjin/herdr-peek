@@ -43,7 +43,8 @@ fn item_at(path: &Path) -> Item {
 
 /// Nothing shown yet.
 fn viewer(e: &Env) -> Viewer {
-    Viewer::new(Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 0.0, view_top: 0 }, e.base.clone(), 500.0, false)
+    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 0.0, view_top: 0, cell_h_pt: None };
+    Viewer::new(vp, e.base.clone(), 500.0, false)
 }
 
 /// `doc.md` shown (page load 1), 4000 CSS px tall (600 rows), at its top, with every tile captured.
@@ -404,6 +405,64 @@ fn resize_restores_the_anchor_with_the_proportional_fallback() {
 }
 
 #[test]
+fn a_scale_change_relays_out_keeping_the_anchor() {
+    // the window moves to a monitor with twice the scale: the pane keeps its rows and columns, each cell twice the
+    // pixels. `dpr` doubles and the resize relayout runs as for any resize: the anchor read at the old scale, the size,
+    // a `scale` log line, the width poll, the restore. The page keeps its CSS width, font and height in CSS px.
+    let e = env();
+    let mut v = shown(&e);
+    v.vp.view_top = 60;
+    // the first measurement with real pixels anchors the cell height in points: 20 px at dpr 2
+    v.measured(Measure::Resize, reading(G), 1.0);
+    assert_eq!(v.vp.cell_h_pt, Some(10.0));
+    let (css_w, font, rows, generation) = (v.vp.css_w(), v.vp.font_px(), v.vp.doc_rows(), v.tiles.generation);
+    let fx = v.resized(2.0);
+    let (js, anchor) = eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
+    assert_eq!(js, script::scroll_anchor(400.0));
+    let fx = v.replied(anchor, Some("[3,0.5]".into()), 3.0);
+    let [Effect::Measure(m @ Measure::Relayout(_))] = fx.as_slice() else { panic!("{fx:?}") };
+    let doubled = Geometry { cols: 120, rows: 40, cell_w: 20, cell_h: 40 };
+    let fx = v.measured(m.clone(), reading(doubled), 4.0);
+    let scale = logged(&fx, "scale").expect("a scale line");
+    assert_eq!((scale["from"].as_f64(), scale["to"].as_f64()), (Some(2.0), Some(4.0)));
+    assert_eq!((v.vp.dpr, v.vp.css_w(), v.vp.font_px(), v.vp.doc_rows()), (4.0, css_w, font, rows));
+    let (w, h) = v.vp.frame_pt();
+    assert_eq!((fx[0].clone(), w), (Effect::SetFrame(w, h), css_w));
+    // the page's width did not change: the poll's first answer has it, with the same height
+    let (_, width) = eval_for(&fx, |r| matches!(r, Reply::Width { .. }));
+    let Reply::Width { inner, .. } = width.clone() else { unreachable!() };
+    let fx = v.replied(width, Some(format!("[{inner},4000]")), 5.0);
+    assert_eq!(v.vp.doc_h, 4000.0);
+    let (_, restore) = eval_for(&fx, |r| matches!(r, Reply::Restore(_)));
+    // the anchored element is where it was, 400 CSS px down: row 60 at the new scale too
+    let fx = v.replied(restore, Some("400".into()), 6.0);
+    assert_eq!(v.vp.view_top, 60);
+    assert!(logged(&fx, "relayout").is_some());
+    assert!(v.tiles.generation > generation, "the tiles are captured again");
+}
+
+#[test]
+fn a_real_size_equal_to_the_fallback_still_anchors() {
+    // a pane that starts without pixels holds peek's 8 x 18 fallback; on a 1x monitor the real cells can be just that,
+    // so the open's measure brings no new geometry, and must still anchor the cell height for a later move
+    let e = env();
+    let fallback = Geometry { cols: 120, rows: 40, cell_w: 8, cell_h: 18 };
+    let vp = Viewport { g: fallback, dpr: 1.0, zoom: 100, doc_h: 0.0, view_top: 0, cell_h_pt: None };
+    let mut v = Viewer::new(vp, e.base.clone(), 500.0, false);
+    v.measured(Measure::Start, Reading { pixels_known: false, ..reading(fallback) }, 1.0);
+    assert_eq!(v.vp.cell_h_pt, None);
+    let fx = v.open(item_at(&e.doc), Mode::Rendered, None);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    v.measured(m.clone(), reading(fallback), 2.0);
+    assert_eq!(v.vp.cell_h_pt, Some(18.0));
+    // the window moves to the 2x monitor: 17 x 37 px cells
+    let moved = Geometry { cols: 120, rows: 40, cell_w: 17, cell_h: 37 };
+    let fx = v.measured(Measure::Resize, reading(moved), 3.0);
+    let scale = logged(&fx, "scale").expect("a scale line");
+    assert_eq!((scale["from"].as_f64(), scale["to"].as_f64()), (Some(1.0), Some(37.0 / 18.0)));
+}
+
+#[test]
 fn a_relayout_that_finds_the_page_gone_applies_the_size_and_lets_go() {
     // a resize waits behind a capture; the list replaces the page meanwhile: when the capture ends, the relayout
     // only measures and applies the size (the next page is laid out with it), holding the lock until then
@@ -657,7 +716,8 @@ fn screenshot_saves_copies_and_toasts() {
     // the band is the view's 39 rows: 260 CSS px, 390 points at 150 %
     let fx = v.replied(probe, Some("0".into()), 4.0);
     let (rect, out, sink, png) = snapshot_in(&fx);
-    assert_eq!((rect, out, sink), ([0.0, 0.0, v.vp.frame_pt().0, 390.0], (0, 0), Sink::Png(path.clone())));
+    // the PNG is the band at the pane's density: 600 x 390 pt at dpr 2
+    assert_eq!((rect, out, sink), ([0.0, 0.0, v.vp.frame_pt().0, 390.0], (1200, 780), Sink::Png(path.clone())));
     // saved: the lock goes, the file is copied, the toast says where
     let fx = v.snapshotted(png.clone(), Ok(Payload::Png(path.clone())), 5.0);
     assert_eq!(fx, vec![Effect::CopyPng(path.clone())]);

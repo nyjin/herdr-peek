@@ -52,7 +52,7 @@ pub fn run(p: Platform, source: &str, path: Option<&Path>) -> io::Result<()> {
         None => File::create(base.join("viewer.log")).ok(),
     };
     LOG.with(|l| *l.borrow_mut() = log);
-    let vp = Viewport { g: p.tty.size(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0 };
+    let vp = Viewport { g: p.tty.size(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0, cell_h_pt: None };
     let core = Viewer::new(vp, base, sys.double_click_ms, sys.dark);
     let (main, tty) = (p.main.clone(), p.tty.clone());
     VIEWER.with(|v| *v.borrow_mut() = Some((core, p)));

@@ -168,6 +168,20 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
   are captured ahead while idle; tiles far away are deleted (`a=d`).
 - Resize: re-measure (cells and pixels from `TIOCGWINSZ`), re-lay out, keep the reading position by the element at
   the top of the screen, drop and rebuild the tiles.
+- The device pixel ratio starts as the main screen's scale, then follows the pane's cell size in pixels (since
+  2026-11-22: `2026-11-22-peek-follow-monitor-scale-design.md`; before, it kept its start value, and on a 2x monitor
+  the page's text showed at half size).
+  - The first measurement with a real pixel size anchors the cell height in points.
+  - A later one with another cell height sets the ratio to that height over the anchor, the same ratio as the
+    cells'. This happens when the window moves to a monitor with another scale, or the terminal's font size changes.
+    herdr resizes its panes when only the pixel size changes, so it arrives as a resize.
+  - The change is logged (`scale`, the old and new ratio) and relays out as a resize does. The page keeps its font
+    size, row height and reading position, and its tiles are captured again at the new density. Its CSS width stays
+    too while the cells keep their proportions; 8 x 18 to 17 x 37 px widens it by about 3 %, and the page reflows.
+  - A pane that reports no pixels (the 8 × 18 px fallback) changes nothing.
+  - Snapshots, the screenshot's included, are rendered at the pane's density. WebKit renders a windowless view's
+    snapshot at the main screen's scale, which need not be the pane's, so peek asks for the `snapshotWidth` that
+    gives the tile's pixel width, from the scale the last snapshot came back with.
 - A document position becomes a row by one of two rules: bringing something into view (the clicked line, a find
   match, an anchor) takes the row it falls in (floor); putting a position back after a relayout takes the nearest row
   (round). Behaviour decision 1 of the layered-core design named the two rules (2026-11-21); what each place does did

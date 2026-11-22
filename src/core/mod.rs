@@ -134,8 +134,8 @@ pub enum Effect {
     Load { url: String, marker: u64 },
     /// Run a script in the web view; its answer comes back as `Event::Evaluated` with the reply.
     Eval(String, Reply),
-    /// Snapshot `rect` (view points) into `sink`: for a tile, `out` is its size in px and `bg` fills what the band
-    /// does not. The pixels, or why it failed, come back as `Event::Snapshotted` with the reply.
+    /// Snapshot `rect` (view points) into `sink` at `out` px, the pane's density: a tile's size (`bg` fills what the
+    /// band does not), or a PNG's. The pixels, or why it failed, come back as `Event::Snapshotted` with the reply.
     Snapshot { rect: [f64; 4], out: (u32, u32), bg: [u8; 3], sink: Sink, reply: Reply },
     /// Send the terminal a tile's pixels as image `id`.
     Transmit(u32, Payload),

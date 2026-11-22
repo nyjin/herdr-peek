@@ -43,22 +43,22 @@ impl Viewer {
     pub fn measured(&mut self, m: Measure, r: Reading, now_ms: f64) -> Vec<Effect> {
         match m {
             Measure::Start => {
-                let mut fx = self.apply_geometry(r.size);
+                let mut fx = self.apply_geometry(r.size, r.pixels_known);
                 fx.extend(self.draw_bar());
                 fx.push(Effect::SetZoom(self.vp.zoom));
                 fx
             }
             Measure::Open(ask) => self.open_when_measured(ask, r, now_ms),
             Measure::Resize => {
-                let mut fx = self.apply_geometry(r.size);
+                let mut fx = self.apply_geometry(r.size, r.pixels_known);
                 fx.extend(self.draw_bar());
                 fx
             }
-            Measure::Unloaded(req) => self.relayout_unloaded(req, Some(r.size), now_ms),
+            Measure::Unloaded(req) => self.relayout_unloaded(req, Some(r), now_ms),
             // a relayout's measure under a hold that has moved on (it went on without it) is stale
             Measure::Relayout(relayout) if !self.gate.holds(relayout.hold) => Vec::new(),
             Measure::Relayout(relayout) => {
-                let mut fx = self.apply_geometry(r.size);
+                let mut fx = self.apply_geometry(r.size, r.pixels_known);
                 fx.extend(self.relayout_sized(relayout, now_ms));
                 fx
             }
@@ -69,11 +69,19 @@ impl Viewer {
     }
 
     /// The pane's size takes effect: the viewport's, and the web view's frame (as wide as the pane, a tile tall).
-    pub(super) fn apply_geometry(&mut self, g: Geometry) -> Vec<Effect> {
+    /// With a real pixel size, `dpr` follows the cells first (`Viewport::follow_cells`: the window moved to a monitor
+    /// with another scale, or the terminal's font size changed), logged as a `scale` line; a resize's relayout then
+    /// lays the page out and captures it again at the new density, its font size as it was.
+    pub(super) fn apply_geometry(&mut self, g: Geometry, pixels_known: bool) -> Vec<Effect> {
+        let scaled = self.vp.follow_cells(g, pixels_known);
         self.vp.g = g;
         let (w, h) = self.vp.frame_pt();
-        let line = json!({"ev": "measure", "cols": g.cols, "rows": g.rows, "cell": [g.cell_w, g.cell_h]});
-        vec![Effect::SetFrame(w, h), log(line)]
+        let mut fx = vec![Effect::SetFrame(w, h)];
+        if let Some((from, to)) = scaled {
+            fx.push(log(json!({"ev": "scale", "from": from, "to": to})));
+        }
+        fx.push(log(json!({"ev": "measure", "cols": g.cols, "rows": g.rows, "cell": [g.cell_w, g.cell_h]})));
+        fx
     }
 
     /// The page's font size comes from the cell size, which herdr reports a moment after the pane starts: an open
@@ -86,11 +94,14 @@ impl Viewer {
         if (!r.pixels_known || self.theme.asker.query.in_flight()) && ask.tries < MEASURE_TRIES {
             return vec![Effect::After(MEASURE_EVERY_MS, Timer::Open(OpenAsk { tries: ask.tries + 1, ..ask }))];
         }
-        // the size may have arrived since the pane was measured: it applies before the page is built
+        // the size may have arrived since the pane was measured: it applies before the page is built. A real pixel size
+        // equal to the one held still anchors the cell height (`follow_cells`): the 8 x 18 px fallback can be real
         let mut fx = Vec::new();
-        if self.vp.g != r.size {
-            fx.extend(self.apply_geometry(r.size));
+        if self.vp.g != r.size || self.vp.dpr_for(r.size, r.pixels_known).is_some() {
+            fx.extend(self.apply_geometry(r.size, r.pixels_known));
             fx.extend(self.draw_bar());
+        } else {
+            self.vp.follow_cells(r.size, r.pixels_known);
         }
         fx.extend(self.open_now(ask.item, ask.mode, ask.keep_top, now_ms));
         fx

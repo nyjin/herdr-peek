@@ -7,12 +7,12 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSScreen};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo};
+use objc2_core_graphics::{kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo};
 use objc2_foundation::{NSDictionary, NSError, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURL};
 use objc2_web_kit::{WKSnapshotConfiguration, WKWebView, WKWebViewConfiguration};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// `f` as a closure that may be called again but runs `f` the first time only: WebKit holds a completion block and
@@ -31,6 +31,9 @@ pub struct MacWebView {
     web: Retained<WKWebView>,
     /// Where tile snapshots are drawn.
     images: Rc<dyn ImageTransport>,
+    /// The pixels a snapshot comes back with per point of its `snapshotWidth`. It is the scale of AppKit's main
+    /// screen, not of the monitor the pane is on (the view has no window), so it is measured from each snapshot.
+    px_per_pt: Rc<Cell<f64>>,
 }
 
 impl MacWebView {
@@ -40,7 +43,8 @@ impl MacWebView {
         unsafe { config.defaultWebpagePreferences().setAllowsContentJavaScript(false) };
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
         let web = unsafe { WKWebView::initWithFrame_configuration(mtm.alloc(), frame, &config) };
-        MacWebView { web, images }
+        let scale = NSScreen::mainScreen(mtm).map(|s| s.backingScaleFactor()).unwrap_or(2.0);
+        MacWebView { web, images, px_per_pt: Rc::new(Cell::new(scale)) }
     }
 }
 
@@ -91,16 +95,12 @@ impl WebView for MacWebView {
         let [x, y, w, h] = rect_pt;
         // The tile's height in points: the view is a tile and the slack tall.
         let tile_h_pt = self.frame().1 - geom::slack(self.zoom());
-        let mtm = MainThreadMarker::new().unwrap();
-        let cfg = unsafe { WKSnapshotConfiguration::new(mtm) };
-        unsafe {
-            cfg.setRect(CGRect::new(CGPoint::new(x, y), CGSize::new(w, h.max(1.0))));
-            cfg.setSnapshotWidth(Some(&NSNumber::new_f64(w)));
-            cfg.setAfterScreenUpdates(true);
-        }
+        let rect = CGRect::new(CGPoint::new(x, y), CGSize::new(w, h.max(1.0)));
+        // rendered as many pixels wide as the pane's density asks for (`out_px`), whatever the screen's scale
+        let target = if out_px.0 > 0 { out_px.0 as f64 } else { w * self.px_per_pt.get() };
         let images = self.images.clone();
-        let finish = once(move |img: *mut NSImage| {
-            let result = match unsafe { img.as_ref() } {
+        let finish = move |img: Option<Retained<NSImage>>| {
+            let result = match img.as_deref() {
                 None => Err("snapshot failed".to_string()),
                 Some(image) => match sink {
                     Sink::Tile => {
@@ -111,10 +111,50 @@ impl WebView for MacWebView {
                 },
             };
             done(result)
-        });
-        let block = RcBlock::new(move |img: *mut NSImage, _e: *mut NSError| finish(img));
-        unsafe { self.web.takeSnapshotWithConfiguration_completionHandler(Some(&cfg), &block) };
+        };
+        snapshot_at(self.web.clone(), rect, target, self.px_per_pt.clone(), true, finish);
     }
+}
+
+/// Snapshot `rect` rendered `target` px wide: WebKit is asked for the `snapshotWidth` that gives it at the measured
+/// scale (`px_per_pt`), and renders the page at that width, not scaled from another density. Each image measures the
+/// scale again; one that comes back narrower than `target` (the main screen changed) is taken once more (`retry`).
+/// `done` gets the image, or none when the snapshot failed.
+fn snapshot_at(
+    web: Retained<WKWebView>,
+    rect: CGRect,
+    target: f64,
+    px_per_pt: Rc<Cell<f64>>,
+    retry: bool,
+    done: impl FnOnce(Option<Retained<NSImage>>) + 'static,
+) {
+    let width = target / px_per_pt.get();
+    let mtm = MainThreadMarker::new().unwrap();
+    let cfg = unsafe { WKSnapshotConfiguration::new(mtm) };
+    unsafe {
+        cfg.setRect(rect);
+        cfg.setSnapshotWidth(Some(&NSNumber::new_f64(width)));
+        cfg.setAfterScreenUpdates(true);
+    }
+    let again = web.clone();
+    let answer = once(move |img: Option<Retained<NSImage>>| {
+        let px = img.as_deref().and_then(cg_image).map(|cg| CGImage::width(Some(&cg)) as f64);
+        if let Some(px) = px {
+            px_per_pt.set(px / width);
+        }
+        match px {
+            Some(px) if retry && px < 0.99 * target => snapshot_at(again, rect, target, px_per_pt, false, done),
+            _ => done(img),
+        }
+    });
+    // Safety: WebKit passes the image, or null, for the length of the call; it is retained to outlive it.
+    let block = RcBlock::new(move |img: *mut NSImage, _e: *mut NSError| answer(unsafe { Retained::retain(img) }));
+    unsafe { web.takeSnapshotWithConfiguration_completionHandler(Some(&cfg), &block) };
+}
+
+/// The snapshot's pixels as AppKit hands them over.
+fn cg_image(image: &NSImage) -> Option<Retained<CGImage>> {
+    unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }
 }
 
 /// A script's answer as text. Every page script evaluates to a string; any other result (a number, an object) or
@@ -139,7 +179,7 @@ fn draw_tile(
     image_h: usize,
     bg: [u8; 3],
 ) -> Result<Payload, String> {
-    let Some(cg) = (unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }) else {
+    let Some(cg) = cg_image(image) else {
         return Err("no image in the snapshot".into());
     };
     let (wu, hu) = (w as usize, h as usize);

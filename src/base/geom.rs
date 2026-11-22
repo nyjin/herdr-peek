@@ -69,6 +69,8 @@ pub struct Viewport {
     pub zoom: u32,
     pub doc_h: f64,
     pub view_top: u64,
+    /// The cell height in points, from the first measurement with a real pixel size (`follow_cells`).
+    pub cell_h_pt: Option<f64>,
 }
 
 impl Viewport {
@@ -133,6 +135,29 @@ impl Viewport {
     /// within 10..=28.
     pub fn font_px(&self) -> f32 {
         (self.g.cell_h as f64 / self.dpr / 1.35).clamp(10.0, 28.0) as f32
+    }
+
+    /// Follow the pane's cell size in pixels, which changes when the window moves to a monitor with another scale or
+    /// the terminal's font size changes. With a real pixel size (`pixels_known`), the first measurement anchors the
+    /// cell height in points (`cell_h_pt`, at the `dpr` the viewer started with); a later one with another cell height
+    /// sets `dpr` to `cell_h / cell_h_pt`, the same ratio as the cells', so the page's font size and row height stay as
+    /// they were (its CSS width too while the cells keep their proportions) and repeated moves do not drift. A
+    /// measurement without a real pixel size (the 8 x 18 px fallback) changes nothing. The old and new `dpr` when it
+    /// changed. It leaves `g` to the caller.
+    pub fn follow_cells(&mut self, g: Geometry, pixels_known: bool) -> Option<(f64, f64)> {
+        if pixels_known && self.cell_h_pt.is_none() {
+            self.cell_h_pt = Some(g.cell_h as f64 / self.dpr);
+            return None;
+        }
+        let dpr = self.dpr_for(g, pixels_known)?;
+        let old = std::mem::replace(&mut self.dpr, dpr);
+        Some((old, dpr))
+    }
+
+    /// The `dpr` that cells `g` give when it differs from the current one (`follow_cells`), once anchored.
+    pub fn dpr_for(&self, g: Geometry, pixels_known: bool) -> Option<f64> {
+        let dpr = g.cell_h as f64 / self.cell_h_pt?;
+        (pixels_known && dpr != self.dpr).then_some(dpr)
     }
 
     /// The web view's frame in points: as wide as the pane, a tile tall (the renderer adds the `slack`).

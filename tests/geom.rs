@@ -80,7 +80,7 @@ fn a_reported_cell_stands_for_the_pixel_at_its_centre() {
 
 /// dpr 2, a pane of `cols` x 30 cells of 13 x `cell_h` px, at `zoom` %, a document `doc_h` CSS px tall.
 fn viewport(cols: u16, cell_h: u32, zoom: u32, doc_h: f64) -> Viewport {
-    Viewport { g: Geometry { cols, rows: 30, cell_w: 13, cell_h }, dpr: 2.0, zoom, doc_h, view_top: 0 }
+    Viewport { g: Geometry { cols, rows: 30, cell_w: 13, cell_h }, dpr: 2.0, zoom, doc_h, view_top: 0, cell_h_pt: None }
 }
 
 #[test]
@@ -136,4 +136,81 @@ fn band_matches_the_capture_and_screenshot_arithmetic() {
     // the image rows a band fills in a tile image of 1480 px: 144 of 740 points
     assert_eq!(image_rows(&band(1000.0, 600.0, 1.5, 744.0, None), 740.0, 1480), 288);
     assert_eq!(image_rows(&band(1000.0, 998.0, 1.5, 744.0, None), 740.0, 1480), 1480);
+}
+
+// The monitor's scale (the 2026-11-22 short design): `dpr` follows the pane's cell size in pixels, anchored to the
+// cell height in points from the first measurement with a real pixel size.
+
+/// A 120 x 40 pane of `cell_w` x `cell_h` px cells.
+fn cells(cell_w: u32, cell_h: u32) -> Geometry {
+    Geometry { cols: 120, rows: 40, cell_w, cell_h }
+}
+
+/// A viewport at `dpr` with `g`, no anchor yet.
+fn at(g: Geometry, dpr: f64) -> Viewport {
+    Viewport { g, dpr, zoom: 100, doc_h: 4000.0, view_top: 0, cell_h_pt: None }
+}
+
+/// `vp` takes `g` the way the core does: `dpr` follows first, then the geometry applies.
+fn measure(vp: &mut Viewport, g: Geometry, pixels_known: bool) -> Option<(f64, f64)> {
+    let changed = vp.follow_cells(g, pixels_known);
+    vp.g = g;
+    changed
+}
+
+#[test]
+fn cells_doubled_doubles_dpr_and_keeps_css_width_and_font() {
+    let mut vp = at(cells(9, 18), 1.0);
+    assert_eq!(measure(&mut vp, cells(9, 18), true), None);
+    let (css_w, font) = (vp.css_w(), vp.font_px());
+    assert_eq!(measure(&mut vp, cells(18, 36), true), Some((1.0, 2.0)));
+    assert_eq!(vp.dpr, 2.0);
+    assert_eq!((vp.css_w(), vp.font_px()), (css_w, font));
+}
+
+#[test]
+fn cells_halved_halves_dpr() {
+    // from a 2x monitor to a 1x one: half the pixels per cell, half the dpr, the same page width and font
+    let mut vp = at(cells(18, 36), 2.0);
+    assert_eq!(measure(&mut vp, cells(18, 36), true), None);
+    let (css_w, font) = (vp.css_w(), vp.font_px());
+    assert_eq!(measure(&mut vp, cells(9, 18), true), Some((2.0, 1.0)));
+    assert_eq!(vp.dpr, 1.0);
+    assert_eq!((vp.css_w(), vp.font_px()), (css_w, font));
+}
+
+#[test]
+fn unknown_pixels_never_change_dpr() {
+    // the 8 x 18 px cells peek falls back to when the pane reports no pixels
+    let mut vp = at(cells(17, 37), 2.0);
+    measure(&mut vp, cells(17, 37), true);
+    assert_eq!(measure(&mut vp, cells(8, 18), false), None);
+    assert_eq!(vp.dpr, 2.0);
+    // and the real size afterwards changes nothing either: it is the anchor's
+    assert_eq!(measure(&mut vp, cells(17, 37), true), None);
+    assert_eq!(vp.dpr, 2.0);
+}
+
+#[test]
+fn anchor_comes_from_the_first_real_measurement() {
+    // a start without pixels (the fallback) sets no anchor; the first real size does, at the system's dpr
+    let mut vp = at(cells(8, 18), 2.0);
+    assert_eq!(measure(&mut vp, cells(8, 18), false), None);
+    assert_eq!(vp.cell_h_pt, None);
+    assert_eq!(measure(&mut vp, cells(17, 37), true), None);
+    assert_eq!((vp.cell_h_pt, vp.dpr), (Some(18.5), 2.0));
+    assert_eq!(measure(&mut vp, cells(34, 74), true), Some((2.0, 4.0)));
+    assert_eq!(vp.cell_h_pt, Some(18.5));
+}
+
+#[test]
+fn repeated_moves_do_not_drift() {
+    let mut vp = at(cells(9, 18), 1.0);
+    measure(&mut vp, cells(9, 18), true);
+    for _ in 0..5 {
+        measure(&mut vp, cells(18, 36), true);
+        measure(&mut vp, cells(9, 18), true);
+    }
+    assert_eq!(measure(&mut vp, cells(18, 36), true), Some((1.0, 2.0)));
+    assert_eq!(vp.dpr, 2.0);
 }

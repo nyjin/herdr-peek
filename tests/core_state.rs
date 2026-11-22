@@ -19,7 +19,7 @@ const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
 
 /// A 120 x 40 pane of 10 x 20 px cells at dpr 2 and 100 %, a document `doc_h` CSS px tall, the view at row `top`.
 fn viewport(doc_h: f64, top: u64) -> Viewport {
-    Viewport { g: G, dpr: 2.0, zoom: 100, doc_h, view_top: top }
+    Viewport { g: G, dpr: 2.0, zoom: 100, doc_h, view_top: top, cell_h_pt: None }
 }
 
 #[test]

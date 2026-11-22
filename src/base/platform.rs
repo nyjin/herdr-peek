@@ -48,9 +48,11 @@ pub trait WebView {
     /// The page zoom (1.0 is 100 %).
     fn zoom(&self) -> f64;
     /// Snapshot `rect_pt` (`[x, y, w, h]` in view points, inside the frame; an adapter that cannot snapshot a
-    /// rectangle crops the visible area) into `sink`. For a tile, `out_px` is the tile's size: the band fills its top
-    /// rows (`geom::image_rows`, from the band's height and the view's tile height) and `bg` the rest. `done` gets the
-    /// payload, or why the snapshot failed; it is called once whatever happens.
+    /// rectangle crops the visible area) into `sink`, rendered at `out_px`: the pane's density, which need not be the
+    /// screen's, so the page is rendered `out_px.0` px wide, not scaled up or down from another density. For a tile,
+    /// `out_px` is the tile's size: the band fills its top rows (`geom::image_rows`, from the band's height and the
+    /// view's tile height) and `bg` the rest; for a PNG, the image's size. `done` gets the payload, or why the snapshot
+    /// failed; it is called once whatever happens.
     fn snapshot(
         &self,
         rect_pt: [f64; 4],

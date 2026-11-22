@@ -92,8 +92,10 @@ impl Viewer {
         let hold = self.gate.step();
         let scroll_y = script::decode(answer).unwrap_or(top_css);
         let rect = self.band_rect(top_css, scroll_y, Some(h_css));
+        // the PNG is the band at the pane's density, as the tiles are
+        let out = ((rect[2] * self.vp.dpr).round() as u32, (rect[3] * self.vp.dpr).round() as u32);
         let (bg, sink, reply) = (self.background(), Sink::Png(path.clone()), Reply::Png { hold, path });
-        held_snapshot(Effect::Snapshot { rect, out: (0, 0), bg, sink, reply: reply.clone() }, reply)
+        held_snapshot(Effect::Snapshot { rect, out, bg, sink, reply: reply.clone() }, reply)
     }
 
     /// The PNG written, or why not: the lock goes; a saved PNG is copied (`png_copied` has the result), a failure
