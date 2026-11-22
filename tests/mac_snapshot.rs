@@ -1,7 +1,8 @@
 //! The web view renders a snapshot at the pixel width asked for (`out_px`), whatever scale it believed its snapshots
 //! come back at: an image at the wrong density, too wide or too narrow, is measured and the snapshot taken again.
 //! macOS only. WebKit needs the main thread and its run loop, so this test runs without the test harness
-//! (`harness = false` in `Cargo.toml`): a panic fails it.
+//! (`harness = false` in `Cargo.toml`): a panic fails it. It runs in a local `cargo test` only: on CI (`$CI` set, as
+//! GitHub Actions sets it) it returns at once, so the release's test run never waits on WebKit.
 #[cfg(target_os = "macos")]
 fn main() {
     mac::run();
@@ -77,6 +78,10 @@ mod mac {
     }
 
     pub fn run() {
+        if std::env::var_os("CI").is_some() {
+            println!("mac_snapshot: skipped on CI: WebKit tests run locally");
+            return;
+        }
         let mtm = MainThreadMarker::new().expect("a harness-less test runs on the main thread");
         let _app = MacLoop::new(mtm);
         let Some(screen) = NSScreen::mainScreen(mtm) else {
