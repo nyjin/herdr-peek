@@ -214,3 +214,26 @@ fn repeated_moves_do_not_drift() {
     assert_eq!(measure(&mut vp, cells(18, 36), true), Some((1.0, 2.0)));
     assert_eq!(vp.dpr, 2.0);
 }
+
+// The starting scale (the Task 14 follow-up): the screen showing the terminal's window, found from the window's
+// bounds in Quartz coordinates and the screens' frames in Cocoa's. The screens are the ones seen on the user's Mac: a
+// 1x external monitor as the primary screen and the built-in 2x screen to its right.
+const SCREENS: [([f64; 4], f64); 2] = [([0.0, 0.0, 2560.0, 1440.0], 1.0), ([2560.0, 249.0, 1728.0, 1117.0], 2.0)];
+
+#[test]
+fn quartz_bounds_flip_on_the_primary_screen_height() {
+    // Quartz measures y down from the primary screen's top, Cocoa up from its bottom
+    assert_eq!(quartz_to_cocoa([100.0, 50.0, 800.0, 600.0], 1440.0), [100.0, 790.0, 800.0, 600.0]);
+    assert_eq!(quartz_to_cocoa([2700.0, 340.0, 1000.0, 700.0], 1440.0), [2700.0, 400.0, 1000.0, 700.0]);
+}
+
+#[test]
+fn the_screen_holding_the_window_centre_gives_the_scale() {
+    // on the built-in screen, on the external one, across both (its centre on the external), and on none
+    assert_eq!(scale_at([2700.0, 400.0, 1000.0, 700.0], &SCREENS), Some(2.0));
+    assert_eq!(scale_at([100.0, 790.0, 800.0, 600.0], &SCREENS), Some(1.0));
+    assert_eq!(scale_at([1800.0, 400.0, 1000.0, 700.0], &SCREENS), Some(1.0));
+    assert_eq!(scale_at([5000.0, 400.0, 100.0, 100.0], &SCREENS), None);
+    // from Quartz bounds, as the adapter takes them
+    assert_eq!(scale_at(quartz_to_cocoa([2700.0, 340.0, 1000.0, 700.0], 1440.0), &SCREENS), Some(2.0));
+}

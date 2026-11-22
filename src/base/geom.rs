@@ -228,3 +228,19 @@ pub fn page_point(x_px: u32, y_px: u32, cell_h: u32, first_row: u16, view_rows: 
     let y_in_view = y_px.saturating_sub(top).min((view_rows * cell_h).saturating_sub(1));
     (x_px as f64 / scale, y_in_view as f64 / scale)
 }
+
+/// A window's bounds `[x, y, w, h]` from Quartz's coordinates (y down from the primary screen's top, as
+/// `CGWindowListCopyWindowInfo` gives them) to Cocoa's (y up from the primary screen's bottom, as `NSScreen` frames
+/// are), given the primary screen's height.
+pub fn quartz_to_cocoa(bounds: [f64; 4], primary_h: f64) -> [f64; 4] {
+    let [x, y, w, h] = bounds;
+    [x, primary_h - y - h, w, h]
+}
+
+/// The scale of the screen that holds `rect`'s centre, among `screens` (each its frame and its scale, all in Cocoa's
+/// coordinates); none when no screen does.
+pub fn scale_at(rect: [f64; 4], screens: &[([f64; 4], f64)]) -> Option<f64> {
+    let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let holds = |f: &[f64; 4]| x >= f[0] && x < f[0] + f[2] && y >= f[1] && y < f[1] + f[3];
+    screens.iter().find(|(frame, _)| holds(frame)).map(|&(_, scale)| scale)
+}

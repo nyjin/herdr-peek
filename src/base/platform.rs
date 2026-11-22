@@ -80,7 +80,8 @@ pub trait MainLoop {
 /// What the system says at start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SystemValues {
-    /// Device pixels per point of the main screen.
+    /// Device pixels per point of the screen showing the terminal's window at start (the viewer then follows the
+    /// pane's cells: `Viewport::follow_cells`).
     pub dpr: f64,
     /// The system's appearance is dark: the page theme when the terminal does not answer with its background.
     pub dark: bool,
