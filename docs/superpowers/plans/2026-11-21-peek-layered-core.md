@@ -684,3 +684,55 @@ implementer before Task 8 starts.
 The user runs the full hand-test checklist in their own herdr, like the text-selection hand test. It is the
 `evals/results.md` checklist plus the browser view, a GitHub link with a token, and the choice list. Then the final
 whole-branch review and the merge and push of main.
+
+---
+
+## Added 2026-11-22: follow the monitor's scale
+
+The user asked for it before Checkpoint B. Spec: `docs/superpowers/specs/2026-11-22-peek-follow-monitor-scale-design.md`
+(short design, approved). It lands on this branch, so Checkpoint B covers it.
+
+### Task 14: `dpr` follows the cell size
+
+**Files:**
+- Modify: `src/base/geom.rs` (`Viewport`: the anchor and the update), the core's measurement path
+  (`src/core/ext/document.rs` `apply_geometry` and its callers, `src/core/ext/relayout.rs`), and the macOS web view
+  adapter (`src/mac/webview.rs`) if WebKit's density must be made to follow.
+- Modify: the current design doc (`docs/superpowers/specs/2026-11-15-peek-webkit-viewer-design.md`): how `dpr` is
+  found.
+- Test: `tests/geom.rs`, `tests/core_document.rs` (or the core test file that holds the resize tests).
+
+**Interfaces:**
+- **Produces:**
+  - `Viewport.cell_h_pt: Option<f64>`, the anchor, set from the first measurement whose pixel size is real;
+  - `Viewport::follow_cells(&mut self, g: Geometry, pixels_known: bool) -> Option<(f64, f64)>`, which returns
+    `(old_dpr, new_dpr)` when `dpr` changed.
+- **The rule:** `dpr = g.cell_h / cell_h_pt` when `pixels_known` and `cell_h` changed. Never without real pixels
+  (herdr 0.9.0's 8 × 18 for hidden tabs).
+- **Consumes:** the resize relayout. A `dpr` change takes exactly that path (anchor, lock, `SetFrame`, invalidate,
+  selection refresh) and logs `{"ev": "scale", "from": old, "to": new}`.
+
+- [ ] **Step 1: Check WebKit's density first.** In a WKWebView harness, take a snapshot from the hidden view and
+  report its pixel size against `snapshotWidth × the main screen's scale`.
+  - Say whether the density follows the screen; on the user's two monitors this needs the user, so say what to check.
+  - If it does not follow, find a way to make it follow `dpr` (public API preferred) and report the choice before
+    building on it.
+- [ ] **Step 2: Write the failing tests:**
+  - `cells_doubled_doubles_dpr_and_keeps_css_width_and_font` (dpr 1 → 2 for cells 9×18 → 18×36; `css_w`, `font_px`
+    unchanged);
+  - `cells_halved_halves_dpr`;
+  - `unknown_pixels_never_change_dpr`;
+  - `anchor_comes_from_the_first_real_measurement`;
+  - `repeated_moves_do_not_drift` (1 → 2 → 1 → 2 gives exactly 2.0);
+  - `a_scale_change_relays_out_keeping_the_anchor` (core: a `Reading` with doubled cells emits the resize relayout's
+    effects and a `scale` log line, and keeps `view_top`'s anchor).
+- [ ] **Step 3:** The tests fail.
+- [ ] **Step 4:** Implement. If Step 1 showed WebKit's density must be set, do it in `mac/webview.rs` behind the
+  `WebView` trait (for example, `set_scale(dpr)`), so other adapters can do the same.
+- [ ] **Step 5: Check.**
+  - The four checks.
+  - A pty run: a resize to doubled pixel cells (TIOCSWINSZ with new pixels, then SIGWINCH) logs `scale` 1 → 2 and a
+    relayout, with the same `doc_h` in CSS px.
+  - Back to normal, the reverse.
+- [ ] **Step 6: Commit** as `feat(viewer): the page follows the monitor's scale when the window moves`, with the
+  design doc line, ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
