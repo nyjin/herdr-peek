@@ -84,7 +84,12 @@ pub fn open_viewer(source: &str) -> io::Result<String> {
 
 /// A herdr notification; failures are ignored.
 pub fn notify(body: &str) {
-    let _ = output_within(&mut command(&["notification", "show", "peek", "--body", body]), TIMEOUT);
+    let _ = try_notify(body);
+}
+
+/// A herdr notification, or why herdr did not show it (`herdr notification show failed: ...`).
+pub fn try_notify(body: &str) -> io::Result<()> {
+    run(&["notification", "show", "peek", "--body", body]).map(|_| ())
 }
 
 fn command(args: &[&str]) -> Command {

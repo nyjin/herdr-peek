@@ -23,6 +23,15 @@ fn opener_appends_the_target() {
 }
 
 #[test]
+fn a_command_that_fails_is_a_failed_open() {
+    // `sh -c 'exit 3' <target>`: the target is the script's `$0`, and the exit status reaches the caller
+    let opener = CommandOpener::new(vec!["sh".into(), "-c".into(), "exit 3".into()]);
+    let err = opener.open("https://example.com").unwrap_err().to_string();
+    assert!(err.contains("sh") && err.contains('3'), "{err}");
+    assert!(CommandOpener::new(vec!["true".into()]).open("x").is_ok());
+}
+
+#[test]
 fn local_time_is_a_calendar_time() {
     let t = peek::base::time::local_time();
     assert!(t.year >= 2026 && (1..=12).contains(&t.month) && (1..=31).contains(&t.day), "{t:?}");

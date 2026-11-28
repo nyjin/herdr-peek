@@ -2,7 +2,7 @@
 //! trait gets and which are absent.
 use peek::base::access::{Access, Os};
 use peek::compose::{choose, claude_tmp_root, Choice, ClipKind, Engine, OpenerKind, SystemKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const PAIRS: [(Os, Access); 8] = [
     (Os::Mac, Access::Local),
@@ -80,6 +80,15 @@ fn an_empty_peek_open_is_no_peek_open() {
 fn claude_tmp_root_by_os() {
     // Claude Code keeps its per-uid temp folders under `/tmp` (`$CLAUDE_CODE_TMPDIR` aside); on macOS `/tmp` is a
     // link to `/private/tmp`, and Claude names the folder by its real path
-    assert_eq!(claude_tmp_root(Os::Mac, 501), PathBuf::from("/private/tmp/claude-501"));
-    assert_eq!(claude_tmp_root(Os::Linux, 1000), PathBuf::from("/tmp/claude-1000"));
+    assert_eq!(claude_tmp_root(Os::Mac, 501, None), PathBuf::from("/private/tmp/claude-501"));
+    assert_eq!(claude_tmp_root(Os::Linux, 1000, None), PathBuf::from("/tmp/claude-1000"));
+}
+
+#[test]
+fn claude_code_tmpdir_moves_the_root() {
+    // `$CLAUDE_CODE_TMPDIR` replaces `/tmp` on every OS, the `claude-<uid>` folder kept; empty is unset
+    let dir = Path::new("/var/scratch/me");
+    assert_eq!(claude_tmp_root(Os::Linux, 1000, Some(dir)), PathBuf::from("/var/scratch/me/claude-1000"));
+    assert_eq!(claude_tmp_root(Os::Mac, 501, Some(Path::new("/var/scratch/me/"))), dir.join("claude-501"));
+    assert_eq!(claude_tmp_root(Os::Linux, 1000, Some(Path::new(""))), PathBuf::from("/tmp/claude-1000"));
 }

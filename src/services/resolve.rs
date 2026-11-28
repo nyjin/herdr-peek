@@ -31,8 +31,9 @@ pub struct Context {
     /// The Claude session id of the clicked pane (`agent_session.value`).
     pub session_id: Option<String>,
     pub home: PathBuf,
-    /// The folder holding Claude's per-project temp folders, `/private/tmp/claude-<uid>`; a session's scratchpad
-    /// is `<tmp_root>/*/<session id>/scratchpad`.
+    /// The folder holding Claude's per-project temp folders, per OS and `$CLAUDE_CODE_TMPDIR`
+    /// (`compose::claude_tmp_root`: `/private/tmp/claude-<uid>` on macOS, `/tmp/claude-<uid>` on Linux); a session's
+    /// scratchpad is `<tmp_root>/*/<session id>/scratchpad`.
     pub tmp_root: PathBuf,
     /// `~/.claude/projects`.
     pub projects_root: PathBuf,

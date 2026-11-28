@@ -130,30 +130,37 @@ pub fn opener() -> Arc<dyn Opener + Send + Sync> {
 }
 
 /// The opener where no browser can be reached (SSH, a console): the address in a herdr notification, so the user can
-/// open it on their own machine.
+/// open it on their own machine. A notification herdr did not show is an error.
 pub struct NotifyOpener;
 
 impl Opener for NotifyOpener {
     fn open(&self, target: &str) -> io::Result<()> {
-        herdr::notify(&format!("Open on your machine: {target}"));
-        Ok(())
+        herdr::try_notify(&format!("Open on your machine: {target}"))
     }
 }
 
-/// The folder holding Claude Code's per-project temp folders for user `uid`. Claude Code puts them under `/tmp`
-/// (`$CLAUDE_CODE_TMPDIR` aside), as `claude-<uid>`; on macOS `/tmp` is a link and Claude names the real path.
-pub fn claude_tmp_root(os: Os, uid: u32) -> PathBuf {
-    match os {
-        Os::Mac => PathBuf::from(format!("/private/tmp/claude-{uid}")),
-        Os::Linux => PathBuf::from(format!("/tmp/claude-{uid}")),
+/// The folder holding Claude Code's per-project temp folders for user `uid`: `claude-<uid>` under
+/// `claude_tmpdir` (`$CLAUDE_CODE_TMPDIR`) when it is set and not empty, else under `/tmp`, on macOS by its real
+/// path `/private/tmp`.
+///
+/// That is Claude Code's own rule, read from its build (2.1.332, its bundled JavaScript): the per-uid root is
+/// `path.join(Dp(), "claude-" + process.getuid())`, where `Dp()` returns `$CLAUDE_CODE_TMPDIR` when it is truthy
+/// (so an empty value counts as unset) and `"/tmp"` otherwise.
+pub fn claude_tmp_root(os: Os, uid: u32, claude_tmpdir: Option<&Path>) -> PathBuf {
+    let folder = format!("claude-{uid}");
+    match (claude_tmpdir.filter(|d| !d.as_os_str().is_empty()), os) {
+        (Some(dir), _) => dir.join(folder),
+        (None, Os::Mac) => Path::new("/private/tmp").join(folder),
+        (None, Os::Linux) => Path::new("/tmp").join(folder),
     }
 }
 
-/// This process's `claude_tmp_root`.
+/// This process's `claude_tmp_root`, with its `$CLAUDE_CODE_TMPDIR`.
 pub fn tmp_root() -> PathBuf {
     // SAFETY: getuid(2) cannot fail and touches no memory.
     let uid = unsafe { libc::getuid() };
-    claude_tmp_root(current().0, uid)
+    let dir = std::env::var_os("CLAUDE_CODE_TMPDIR").map(PathBuf::from);
+    claude_tmp_root(current().0, uid, dir.as_deref())
 }
 
 /// The viewer pane for the Claude pane in `PEEK_SOURCE`; with a file, that file is shown directly. The macOS

@@ -24,11 +24,16 @@ impl CommandOpener {
 }
 
 impl Opener for CommandOpener {
+    /// Runs the command and waits; a command that exits with a failure is an error naming it and its status.
     fn open(&self, target: &str) -> io::Result<()> {
         if self.words.is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the opener has no command"));
         }
         let words = self.argv(target);
-        Command::new(&words[0]).args(&words[1..]).status().map(|_| ())
+        let status = Command::new(&words[0]).args(&words[1..]).status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!("{} failed: {status}", words[0])));
+        }
+        Ok(())
     }
 }

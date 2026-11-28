@@ -204,6 +204,21 @@ fn a_pr_address_opens_in_the_browser() {
     assert!(f.opens().is_empty());
 }
 
+/// A folder of fake `open` and `xdg-open` that record each call in `<folder>/opened`, to put first on a child's
+/// `PATH`: a test that must open no browser fails, rather than open a real one.
+fn fake_openers(root: &Path) -> (String, PathBuf) {
+    let bin = root.join("fake-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let opened = bin.join("opened");
+    for name in ["open", "xdg-open"] {
+        let path = bin.join(name);
+        fs::write(&path, format!("#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> '{}'\n", opened.display())).unwrap();
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    (path, opened)
+}
+
 #[test]
 fn notify_opener_sends_the_address() {
     // over SSH there is no browser to reach: the address goes to a herdr notification, for the user to open on their
@@ -211,6 +226,8 @@ fn notify_opener_sends_the_address() {
     let mut f = fixture();
     f.unset("PEEK_OPEN");
     f.set("PEEK_ACCESS", "ssh");
+    let (path, opened) = fake_openers(&f.root);
+    f.set("PATH", &path);
     let url = "https://github.com/acme/app/pull/42";
     let out = f.click(url);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -218,6 +235,21 @@ fn notify_opener_sends_the_address() {
     assert_eq!(f.called(&["notification", "show", "peek", "--body", &body]).len(), 1, "{:?}", f.calls());
     assert!(f.called(&[url]).is_empty());
     assert!(f.view().is_none());
+    // and no browser was started
+    assert!(!opened.exists(), "an opener ran: {}", fs::read_to_string(&opened).unwrap_or_default());
+}
+
+#[test]
+fn a_notification_that_fails_is_a_failed_open() {
+    // the notifying opener reports herdr's failure: `peek link` exits non-zero with it, and claims no success
+    let mut f = fixture();
+    f.unset("PEEK_OPEN");
+    f.set("PEEK_ACCESS", "ssh");
+    f.set("FAKE_NOTIFY_FAILS", "1");
+    let out = f.click("https://github.com/acme/app/pull/42");
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("herdr notification show failed"), "{err}");
 }
 
 #[test]
