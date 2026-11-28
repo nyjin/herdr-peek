@@ -4,7 +4,9 @@
 #
 # The repository's main checkout is mounted read-only at its own absolute path, so a worktree's `.git` file (an
 # absolute path into the main checkout's `.git`) resolves inside the container. A worktree outside the main checkout
-# is mounted the same way. Build output goes to the volume `peek-target`, the cargo registry to `peek-cargo`.
+# is mounted the same way. Build output goes to a volume per checkout, `peek-target-<directory name>` (one volume for
+# every worktree mixed their builds: a run could link another worktree's stale crate), the cargo registry to
+# `peek-cargo`.
 set -euo pipefail
 
 top=$(git rev-parse --show-toplevel)
@@ -18,6 +20,8 @@ case "$top" in
     *) mounts+=(-v "$top:$top:ro") ;;
 esac
 
+volume="peek-target-$(printf '%s' "${top##*/}" | tr -c 'A-Za-z0-9_.-' '-')"
+
 log=$(mktemp "${TMPDIR:-/tmp}/peek-test-linux.XXXXXX")
 trap 'rm -f "$log"' EXIT
 
@@ -26,7 +30,7 @@ status=0
 # merged here they can split a `test result:` line, which the total below would then miss.
 docker --context colima run --rm \
     "${mounts[@]}" \
-    -v peek-target:/target \
+    -v "$volume:/target" \
     -v peek-cargo:/usr/local/cargo/registry \
     -e CARGO_TARGET_DIR=/target \
     -w "$top" \
