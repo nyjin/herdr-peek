@@ -26,7 +26,8 @@ pub struct Tiles {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawPlan {
     pub capture: Option<u64>,
-    /// The tiles freed to make room for the capture: the ready ones farthest from the view.
+    /// The tiles freed for room, the ready ones farthest from the view: for the capture, or, when placing, for the
+    /// other images (`reserved`) that grew.
     pub evict: Vec<u64>,
     pub place: Vec<(u64, Placement)>,
     pub unplace: Vec<u32>,
@@ -61,14 +62,15 @@ impl Tiles {
         let rows = (view_rows as u64).min(vp.doc_rows().saturating_sub(vp.view_top)).max(1) as u32;
         let place = geom::layout(vp.view_top, rows, vp.tile_rows(), first_row, self.generation);
         if let Some(tile) = place.iter().map(|(t, _)| *t).find(|t| !self.ready.contains(t)) {
-            let evict = self.make_room(vp, view_rows, None);
+            let evict = self.make_room(vp, view_rows, None, 1);
             return DrawPlan { capture: Some(tile), evict, place: Vec::new(), unplace: Vec::new() };
         }
         let shown: HashSet<u32> = place.iter().map(|(_, p)| p.image).collect();
         let mut unplace: Vec<u32> = self.placed.difference(&shown).copied().collect();
         unplace.sort();
         self.placed = shown;
-        DrawPlan { capture: None, evict: Vec::new(), place, unplace }
+        let evict = self.make_room(vp, view_rows, None, 0);
+        DrawPlan { capture: None, evict, place, unplace }
     }
 
     /// The idle work around a view of `view_rows` rows: tiles from a screen above to three below are kept, those
@@ -85,13 +87,15 @@ impl Tiles {
         for x in &evict {
             self.ready.remove(x);
         }
+        // the other images may have grown since the draw
+        evict.extend(self.make_room(vp, view_rows, None, 0));
         let above = |x: u64| x < vp.view_top / t;
         let mut capture = (first..=last)
             .filter(|x| !self.ready.contains(x))
             .min_by_key(|x| (distance(vp, view_rows, *x), above(*x)));
         if let Some(tile) = capture {
             let near = distance(vp, view_rows, tile);
-            evict.extend(self.make_room(vp, view_rows, Some(near)));
+            evict.extend(self.make_room(vp, view_rows, Some(near), 1));
             if self.ready.len() >= self.capacity(vp) {
                 capture = None;
             }
@@ -106,11 +110,11 @@ impl Tiles {
         (room / vp.tile_bytes().max(1)).max(1)
     }
 
-    /// Free ready tiles, farthest from the view first, until one more fits in the budget. Tiles the view shows are
+    /// Free ready tiles, farthest from the view first, until `more` more fit in the budget. Tiles the view shows are
     /// kept, and so are those no farther than `beyond` rows (when given). Returns the tiles freed.
-    fn make_room(&mut self, vp: &Viewport, view_rows: u32, beyond: Option<u64>) -> Vec<u64> {
+    fn make_room(&mut self, vp: &Viewport, view_rows: u32, beyond: Option<u64>, more: usize) -> Vec<u64> {
         let mut freed = Vec::new();
-        while self.ready.len() >= self.capacity(vp) {
+        while self.ready.len() + more > self.capacity(vp) {
             let far = self
                 .ready
                 .iter()

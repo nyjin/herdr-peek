@@ -234,6 +234,27 @@ fn a_full_prefetch_takes_the_missing_tile_nearest_the_view() {
 }
 
 #[test]
+fn strips_coming_free_tiles_even_when_nothing_is_captured() {
+    // 2x full width, 5-row tiles: the view at row 100 (tiles 20..=33) and the 19 tiles the budget holds are ready.
+    // A selection of 7 rows comes into view: before its strips are sent, the draw (which captures nothing) frees the
+    // 2 tiles farthest from the view, so the tiles and the strips fit; the prefetch then frees nothing more.
+    let g = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
+    let vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 3_220_093.0, view_top: 100, cell_h_pt: None };
+    assert_eq!(vp.tile_rows(), 5);
+    let mut tiles = Tiles::default();
+    tiles.ready.extend(17..36);
+    assert_eq!(tiles.ready.len(), Tiles::default().capacity(&vp));
+    tiles.reserved = 7 * vp.strip_bytes();
+    let plan = tiles.plan(&vp, 70, FIRST_ROW);
+    assert_eq!(plan.capture, None);
+    let mut freed = plan.evict.clone();
+    freed.sort();
+    assert_eq!(freed, vec![17, 35]);
+    assert!(tiles.ready.len() * vp.tile_bytes() + tiles.reserved + vp.strip_bytes() <= HERDR_PANE_IMAGES);
+    assert!(tiles.prefetch(&vp, 70).evict.is_empty());
+}
+
+#[test]
 fn a_2x_full_width_pane_holds_its_view_two_spare_tiles_and_a_short_selection() {
     // The built-in screen: 301 x 71 cells of 16 x 36 device px. With 12 MiB tiles (18 rows) a view spans 5 of them,
     // 62.4 MB, and 7 rows of strips would overflow herdr's 64 MiB. Tiles are cut so that the view's tiles, two

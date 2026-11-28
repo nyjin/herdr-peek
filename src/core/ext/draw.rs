@@ -36,7 +36,9 @@ impl Viewer {
             fx.extend(self.capture(tile, AfterTile::Draw(t_key), now_ms));
             return fx;
         }
-        let mut s = String::new();
+        // tiles freed for the strips this draw sends, before they are sent
+        let generation = self.tiles.generation;
+        let mut s: String = plan.evict.iter().map(|x| ansi::delete_image(geom::image_id(generation, *x))).collect();
         for gone in &plan.unplace {
             s.push_str(&ansi::unplace(*gone));
         }
