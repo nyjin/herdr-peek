@@ -153,7 +153,19 @@ fn shapes() -> Vec<(&'static str, Vec<Rect>)> {
         ("an empty row", vec![r(0.0, 72.0, WIDTH as f64, 36.0)]),
         ("a sliver with no pixel centre", vec![r(10.0, 5.0, 0.3, 36.0)]),
         ("past the edges", vec![r(-20.0, -10.0, 1000.0, 400.0)]),
+        ("abutting token rects", tokens(0.3, 30, 17.7)),
+        ("abutting token rects of two heights", {
+            let mut t = tokens(0.3, 12, 17.7);
+            t.extend(tokens(12.0 * 17.7 + 0.3, 12, 8.6).into_iter().map(|t| Rect { y: 1.0, h: 30.0, ..t }));
+            t
+        }),
     ]
+}
+
+/// `n` rects of one text line, each `w` wide, abutting, with fractional boundaries: the client rects of the tokens of
+/// highlighted code.
+fn tokens(x: f64, n: usize, w: f64) -> Vec<Rect> {
+    (0..n).map(|i| Rect { x: x + i as f64 * w, y: 0.0, w, h: CELL_H as f64 }).collect()
 }
 
 #[test]
@@ -358,4 +370,38 @@ fn every_placement_is_of_an_image_the_terminal_holds_along_any_selection_and_scr
             placed.clear();
         }
     }
+}
+
+#[test]
+fn abutting_token_rects_are_one_run_and_at_most_two_edge_cells() {
+    // 30 tokens of a code line, the boundaries between them inside cells: the coverage does not change at them
+    let line = tokens(0.3, 30, 17.7);
+    let got = runs(&line, 0, WIDTH * 2, CELL_W, CELL_H, C);
+    let (columns, cells): (Vec<_>, Vec<_>) = got.iter().partition(|r| r.w == 1);
+    assert!(columns.len() == 1 && cells.len() <= 2, "{:?}", got.iter().map(|r| (r.col, r.cells, r.w)).collect::<Vec<_>>());
+    assert!(painted(&line, 0, WIDTH * 2, CELL_W, CELL_H) == reference_strip(&line, 0, WIDTH * 2, CELL_H, C));
+}
+
+#[test]
+fn a_code_selection_at_2x_is_a_few_hundred_placements() {
+    // 70 lines of highlighted code at 2x full width: a rect per token, 4 to 40 characters each
+    let width = 301 * CELL_W;
+    let mut rects = Vec::new();
+    for line in 0..70 {
+        let mut x = 10.3;
+        let mut n = 0;
+        while x < width as f64 - 60.0 {
+            let w = (4 + (n * 7 + line * 3) % 37) as f64 * 9.37;
+            rects.push(Rect { x, y: line as f64 * CELL_H as f64 + 0.4, w, h: CELL_H as f64 - 0.8 });
+            x += w;
+            n += 1;
+        }
+    }
+    let v = StripView { top: 0, rows: 70, first_screen_row: 2, width, cell_w: CELL_W, cell_h: CELL_H };
+    let mut s = Strips::default();
+    let out = s.update(&rects, v, C);
+    let placements = count(&out, "a=p");
+    eprintln!("code selection: {placements} placements, {} bytes of escapes", out.len());
+    assert!(placements <= 400, "{placements} placements");
+    assert!(out.len() < 100_000, "{} bytes of escapes", out.len());
 }

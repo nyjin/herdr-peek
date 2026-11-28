@@ -55,6 +55,17 @@ fn spans(rects: &[Rect], row: u64, width: u32, cell_h: u32) -> Vec<Span> {
         .collect()
 }
 
+/// The pixel rows (a flag each) coloured in pixel column `x`: the union of the rects that cover it.
+fn column_at(spans: &[Span], x: u32, cell_h: u32) -> Vec<bool> {
+    let mut rows = vec![false; cell_h as usize];
+    for s in spans.iter().filter(|s| s.xs.contains(&x)) {
+        for y in s.ys.clone() {
+            rows[y as usize] = true;
+        }
+    }
+    rows
+}
+
 /// One image of a row of the selection, placed over `cells` cells from cell `col`: `w` x `cell_h` px of RGBA. A
 /// column run has `w` 1 (stretched over its cells), a cell image one cell's width, and one cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,8 +87,12 @@ pub fn runs(rects: &[Rect], row: u64, width: u32, cell_w: u32, cell_h: u32, colo
     }
     for col in 0..width.div_ceil(cell_w) {
         let (x0, x1) = (col * cell_w, ((col + 1) * cell_w).min(width));
-        // the coverage changes inside the cell when some rect starts or ends between its pixels
-        let edge = spans.iter().any(|s| [s.xs.start, s.xs.end].iter().any(|b| x0 < *b && *b < x1));
+        // the coverage changes inside the cell when, between two of its pixel columns, the pixel rows coloured differ
+        // (a rect that starts where another ends changes nothing)
+        let edge = spans
+            .iter()
+            .flat_map(|s| [s.xs.start, s.xs.end])
+            .any(|b| x0 < b && b < x1 && column_at(&spans, b - 1, cell_h) != column_at(&spans, b, cell_h));
         if edge {
             let mut px = vec![0u8; (x1 - x0) as usize * cell_h as usize * 4];
             for s in &spans {
@@ -92,17 +107,11 @@ pub fn runs(rects: &[Rect], row: u64, width: u32, cell_w: u32, cell_h: u32, colo
             continue;
         }
         // the same in every column of the cell: the pixel rows of the rects that cover it
-        let mut column = vec![0u8; cell_h as usize * 4];
-        let mut any = false;
-        for s in spans.iter().filter(|s| s.xs.contains(&x0)) {
-            for y in s.ys.clone() {
-                column[y as usize * 4..y as usize * 4 + 4].copy_from_slice(&color);
-                any = true;
-            }
-        }
-        if !any {
+        let rows = column_at(&spans, x0, cell_h);
+        if !rows.contains(&true) {
             continue;
         }
+        let column: Vec<u8> = rows.iter().flat_map(|on| if *on { color } else { [0; 4] }).collect();
         match out.last_mut() {
             Some(last) if last.w == 1 && last.col + last.cells == col && last.px == column => last.cells += 1,
             _ => out.push(Run { col, cells: 1, w: 1, px: column }),
