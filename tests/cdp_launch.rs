@@ -25,6 +25,8 @@ fn main() {
         ("two_starts_that_exit_are_an_error", two_starts_that_exit_are_an_error),
         ("a_start_that_never_answers_times_out", a_start_that_never_answers_times_out),
         ("a_view_on_a_browser_that_went_fails_its_loads", a_view_on_a_browser_that_went_fails_its_loads),
+        ("a_browser_that_does_not_answer_is_skipped", a_browser_that_does_not_answer_is_skipped),
+        ("when_no_browser_answers_the_shell_is_downloaded", when_no_browser_answers_the_shell_is_downloaded),
     ];
     if cfg!(target_os = "linux") {
         cases.push(("launch_refuses_another_thread", launch_refuses_another_thread));
@@ -129,6 +131,70 @@ fn a_view_on_a_browser_that_went_fails_its_loads() {
     });
     let e = failed.take().unwrap();
     assert!(e.contains("making the page"), "{e}");
+}
+
+fn a_browser_that_does_not_answer_is_skipped() {
+    // a found browser that hangs (Brave 158 on a Mac did) must not stop the viewer: the next one is started, and
+    // the skip is logged with its reason
+    let dir = tempfile::tempdir().unwrap();
+    let silent = fake(dir.path(), "silent", "exec sleep 60\n");
+    let broken = dir.path().join("missing");
+    let working = fake(dir.path(), "working", ANSWER);
+    let main = ChannelLoop::new();
+    let mut log = Vec::new();
+    let candidates = [silent.clone(), broken.clone(), working.clone()];
+    let within = Duration::from_secs(1);
+    let profile = tempfile::tempdir().unwrap();
+    let profile = profile.path();
+    let first = peek::compose::launch_first(&candidates, profile, main.poster(), within, &mut |l| log.push(l));
+    let (mut started, chosen) = first.expect("the working one starts");
+    common::kill_on_timeout(started.child.id());
+    assert_eq!(chosen, working);
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log[0].contains(&silent.display().to_string()) && log[0].contains("did not answer"), "{log:?}");
+    assert!(log[1].contains(&broken.display().to_string()), "{log:?}");
+    let _ = started.child.kill();
+    let _ = started.child.wait();
+    // none starts: none is chosen, each logged
+    let mut log = Vec::new();
+    let none = peek::compose::launch_first(&[silent], profile, main.poster(), within, &mut |l| log.push(l));
+    assert!(none.is_none());
+    assert_eq!(log.len(), 1);
+}
+
+fn when_no_browser_answers_the_shell_is_downloaded() {
+    // the only browser found hangs: peek's own chrome-headless-shell is downloaded (the last resort) and started,
+    // and held in the cache while it runs
+    use peek::cdp::chrome::Source;
+    let dir = tempfile::tempdir().unwrap();
+    let silent = fake(dir.path(), "silent", "exec sleep 60\n");
+    let shell = format!("case \"$1\" in --version) echo 'Google Chrome for Testing 5.0.0.1'; exit 0 ;; esac\n{ANSWER}");
+    let (feed, _) = common::server("5.0.0.1", common::shell_zip(&shell), false);
+    let cache = dir.path().join("cache");
+    let profile = dir.path().join("profile");
+    let main = ChannelLoop::new();
+    let mut log = Vec::new();
+    let candidates = [(silent.clone(), Source::Path)];
+    let within = Duration::from_secs(1);
+    std::fs::create_dir_all(&profile).unwrap();
+    let mut record = |l| log.push(l);
+    let poster = main.poster();
+    let first = peek::compose::start_chrome_from(&candidates, &cache, &feed, &profile, poster, within, &mut record);
+    let mut started = first.expect("the downloaded shell starts");
+    common::kill_on_timeout(started.launched.child.id());
+    assert_eq!(started.source, Source::Cache);
+    assert!(started.chrome.starts_with(cache.join("5.0.0.1")), "{}", started.chrome.display());
+    assert!(started.hold.is_some(), "the version is held while it runs");
+    assert!(log.iter().any(|l| l.contains("skipped") && l.contains(&silent.display().to_string())), "{log:?}");
+    let _ = started.launched.child.kill();
+    let _ = started.launched.child.wait();
+    // a cached shell that was tried and failed is not downloaded again: the error says it did not start
+    let broken = [(silent, Source::Cache)];
+    let Err(e) = peek::compose::start_chrome_from(&broken, &cache, &feed, &profile, main.poster(), within, &mut |_| {})
+    else {
+        panic!("a failing cached shell started")
+    };
+    assert!(e.to_string().contains("did not start"), "{e}");
 }
 
 fn launch_refuses_another_thread() {

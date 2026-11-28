@@ -2,7 +2,7 @@
 //! handling only: `compose` puts the platform together.
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: peek link | action <name> | viewer [<file>] | watch [--spawn] | select <text>";
+const USAGE: &str = "Usage: peek link | action <name> | viewer [<file>] | watch [--spawn] | select <text> | chrome";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -21,6 +21,8 @@ fn main() -> ExitCode {
         Some("viewer") => peek::compose::viewer(args.get(1).map(std::path::Path::new)),
         Some("watch") if args.get(1).is_some_and(|a| a == "--spawn") => peek::cli::watch::spawn(),
         Some("watch") if args.len() == 1 => peek::compose::watch(),
+        // Which Chrome the Linux viewer would use, downloading one when there is none.
+        Some("chrome") if args.len() == 1 => peek::compose::chrome_command(),
         // One selection through select to open, as the watcher would; for tests and by hand.
         Some("select") if args.len() == 2 => {
             peek::cli::link::run_select(&args[1], &peek::compose::tmp_root()).map(|opened| {

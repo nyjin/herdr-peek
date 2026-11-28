@@ -267,45 +267,16 @@ fn cdp_find_marks_matches() {
     assert_eq!(v.eval("typeof y + ' ' + typeof z").as_deref(), Some("undefined undefined"));
 }
 
-/// A server on 127.0.0.1 answering every GET with `page(path)`, recording the paths asked for.
-fn serve(page: fn(&str) -> String) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    use std::io::{BufRead, BufReader, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = asked.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            // a connection of its own each: Chrome opens some ahead of time (a preconnect) and sends nothing on them,
-            // which would hold up the requests behind them
-            let seen = seen.clone();
-            std::thread::spawn(move || {
-                let mut line = String::new();
-                let _ = BufReader::new(&stream).read_line(&mut line);
-                let Some(path) = line.split_whitespace().nth(1).map(String::from) else { return };
-                seen.lock().unwrap().push(path.clone());
-                let body = page(&path);
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(body.as_bytes());
-            });
-        }
-    });
-    (port, asked)
-}
-
 fn cdp_scripts_stay_off_in_a_cross_origin_frame() {
     // an HTML file embedding a remote frame (a video, a widget): WebKit runs none of the frame's scripts, nor may
     // Chrome. The frame's script would ask for `/ran` at once; the image after it, `/after`, shows the frame loaded.
     let frame = |path: &str| match path {
-        "/frame" => "<html><body><script>new Image().src = '/ran';</script><img src='/after'></body></html>".into(),
-        _ => String::new(),
+        "/frame" => common::Reply::Body(
+            b"<html><body><script>new Image().src = '/ran';</script><img src='/after'></body></html>".to_vec(),
+        ),
+        _ => common::Reply::Body(Vec::new()),
     };
-    let (port, asked) = serve(frame);
+    let (port, asked) = common::serve(frame);
     let v = start();
     let dir = tempfile::tempdir().unwrap();
     v.web.set_frame(600.0, 400.0);

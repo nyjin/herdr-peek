@@ -1,0 +1,35 @@
+{
+  "timestamp": "2026-11-28T09:12:04.532Z",
+  "channels": {
+    "Stable": {
+      "channel": "Stable",
+      "version": "158.0.8127.88",
+      "revision": "1554420",
+      "downloads": {
+        "chrome": [
+          {"platform": "linux64", "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux64/chrome-linux64.zip"},
+          {"platform": "mac-arm64", "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/mac-arm64/chrome-mac-arm64.zip"}
+        ],
+        "chromedriver": [
+          {"platform": "linux64", "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux64/chromedriver-linux64.zip"}
+        ],
+        "chrome-headless-shell": [
+          {"platform": "linux64", "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux64/chrome-headless-shell-linux64.zip"},
+          {"platform": "linux-arm64", "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux-arm64/chrome-headless-shell-linux-arm64.zip"},
+          {"platform": "mac-arm64", "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/mac-arm64/chrome-headless-shell-mac-arm64.zip"},
+          {"platform": "win64", "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/win64/chrome-headless-shell-win64.zip"}
+        ]
+      }
+    },
+    "Beta": {
+      "channel": "Beta",
+      "version": "159.0.8191.12",
+      "revision": "1561020",
+      "downloads": {
+        "chrome-headless-shell": [
+          {"platform": "linux64", "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8191.12/linux64/chrome-headless-shell-linux64.zip"}
+        ]
+      }
+    }
+  }
+}

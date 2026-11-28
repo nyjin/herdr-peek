@@ -1,7 +1,10 @@
 //! The composition module's table (spec "The mapping"): for each `(Os, Access)` pair, which implementation each
 //! trait gets and which are absent.
 use peek::base::access::{Access, Os};
-use peek::compose::{choose, claude_tmp_root, claude_tmpdir, Choice, ClipKind, Engine, OpenerKind, SystemKind};
+use peek::compose::{
+    choose, chrome_cache, claude_tmp_root, claude_tmpdir, missing_libraries_help_for, t64_names, Choice, ClipKind,
+    Engine, OpenerKind, SystemKind,
+};
 use std::path::{Path, PathBuf};
 
 const PAIRS: [(Os, Access); 8] = [
@@ -108,4 +111,38 @@ fn claude_code_tmpdir_is_taken_by_its_real_path() {
     assert_eq!(claude_tmpdir(None), None);
     // and `claude_tmp_root` stays pure: the path it is given, as it is
     assert_eq!(claude_tmp_root(Os::Linux, 7, Some(&link)), link.join("claude-7"));
+}
+
+#[test]
+fn missing_libraries_become_one_apt_line() {
+    let missing: Vec<String> = ["libnss3.so", "libgbm.so.1", "libfoo.so.9"].iter().map(|s| s.to_string()).collect();
+    let help = missing_libraries_help_for(&missing, false);
+    assert!(help.contains("sudo apt-get install --no-install-recommends libnss3 libgbm1\n"), "{help}");
+    // a library the table does not know is named as it is
+    assert!(help.contains("libfoo.so.9"), "{help}");
+    assert!(!help.contains("libnss3.so"), "known ones go by their package: {help}");
+    // where the 64-bit time_t transition renamed a package, its new name; the others as they are
+    let missing: Vec<String> = ["libasound.so.2", "libnss3.so"].iter().map(|s| s.to_string()).collect();
+    let help = missing_libraries_help_for(&missing, true);
+    assert!(help.contains("--no-install-recommends libasound2t64 libnss3\n"), "{help}");
+}
+
+#[test]
+fn t64_names_by_release() {
+    let release = |id: &str, version: &str| format!("PRETTY_NAME=\"x\"\nID={id}\nVERSION_ID=\"{version}\"\n");
+    assert!(t64_names(&release("ubuntu", "24.04")));
+    assert!(t64_names(&release("ubuntu", "26.04")));
+    assert!(!t64_names(&release("ubuntu", "22.04")));
+    assert!(t64_names(&release("debian", "13")));
+    assert!(!t64_names(&release("debian", "12")));
+    assert!(!t64_names(&release("fedora", "41")));
+    assert!(!t64_names(""));
+}
+
+#[test]
+fn chrome_cache_follows_xdg_cache_home() {
+    assert_eq!(chrome_cache(Some("/x/cache".as_ref()), Path::new("/home/me")), PathBuf::from("/x/cache/peek/chrome"));
+    assert_eq!(chrome_cache(None, Path::new("/home/me")), PathBuf::from("/home/me/.cache/peek/chrome"));
+    // empty is unset, as XDG says of every variable
+    assert_eq!(chrome_cache(Some("".as_ref()), Path::new("/home/me")), PathBuf::from("/home/me/.cache/peek/chrome"));
 }

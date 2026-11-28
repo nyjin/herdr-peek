@@ -204,3 +204,139 @@ pub fn main_thread_tests(cases: &[(&str, fn())], bound: std::time::Duration) {
     let counts = format!("{passed} passed; 0 failed; 0 ignored; 0 measured; {filtered} filtered out");
     println!("\ntest result: ok. {counts}; finished in {secs:.2}s");
 }
+
+/// How the test server answers one request (`serve`).
+pub enum Reply {
+    /// 200 with this body.
+    Body(Vec<u8>),
+    /// 200 with this body, sent in eight parts with this pause before each.
+    Slow(Vec<u8>, std::time::Duration),
+    /// 200 claiming this many bytes, but sending only the body before closing.
+    Cut(Vec<u8>, usize),
+    NotFound,
+}
+
+/// The paths a `serve` server was asked for, in order.
+pub type Asked = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+/// An HTTP server on 127.0.0.1 answering each GET as `reply(path)` says, on a thread per connection (Chrome opens
+/// connections ahead of time and sends nothing on them, which would hold up the requests behind them). Its port, and
+/// the paths asked for.
+pub fn serve(reply: impl Fn(&str) -> Reply + Send + Sync + 'static) -> (u16, Asked) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Asked::default();
+    let seen = asked.clone();
+    let reply = std::sync::Arc::new(reply);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let (seen, reply) = (seen.clone(), reply.clone());
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let Some(path) = line.split_whitespace().nth(1).map(String::from) else { return };
+                // the rest of the request's head
+                let mut header = String::new();
+                while reader.read_line(&mut header).is_ok_and(|n| n > 2) {
+                    header.clear();
+                }
+                seen.lock().unwrap().push(path.clone());
+                let head = |status: &str, len: usize| {
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n")
+                };
+                let _ = match reply(&path) {
+                    Reply::Body(body) => {
+                        stream.write_all(head("200 OK", body.len()).as_bytes()).and_then(|()| stream.write_all(&body))
+                    }
+                    Reply::Slow(body, pause) => {
+                        let _ = stream.write_all(head("200 OK", body.len()).as_bytes());
+                        let part = body.len().div_ceil(8).max(1);
+                        body.chunks(part).try_for_each(|chunk| {
+                            std::thread::sleep(pause);
+                            stream.write_all(chunk)
+                        })
+                    }
+                    Reply::Cut(body, claimed) => {
+                        stream.write_all(head("200 OK", claimed).as_bytes()).and_then(|()| stream.write_all(&body))
+                    }
+                    Reply::NotFound => stream.write_all(head("404 Not Found", 0).as_bytes()),
+                };
+            });
+        }
+    });
+    (port, asked)
+}
+
+// Fake Chrome for Testing downloads, for `cdp_chrome_cache` and `cdp_launch`.
+
+/// An executable script at `dir/name`.
+pub fn exe(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// A cached `chrome-headless-shell` of `version`, as an unpacked download lays it out.
+pub fn cached(cache: &Path, version: &str) -> PathBuf {
+    let dir = cache.join(version).join(format!("chrome-headless-shell-{}", peek::cdp::chrome::platform()));
+    exe(&dir, "chrome-headless-shell", &format!("echo 'Google Chrome for Testing {version}'\n"))
+}
+
+/// A zip as Chrome for Testing serves it: `chrome-headless-shell-<platform>/chrome-headless-shell`, executable,
+/// running `body`.
+pub fn shell_zip(body: &str) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut out);
+    let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+    let dir = format!("chrome-headless-shell-{}", peek::cdp::chrome::platform());
+    zip.add_directory(format!("{dir}/"), opts).unwrap();
+    zip.start_file(format!("{dir}/chrome-headless-shell"), opts).unwrap();
+    zip.write_all(format!("#!/bin/sh\n{body}").as_bytes()).unwrap();
+    // a second file, as the real one has many
+    zip.start_file(format!("{dir}/LICENSE"), zip::write::SimpleFileOptions::default()).unwrap();
+    zip.write_all(&[b'x'; 4096]).unwrap();
+    zip.finish().unwrap();
+    out.into_inner()
+}
+
+pub fn answering_zip(version: &str) -> Vec<u8> {
+    shell_zip(&format!("echo 'Google Chrome for Testing {version}'\n"))
+}
+
+/// The feed with Stable at `version`, its `chrome-headless-shell` for this platform at `/<version>/shell.zip`.
+pub fn feed(port: u16, version: &str) -> Vec<u8> {
+    let url = format!("http://127.0.0.1:{port}/{version}/shell.zip");
+    let json = serde_json::json!({
+        "timestamp": "2026-11-29T00:00:00.000Z",
+        "channels": {"Stable": {"channel": "Stable", "version": version, "downloads": {
+            "chrome-headless-shell": [
+                {"platform": peek::cdp::chrome::platform(), "url": url},
+                {"platform": "win64", "url": "x"}
+            ]
+        }}}
+    });
+    json.to_string().into_bytes()
+}
+
+/// A server whose feed names `version` and serves `zip` as its download.
+pub fn server(version: &'static str, zip: Vec<u8>, slow: bool) -> (String, Asked) {
+    let zip_path = format!("/{version}/shell.zip");
+    let port = std::sync::Arc::new(std::sync::OnceLock::<u16>::new());
+    let p = port.clone();
+    let (bound, asked) = serve(move |path| match path {
+        "/feed.json" => Reply::Body(feed(*p.get().unwrap(), version)),
+        path if path == zip_path && slow => Reply::Slow(zip.clone(), std::time::Duration::from_millis(100)),
+        path if path == zip_path => Reply::Body(zip.clone()),
+        _ => Reply::NotFound,
+    });
+    port.set(bound).unwrap();
+    (format!("http://127.0.0.1:{bound}/feed.json"), asked)
+}
+
