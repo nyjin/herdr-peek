@@ -12,18 +12,23 @@ fn main() -> ExitCode {
         peek::cli::watch::ensure_running();
     }
     let result = match args.first().map(String::as_str) {
-        Some("link") => peek::cli::link::run_link(&std::env::var("HERDR_PLUGIN_CLICKED_URL").unwrap_or_default(), &pane),
+        Some("link") => {
+            let clicked = std::env::var("HERDR_PLUGIN_CLICKED_URL").unwrap_or_default();
+            peek::cli::link::run_link(&clicked, &pane, &*peek::compose::opener(), &peek::compose::tmp_root())
+        }
         Some("action") if args.len() == 2 && args[1] == "select-to-open" => peek::cli::link::toggle_select(),
         Some("action") if args.len() == 2 => peek::cli::link::run_action(&args[1], &pane),
         Some("viewer") => peek::compose::viewer(args.get(1).map(std::path::Path::new)),
         Some("watch") if args.get(1).is_some_and(|a| a == "--spawn") => peek::cli::watch::spawn(),
         Some("watch") if args.len() == 1 => peek::compose::watch(),
         // One selection through select to open, as the watcher would; for tests and by hand.
-        Some("select") if args.len() == 2 => peek::cli::link::run_select(&args[1]).map(|opened| {
-            if let Some(opened) = opened {
-                println!("opened {opened}");
-            }
-        }),
+        Some("select") if args.len() == 2 => {
+            peek::cli::link::run_select(&args[1], &peek::compose::tmp_root()).map(|opened| {
+                if let Some(opened) = opened {
+                    println!("opened {opened}");
+                }
+            })
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

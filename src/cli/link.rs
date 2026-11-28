@@ -8,15 +8,15 @@ use crate::base::text::is_web_address;
 use crate::services::resolve::{self, Context};
 use crate::services::select::{self, Screen};
 use crate::base::platform::Opener;
-use crate::portable::opener::CommandOpener;
 use crate::services::{herdr, state};
 use crate::unix::lock::SourceLock;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Classify and resolve the clicked text from pane `pane`, write the state, open the viewer if needed.
-pub fn run_link(clicked: &str, pane: &str) -> io::Result<()> {
+/// Classify and resolve the clicked text from pane `pane`, write the state, open the viewer if needed. A web address
+/// goes to `opener`; Claude's temp folders are under `tmp_root` (`compose::claude_tmp_root`).
+pub fn run_link(clicked: &str, pane: &str, opener: &dyn Opener, tmp_root: &Path) -> io::Result<()> {
     if pane.is_empty() {
         return Err(not_in_herdr("HERDR_PANE_ID"));
     }
@@ -27,9 +27,9 @@ pub fn run_link(clicked: &str, pane: &str) -> io::Result<()> {
     // A web address, a GitHub PR among them, goes to the browser, also one that only looks like a file
     // (…/blob/main/README.md).
     if is_web_address(&text) {
-        return CommandOpener::from_env().open(&text);
+        return opener.open(&text);
     }
-    let ctx = context(&herdr::pane_get(pane)?);
+    let ctx = context(&herdr::pane_get(pane)?, tmp_root);
     let found = resolve::candidates(&text, &ctx);
     if found.is_empty() {
         herdr::notify(&format!("File not found: {text}"));
@@ -57,8 +57,8 @@ pub fn run_action(name: &str, pane: &str) -> io::Result<()> {
 
 /// A selection herdr copied (`text`, from the clipboard): when a pane of the shown tab shows it and it resolves to
 /// files, open them beside that pane like a click. Returns what was opened (`<label> beside <pane>`), or `None` when
-/// the text is no path on screen.
-pub fn run_select(text: &str) -> io::Result<Option<String>> {
+/// the text is no path on screen. Claude's temp folders are under `tmp_root`.
+pub fn run_select(text: &str, tmp_root: &Path) -> io::Result<Option<String>> {
     let Some(text) = select::usable(text) else { return Ok(None) };
     let panes = herdr::panes()?;
     let tab = panes.iter().find(|p| p.focused).map(|p| p.tab_id.clone());
@@ -71,7 +71,7 @@ pub fn run_select(text: &str) -> io::Result<Option<String>> {
     let screens: Vec<Screen> =
         shown.iter().map(|(p, text)| Screen { pane: &p.pane_id, focused: p.focused, text }).collect();
     let Some(pane) = select::source_pane(text, &screens) else { return Ok(None) };
-    let ctx = context(&herdr::pane_get(pane)?);
+    let ctx = context(&herdr::pane_get(pane)?, tmp_root);
     let Some((found, line)) = select::resolve(text, &ctx) else { return Ok(None) };
     let opened = format!("{} beside {pane}", label(&found[0], &ctx.home));
     let items = found.into_iter().map(|p| Item { label: label(&p, &ctx.home), path: Some(p), line }).collect();
@@ -91,15 +91,13 @@ fn not_in_herdr(var: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{var} is not set: peek link runs from a herdr link handler"))
 }
 
-fn context(pane: &herdr::PaneInfo) -> Context {
+fn context(pane: &herdr::PaneInfo, tmp_root: &Path) -> Context {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    // SAFETY: getuid(2) cannot fail and touches no memory.
-    let uid = unsafe { libc::getuid() };
     Context {
         // foreground_cwd, not cwd: a session that moved into a worktree still has its old cwd.
         cwd: pane.foreground_cwd.clone().unwrap_or_else(|| pane.cwd.clone()),
         session_id: pane.session_id.clone(),
-        tmp_root: PathBuf::from(format!("/private/tmp/claude-{uid}")),
+        tmp_root: tmp_root.to_path_buf(),
         projects_root: home.join(".claude/projects"),
         home,
     }

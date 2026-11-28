@@ -205,6 +205,22 @@ fn a_pr_address_opens_in_the_browser() {
 }
 
 #[test]
+fn notify_opener_sends_the_address() {
+    // over SSH there is no browser to reach: the address goes to a herdr notification, for the user to open on their
+    // own machine. Without `$PEEK_OPEN`, which would win in every column.
+    let mut f = fixture();
+    f.unset("PEEK_OPEN");
+    f.set("PEEK_ACCESS", "ssh");
+    let url = "https://github.com/acme/app/pull/42";
+    let out = f.click(url);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let body = format!("Open on your machine: {url}");
+    assert_eq!(f.called(&["notification", "show", "peek", "--body", &body]).len(), 1, "{:?}", f.calls());
+    assert!(f.called(&[url]).is_empty());
+    assert!(f.view().is_none());
+}
+
+#[test]
 fn link_other_web_url_is_not_resolved() {
     // Jira and Confluence addresses among them since their removal (2026-11-18).
     for url in [

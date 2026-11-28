@@ -159,12 +159,12 @@ pub fn execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event) + Clone 
     }
 }
 
-/// Read Ghostty's code fonts off the main thread, then post them as `Event::FontsRead`.
 /// A copy through `handler`: not available without one, failed with the handler's cause.
 fn copy<T: ?Sized>(handler: Option<&dyn CopyHandler<T>>, item: &T) -> Result<(), CopyError> {
     handler.ok_or(CopyError::NotAvailable)?.copy(item).map_err(CopyError::Failed)
 }
 
+/// Read Ghostty's code fonts off the main thread, then post them as `Event::FontsRead`.
 fn read_fonts(p: &Platform, id: u64, post: impl Fn(Event) + Send + 'static) {
     let poster = p.main.poster();
     std::thread::spawn(move || {

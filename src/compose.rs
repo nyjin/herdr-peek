@@ -2,8 +2,12 @@
 //! that picks which adapter serves each platform trait, or none. `choose` is the table, pure; `viewer` and `watch`
 //! put the chosen adapters together. Features hold what this module gave them and never ask which column they are in.
 use crate::base::access::{detect, Access, EnvFacts, Os};
+use crate::base::platform::Opener;
+use crate::portable::opener::CommandOpener;
+use crate::services::herdr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What renders pages: `base::platform::WebView` and its `MainLoop`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,21 +118,59 @@ pub fn choose(os: Os, access: Access, peek_open: Option<&str>) -> Choice {
     Choice { engine, system, watcher, copy_text, copy_image, opener }
 }
 
+/// The opener this process's column gets (`$PEEK_OPEN` first).
+pub fn opener() -> Arc<dyn Opener + Send + Sync> {
+    let (os, access) = current();
+    match choose(os, access, std::env::var("PEEK_OPEN").ok().as_deref()).opener {
+        OpenerKind::Command(words) => Arc::new(CommandOpener::new(words)),
+        // until the WSL opener (`wslview`, else `explorer.exe`) comes, what `peek link` ran there before: `xdg-open`
+        OpenerKind::Wsl => Arc::new(CommandOpener::new(vec!["xdg-open".into()])),
+        OpenerKind::Notify => Arc::new(NotifyOpener),
+    }
+}
+
+/// The opener where no browser can be reached (SSH, a console): the address in a herdr notification, so the user can
+/// open it on their own machine.
+pub struct NotifyOpener;
+
+impl Opener for NotifyOpener {
+    fn open(&self, target: &str) -> io::Result<()> {
+        herdr::notify(&format!("Open on your machine: {target}"));
+        Ok(())
+    }
+}
+
+/// The folder holding Claude Code's per-project temp folders for user `uid`. Claude Code puts them under `/tmp`
+/// (`$CLAUDE_CODE_TMPDIR` aside), as `claude-<uid>`; on macOS `/tmp` is a link and Claude names the real path.
+pub fn claude_tmp_root(os: Os, uid: u32) -> PathBuf {
+    match os {
+        Os::Mac => PathBuf::from(format!("/private/tmp/claude-{uid}")),
+        Os::Linux => PathBuf::from(format!("/tmp/claude-{uid}")),
+    }
+}
+
+/// This process's `claude_tmp_root`.
+pub fn tmp_root() -> PathBuf {
+    // SAFETY: getuid(2) cannot fail and touches no memory.
+    let uid = unsafe { libc::getuid() };
+    claude_tmp_root(current().0, uid)
+}
+
 /// The viewer pane for the Claude pane in `PEEK_SOURCE`; with a file, that file is shown directly. The macOS
-/// platform, with the Unix terminal and shared memory, and the portable file watch and opener.
+/// platform, with the Unix terminal and shared memory, the portable file watch, the column's opener and the
+/// pasteboard.
 #[cfg(target_os = "macos")]
 pub fn viewer(path: Option<&Path>) -> io::Result<()> {
     use crate::mac::clipboard::Pasteboard;
-    use crate::portable::{opener::CommandOpener, watch::NotifyWatch};
+    use crate::portable::watch::NotifyWatch;
     use crate::unix::{shm::ShmTransport, tty::UnixTty};
-    use std::{rc::Rc, sync::Arc};
+    use std::rc::Rc;
     let tty = Arc::new(UnixTty::new(&crate::base::ansi::leave()));
-    let opener = Arc::new(CommandOpener::from_env());
     // one pasteboard, handed over as both copies
     let clip = Rc::new(Pasteboard);
     let (copy_text, copy_image) = (Some(clip.clone() as _), Some(clip as _));
     let (images, watch) = (Rc::new(ShmTransport::new()), Rc::new(NotifyWatch));
-    let p = crate::mac::platform(tty, images, watch, opener, copy_text, copy_image);
+    let p = crate::mac::platform(tty, images, watch, opener(), copy_text, copy_image);
     crate::driver::run(p, &std::env::var("PEEK_SOURCE").unwrap_or_default(), path)
 }
 
@@ -140,7 +182,8 @@ pub fn viewer(_path: Option<&Path>) -> io::Result<()> {
 /// The select-to-open watcher, on the clipboard this environment watches.
 #[cfg(target_os = "macos")]
 pub fn watch() -> io::Result<()> {
-    crate::cli::watch::run(&crate::mac::clipboard::Pasteboard, crate::cli::link::run_select)
+    let tmp_root = tmp_root();
+    crate::cli::watch::run(&crate::mac::clipboard::Pasteboard, |text| crate::cli::link::run_select(text, &tmp_root))
 }
 
 #[cfg(not(target_os = "macos"))]

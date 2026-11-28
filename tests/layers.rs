@@ -62,10 +62,27 @@ fn ident_at(s: &str) -> &str {
     &s[..end]
 }
 
+/// The second names of the paths in `item` (a path from the crate root) under the module `first`: `access` for
+/// `base::access::Access` and for `base::{access::Os, text}`'s first item.
+fn names_under<'a>(item: &'a str, first: &str) -> Vec<&'a str> {
+    match item.strip_prefix(first).and_then(|r| r.strip_prefix("::")) {
+        Some(rest) => first_names(rest),
+        None => Vec::new(),
+    }
+}
+
+/// The folders that never import `base::access`: what an environment can do reaches them as implementations.
+const NO_ACCESS: &[&str] = &["core/", "services/", "driver/"];
+
 /// The first names of the paths that follow a `crate::` or `super::` prefix: one name, or each item of a `{...}`
 /// group.
 fn first_names(rest: &str) -> Vec<&str> {
-    let Some(group) = rest.strip_prefix('{') else { return vec![ident_at(rest)] };
+    items(rest).into_iter().map(ident_at).collect()
+}
+
+/// The paths that follow a prefix, each from its start: the one path, or each item of a `{...}` group.
+fn items(rest: &str) -> Vec<&str> {
+    let Some(group) = rest.strip_prefix('{') else { return vec![rest] };
     let mut names = Vec::new();
     let (mut depth, mut item_start) = (0usize, true);
     for (i, c) in group.char_indices() {
@@ -75,7 +92,7 @@ fn first_names(rest: &str) -> Vec<&str> {
             '}' => depth -= 1,
             ',' if depth == 0 => item_start = true,
             c if item_start && !c.is_whitespace() => {
-                names.push(ident_at(&group[i..]));
+                names.push(&group[i..]);
                 item_start = false;
             }
             _ => {}
@@ -113,9 +130,10 @@ fn violations(rel: &str, source: &str) -> Vec<String> {
         }
         let line = code[..found].matches('\n').count() + 1;
         let rest = &code[found..];
-        // The top-level module each path lands in.
-        let targets: Vec<String> = if let Some(rest) = rest.strip_prefix("crate::") {
-            first_names(rest).into_iter().map(String::from).collect()
+        // The paths from the crate root, each from its start; or, through `super::` inside a module, the top-level
+        // module it lands in.
+        let roots: Vec<&str> = if let Some(rest) = rest.strip_prefix("crate::") {
+            items(rest)
         } else if rest.starts_with("super::") {
             let mut rest = rest;
             let mut base = here.clone();
@@ -126,23 +144,29 @@ fn violations(rel: &str, source: &str) -> Vec<String> {
                 rest = r;
             }
             match base.first() {
-                Some(top) => vec![top.to_string()],
-                None => first_names(rest).into_iter().map(String::from).collect(),
+                Some(top) => vec![top],
+                None => items(rest),
             }
         } else {
             continue;
         };
-        for target in targets {
-            let allowed = match (from, module_layer(&target)) {
+        for root in roots {
+            let target = ident_at(root);
+            if NO_ACCESS.iter().any(|dir| rel.starts_with(dir)) && names_under(root, "base").contains(&"access") {
+                out.push(format!("src/{rel}:{line}: a feature imports `base::access`"));
+            }
+            let allowed = match (from, module_layer(target)) {
                 (_, None) => false,
-                // the driver is neutral: it reaches the platform through `base::platform`'s traits only
+                // the driver is neutral: it reaches the platform through `base::platform`'s traits only, and not
+                // through the composition module, which holds the adapters and calls `driver::run`
                 (_, Some(Layer::Adapter(_))) if rel.starts_with("driver/") => false,
+                _ if rel.starts_with("driver/") && target == "compose" => false,
                 (Layer::Adapter(own), Some(to)) => to == Layer::Ranked(1) || to == Layer::Adapter(own),
                 (Layer::Ranked(n), Some(Layer::Ranked(m))) => m <= n,
                 (Layer::Ranked(n), Some(Layer::Adapter(_))) => n == 4,
             };
             if !allowed {
-                let what = match module_layer(&target) {
+                let what = match module_layer(target) {
                     None => format!("`{target}` has no layer"),
                     Some(to) => format!("{from:?} imports `{target}` ({to:?})"),
                 };
@@ -215,6 +239,14 @@ fn features_name_no_access_or_target_os() {
         assert_eq!(found, vec![format!("src/{dir}sample.rs:2: names `target_os`")]);
         assert_eq!(platform_names(&format!("{dir}sample.rs"), "if a == Access::Ssh {}").len(), 1);
     }
+    // an import of `base::access` from `core/`, `services/` or `driver/` is refused too, aliased or in a group
+    assert_eq!(violations("core/sample.rs", "use crate::base::access::Access as A;").len(), 1);
+    assert_eq!(violations("services/sample.rs", "use crate::{base::{access::Os, text}, services::theme};").len(), 1);
+    assert_eq!(violations("driver/sample.rs", "fn f() { crate::base::access::detect(o, &f); }").len(), 1);
+    assert_eq!(violations("core/sample.rs", "use crate::base::{text, model::Item};"), Vec::<String>::new());
+    // `cli/` asks the composition module, and `base` holds the type
+    assert_eq!(violations("cli/sample.rs", "use crate::compose::{opener, watcher_available};"), Vec::<String>::new());
+    assert_eq!(violations("base/sample.rs", "use crate::base::access::Access;"), Vec::<String>::new());
     // what stays allowed: the composition module and the adapters, and a comment
     assert_eq!(platform_names("compose.rs", "match (Os::Mac, Access::Ssh) {}"), Vec::<String>::new());
     assert_eq!(platform_names("mac/sample.rs", "#[cfg(target_os = \"macos\")]"), Vec::<String>::new());
@@ -255,8 +287,11 @@ fn compose_is_an_entry_module_and_the_new_folders_are_adapters() {
     let fine = "use crate::{base::access::Access, services::state, mac::clipboard::Pasteboard, cdp::CdpWebView};";
     assert_eq!(violations("compose.rs", fine), Vec::<String>::new());
     assert_eq!(violations("cli/sample.rs", "use crate::compose::viewer;"), Vec::<String>::new());
-    // and the layers below it do not import it
+    // and the layers below it do not import it, nor does the driver: `compose` calls `driver::run` and holds the
+    // adapters, so an import from the driver would be a cycle and a way into them
     assert_eq!(violations("services/sample.rs", "use crate::compose::choose;").len(), 1);
+    assert_eq!(violations("driver/sample.rs", "use crate::compose::opener;").len(), 1);
+    assert_eq!(violations("driver/sample.rs", "fn f() { crate::compose::current(); }").len(), 1);
     // `cdp/`, `linux/` and `wsl/` import only `base` and their own folder, and the driver imports none of them
     for adapter in ["cdp", "linux", "wsl"] {
         assert_eq!(violations(&format!("{adapter}/sample.rs"), "use crate::services::state;").len(), 1, "{adapter}");

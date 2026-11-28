@@ -1,29 +1,32 @@
-//! The portable and unix adapters behind `base::platform`'s traits: the opener and its `$PEEK_OPEN`, the file lock
-//! and the herdr socket check.
+//! The portable and unix adapters behind `base::platform`'s traits: the command opener, the file lock and the herdr
+//! socket check; and the local time every `System` shares.
 use peek::base::platform::Opener;
 use peek::portable::opener::CommandOpener;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[test]
-fn opener_honours_peek_open() {
+fn opener_appends_the_target() {
     let dir = tempfile::tempdir().unwrap();
-    // `$PEEK_OPEN` is split on whitespace, so the fake's path has none (a temp dir's name has none either)
     let (simple, out) = (dir.path().join("fake_open.sh"), dir.path().join("opened.txt"));
     std::fs::write(&simple, format!("printf '%s|' \"$@\" > '{}'\n", out.display())).unwrap();
-    let opener = CommandOpener::new(Some(format!("sh {} --new-window", simple.display())));
-    assert_eq!(
-        opener.argv("https://example.com/a b"),
-        vec!["sh".to_string(), simple.display().to_string(), "--new-window".into(), "https://example.com/a b".into()]
-    );
+    let words = vec!["sh".to_string(), simple.display().to_string(), "--new-window".into()];
+    let opener = CommandOpener::new(words.clone());
+    // the target is one more argument, spaces and all
+    let mut expected = words;
+    expected.push("https://example.com/a b".into());
+    assert_eq!(opener.argv("https://example.com/a b"), expected);
     opener.open("https://example.com/a b").unwrap();
     // the opener waits for the command, as `peek link` did
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "--new-window|https://example.com/a b|");
-    // empty or unset: the system's opener
-    let system = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    for unset in [None, Some("  ".to_string())] {
-        assert_eq!(CommandOpener::new(unset).argv("/tmp/x.html"), vec![system.to_string(), "/tmp/x.html".into()]);
-    }
+    assert_eq!(CommandOpener::new(vec!["open".into()]).argv("/tmp/x.html"), ["open", "/tmp/x.html"]);
+}
+
+#[test]
+fn local_time_is_a_calendar_time() {
+    let t = peek::base::time::local_time();
+    assert!(t.year >= 2026 && (1..=12).contains(&t.month) && (1..=31).contains(&t.day), "{t:?}");
+    assert!(t.hour < 24 && t.minute < 60 && t.second < 61, "{t:?}");
 }
 
 #[cfg(unix)]

@@ -1,7 +1,8 @@
 //! The composition module's table (spec "The mapping"): for each `(Os, Access)` pair, which implementation each
 //! trait gets and which are absent.
 use peek::base::access::{Access, Os};
-use peek::compose::{choose, Choice, ClipKind, Engine, OpenerKind, SystemKind};
+use peek::compose::{choose, claude_tmp_root, Choice, ClipKind, Engine, OpenerKind, SystemKind};
+use std::path::PathBuf;
 
 const PAIRS: [(Os, Access); 8] = [
     (Os::Mac, Access::Local),
@@ -73,4 +74,12 @@ fn an_empty_peek_open_is_no_peek_open() {
     for (os, access) in PAIRS {
         assert_eq!(choose(os, access, Some("  ")), choose(os, access, None), "{os:?}/{access:?}");
     }
+}
+
+#[test]
+fn claude_tmp_root_by_os() {
+    // Claude Code keeps its per-uid temp folders under `/tmp` (`$CLAUDE_CODE_TMPDIR` aside); on macOS `/tmp` is a
+    // link to `/private/tmp`, and Claude names the folder by its real path
+    assert_eq!(claude_tmp_root(Os::Mac, 501), PathBuf::from("/private/tmp/claude-501"));
+    assert_eq!(claude_tmp_root(Os::Linux, 1000), PathBuf::from("/tmp/claude-1000"));
 }

@@ -103,7 +103,10 @@ pub struct LocalTime {
 
 pub trait System {
     fn values(&self) -> SystemValues;
-    fn local_time(&self) -> LocalTime;
+    /// The local time, the same on every Unix (`base::time`).
+    fn local_time(&self) -> LocalTime {
+        crate::base::time::local_time()
+    }
 }
 
 /// The terminal the viewer runs in. `read` blocks for up to its timeout, so it runs on an input thread.
@@ -178,10 +181,10 @@ pub trait FileWatch {
     fn watch(&self, path: &Path, on_change: Box<dyn Fn() + Send>) -> Box<dyn Any>;
 }
 
-/// Opens a web address or a file in the user's browser or default app.
+/// Opens a web address or a file in the user's browser or default app, or, where none can be reached, shows the
+/// address for the user to open on their own machine. The composition module picks which (`$PEEK_OPEN` first).
 pub trait Opener {
-    /// `$PEEK_OPEN` first (split on whitespace, the target appended), else the system's opener; waits for the
-    /// command (`open` and `xdg-open` hand the target over and exit).
+    /// Open `target`; a command opener waits for its command (`open` and `xdg-open` hand the target over and exit).
     fn open(&self, target: &str) -> io::Result<()>;
 }
 

@@ -1,7 +1,7 @@
-//! System values on macOS: the scale of the screen showing the terminal's window, the appearance, the double-click
-//! interval and the local time.
+//! System values on macOS: the scale of the screen showing the terminal's window, the appearance and the double-click
+//! interval. The local time is `System`'s default.
 use crate::base::geom;
-use crate::base::platform::{LocalTime, System, SystemValues};
+use crate::base::platform::{System, SystemValues};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::MainThreadMarker;
@@ -26,24 +26,6 @@ impl System for MacSystem {
         let dpr = terminal_scale(self.mtm).or_else(main).unwrap_or(2.0);
         let dark = NSApplication::sharedApplication(self.mtm).effectiveAppearance().name().to_string().contains("Dark");
         SystemValues { dpr, scales: screen_scales(self.mtm), dark, double_click_ms: NSEvent::doubleClickInterval() * 1000.0 }
-    }
-
-    fn local_time(&self) -> LocalTime {
-        // SAFETY: time(2) with no out pointer, and localtime_r(3) into a zeroed struct it fills.
-        let tm = unsafe {
-            let now = libc::time(std::ptr::null_mut());
-            let mut tm: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&now, &mut tm);
-            tm
-        };
-        LocalTime {
-            year: tm.tm_year + 1900,
-            month: (tm.tm_mon + 1) as u32,
-            day: tm.tm_mday as u32,
-            hour: tm.tm_hour as u32,
-            minute: tm.tm_min as u32,
-            second: tm.tm_sec as u32,
-        }
     }
 }
 

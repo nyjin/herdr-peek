@@ -185,7 +185,8 @@ struct FakeClipboard {
 
 impl FakeClipboard {
     fn new(id: u64, text: &str) -> Self {
-        FakeClipboard { id: Cell::new(id), text: RefCell::new(Some(text.into())), reads: Cell::new(0), peek: Cell::new(false) }
+        let text = RefCell::new(Some(text.into()));
+        FakeClipboard { id: Cell::new(id), text, reads: Cell::new(0), peek: Cell::new(false) }
     }
 
     fn copy(&self, text: &str) {
