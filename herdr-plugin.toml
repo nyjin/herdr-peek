@@ -2,7 +2,7 @@ id = "nyjin.peek"
 name = "peek"
 version = "0.6.1"
 min_herdr_version = "0.9.3"
-description = "Select a path, or Ctrl+click a GitHub PR address or a hyperlink, to read it, rendered by WebKit, in the pane beside it"
+description = "Select a path, or Ctrl+click a hyperlink, to read it, rendered by WebKit, in the pane beside it"
 platforms = ["macos"]
 
 # The viewer runs from the plugin root by absolute path: the pane's cwd is the source pane's folder.
@@ -103,6 +103,6 @@ action = "open-link"
 
 [[link_handlers]]
 id = "github-pr"
-title = "Open GitHub PR in peek"
+title = "Open GitHub PR in the browser"
 pattern = 'https://github\.com/[^/\s]+/[^/\s]+/pull/\d+'
 action = "open-link"

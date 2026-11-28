@@ -19,7 +19,7 @@ macOS에 들어 있는 WebKit이 화면 밖에서 페이지를 그리고, 그 �
 
 **링크를 Control + 클릭하기:** herdr는 **Control**을 누른 채 클릭할 때만 클릭을 플러그인에 넘깁니다. macOS에서도 마찬가지입니다. herdr가 받는 마우스 신호로는 Command와 그냥 클릭을 구별할 수 없기 때문입니다. 넘기는 대상도 두 가지뿐입니다.
 
-- 그냥 글자로 출력된 웹 주소(`http://`, `https://`): GitHub PR 주소는 peek에서, 그 밖의 주소(Jira, Confluence 포함)는 브라우저에서 열립니다.
+- 그냥 글자로 출력된 웹 주소(`http://`, `https://`): GitHub PR 주소를 포함해 모두(Jira, Confluence도) peek이 아니라 브라우저에서 열립니다.
 - 프로그램이 출력한 하이퍼링크(OSC 8): 주소가 무엇이든 넘깁니다. `file:///Users/me/a.md`, `docs/a.md`, `src/app.rs:42` 모두 됩니다.
 
 그냥 글자로 출력된 경로는 클릭할 수 없습니다. herdr가 그냥 글자에서는 경로를 찾지 않기 때문입니다([herdr discussion #609](https://github.com/herdrdev/herdr/discussions/609)에 요청이 올라와 있습니다). 그런 경로는 선택해서 여세요. 클릭하려면 herdr의 마우스 캡처(`ui.mouse_capture`, 기본으로 켜져 있음)도 켜져 있어야 합니다.
@@ -29,7 +29,6 @@ macOS에 들어 있는 WebKit이 화면 밖에서 페이지를 그리고, 그 �
 | `.md`·`.markdown` 경로 | 렌더링한 마크다운(표, 체크리스트, 각주, 이미지). `v`로 원문 전환 |
 | 소스 경로(`.py` `.java` `.kt` `.ts` `.rs` …). 끝에 `:줄`이 있으면 그 줄로 이동해 표시 | 줄 번호가 붙은 문법 강조 소스 |
 | 이미지(`.png` `.jpg` `.gif` `.webp` `.svg`)나 `.html` 파일 | 이미지, 또는 자체 스타일을 그대로 적용한 페이지 |
-| GitHub PR `github.com/<o>/<r>/pull/<n>` | 제목, 상태, 설명, 댓글 |
 
 - 줄여 쓴 경로(`docs/a.md`, `…/deep/a.md`, `a.md`)는 네 곳에서 한꺼번에 찾습니다. pane의 작업 폴더, 세션 scratchpad, 세션 기록(transcript), git 저장소입니다. 하나면 바로 열고, 여럿이면 번호 목록을 보여 주고, 없으면 herdr 알림을 띄웁니다.
 - 뷰어는 선택하거나 클릭한 pane마다 하나이고, 포커스를 가져가지 않고 열립니다. 보고 있는 파일을 지켜보다가 Claude나 사용자가 저장하면 읽던 위치 그대로 다시 그립니다.
@@ -47,11 +46,11 @@ macOS에 들어 있는 WebKit이 화면 밖에서 페이지를 그리고, 그 �
 | `space` `b` PgDn PgUp | 한 화면 스크롤 |
 | `g` `G` | 처음, 끝 |
 | `/` | 찾기(위 설명) |
-| `r` | 다시 읽기(링크는 다시 받아 옴) |
+| `r` | 다시 읽기 |
 | `v` | 렌더링 ↔ 원문 |
 | `+` `-` `0` | 확대, 축소, 원래대로(50~200 %, 기억함) |
 | `s` | 지금 화면 스크린샷. 클립보드에도 복사하고, 저장한 경로를 아래쪽 토스트로 알려 줌 |
-| `o` | 브라우저로 열기(로컬 문서는 이미지까지 포함한 페이지로, 링크는 원래 주소로) |
+| `o` | 브라우저로 열기(문서를 이미지까지 포함한 페이지로) |
 | 링크 클릭 | 버튼을 뗄 때: 로컬 파일은 여기서 열고, 웹 주소는 브라우저로, `#앵커`는 그 위치로 스크롤 |
 | `h` Backspace | 뒤로 |
 | `q` | 뷰어 닫기 |
@@ -76,15 +75,14 @@ command = "nyjin.peek:toggle-view"
 
 페이지는 터미널의 색을 씁니다. 배경, 글자, 링크, 찾기 표시, 그리고 소스 강조도 터미널의 16색으로 칠합니다(peek이 터미널에 묻고, herdr가 바깥 터미널의 색으로 답합니다). Ghostty에서는 코드와 소스 글자에 Ghostty의 `font-family`를 쓰고, 본문은 peek의 글꼴을 그대로 씁니다. 둘 다 뷰어가 뜰 때와 `r`(Reload)을 누를 때 읽습니다. 터미널 테마나 시스템 외관을 바꾼 뒤에는 `r`을 누르세요. 터미널이 답하지 않으면 Catppuccin Mocha나 Latte를 씁니다.
 
-## GitHub 토큰
+## 이전 버전에서
 
-PR은 GitHub API로 받아 오기 때문에 토큰을 한 번 등록해야 합니다. 토큰은 macOS 키체인(서비스 이름 `peek`)에 저장됩니다.
+0.6.x까지 peek은 GitHub PR을 GitHub API로 받아 뷰어에 보여 주었습니다. 그러려면 토큰(`peek auth github`)이 필요했고, 받아 온 페이지는 캐시에 남겼습니다. 이제 PR 주소도 다른 웹 주소처럼 브라우저에서 열리고 `peek auth`는 없어졌습니다. peek은 토큰과 캐시를 더 이상 읽거나 쓰지 않습니다. 이전 버전이 남긴 것은 직접 지우세요.
 
 ```sh
-peek auth github   # GitHub 토큰(공개 저장소도 필요합니다)
+security delete-generic-password -s peek   # macOS 키체인의 토큰
+rm -rf ~/.cache/peek/links                 # 받아 온 페이지
 ```
-
-플러그인의 바이너리로 실행합니다: `<플러그인 폴더>/bin/peek auth github`. 토큰이 없으면 뷰어가 실행할 명령을 알려 줍니다. 실행한 뒤 `r`을 누르세요.
 
 ## 파일이 놓이는 곳
 
@@ -95,7 +93,6 @@ peek auth github   # GitHub 토큰(공개 저장소도 필요합니다)
   pages/                                  뷰어가 불러오는 페이지
   viewer.log                              마지막 뷰어 실행의 시간 기록과 오류
 ~/.local/state/peek/                      뷰어마다 보여 줄 것, 확대 배율, 선택해서 열기 설정, watch.log
-~/.cache/peek/links/                      받아 온 PR 페이지
 ```
 
 `/tmp`는 재시작할 때 비워질 수 있습니다. 남겨 둘 스크린샷은 다른 곳으로 옮기세요.
@@ -117,7 +114,7 @@ peek은 2026-11-17까지 [nyjin/herdr-skills](https://github.com/nyjin/herdr-ski
 
 ## 구성
 
-- `src/`: 계층으로 나뉜 크레이트 하나입니다. 각 계층은 자기 계층과 그 아래 계층만 가져다 씁니다(`tests/layers.rs`가 검사). `base/`(데이터 타입, 순수 함수, 플랫폼 트레이트), `services/`(페이지, 테마, 페이지 스크립트, PR 받아 오기, 경로 찾기, 선택해서 열기, 상태, herdr 호출), `core/`(뷰어의 상태와 규칙, 플랫폼 없이 테스트됨), 그리고 진입점인 `main.rs`, `cli/`, `driver/`(뷰어의 루프)가 있습니다. 어댑터가 플랫폼 트레이트를 구현합니다. `unix/`(터미널, 공유 메모리, 잠금)와 `portable/`(파일 감시, 브라우저로 열기)은 어디서나 빌드·테스트되고, `mac/`(WebKit 뷰, 메인 루프, 키체인, 클립보드)은 macOS가 필요합니다.
+- `src/`: 계층으로 나뉜 크레이트 하나입니다. 각 계층은 자기 계층과 그 아래 계층만 가져다 씁니다(`tests/layers.rs`가 검사). `base/`(데이터 타입, 순수 함수, 플랫폼 트레이트), `services/`(페이지, 테마, 페이지 스크립트, 경로 찾기, 선택해서 열기, 상태, herdr 호출), `core/`(뷰어의 상태와 규칙, 플랫폼 없이 테스트됨), 그리고 진입점인 `main.rs`, `cli/`, `driver/`(뷰어의 루프)가 있습니다. 어댑터가 플랫폼 트레이트를 구현합니다. `unix/`(터미널, 공유 메모리, 잠금)와 `portable/`(파일 감시, 브라우저로 열기)은 어디서나 빌드·테스트되고, `mac/`(WebKit 뷰, 메인 루프, 클립보드)은 macOS가 필요합니다.
 - `bin/peek`: 이 체크아웃에서 빌드한 바이너리를 실행합니다.
 - 릴리스: `.releaserc.json`, `.github/workflows/release.yml`, `scripts/set-version.sh`(`CLAUDE.md`의 "Releases").
 - `tests/`: `cargo test`. 저장소가 `*.ko.md`와 테스트 밖에서 영어인지도 검사합니다.

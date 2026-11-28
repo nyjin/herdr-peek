@@ -8,8 +8,8 @@
 ## Purpose
 
 A click on a path or link in a Claude Code pane shows it, rendered like a web page, in the pane to the right of that
-Claude pane: markdown, source code, images, HTML, and GitHub PR content (Jira and Confluence too until 2026-11-18:
-"Jira and Confluence removed" below). Nothing has to be installed besides the plugin itself (the old version needed glow, bat, acli, jira-cli, cme and gh).
+Claude pane: markdown, source code, images and HTML (GitHub PR, Jira and Confluence content too until 2026-11-18 and
+2026-11-28: "Jira and Confluence removed" and "PR links in the browser" below). Nothing has to be installed besides the plugin itself (the old version needed glow, bat, acli, jira-cli, cme and gh).
 
 ## User decisions (2026-11-15)
 
@@ -24,8 +24,9 @@ Claude pane: markdown, source code, images, HTML, and GitHub PR content (Jira an
 - A changed file is redrawn automatically (file change events, not polling).
 - Links inside a rendered page: a local file opens in peek (with back); a web address opens in the default browser.
 - File types: markdown, source, images, SVG and HTML. PDF only if it renders well (left out of 0.5.0).
-- Jira, Confluence and GitHub PR content is fetched through each service's API with a token that the user registers
-  with `peek auth`, and shown in the pane. (Jira and Confluence were removed on 2026-11-18.)
+- Jira, Confluence and GitHub PR content was fetched through each service's API with a token that the user registered
+  with `peek auth`, and shown in the pane. (Jira and Confluence were removed on 2026-11-18, GitHub PRs on 2026-11-28:
+  their addresses open in the browser.)
 - Screenshots go under `/tmp` (layout below).
 - Theme follows the system (dark/light); the page's font size follows the terminal's; zoom 50-200 % in 10 % steps,
   remembered. (Since 2026-11-18 the colours are the terminal's and the code font Ghostty's:
@@ -49,7 +50,7 @@ Stays: one viewer per Claude pane, opened with `herdr plugin pane open --placeme
 - macOS (WebKit through objc2). herdr ≥ 0.9.3 (`link_handlers`, `plugin pane open --env`; standard Kitty graphics
   in panes since 0.9.2). Kitty graphics are on by default in herdr 0.9.5 (`[terminal] kitty_graphics`).
 - A terminal with Kitty graphics outside herdr (Ghostty).
-- No other tool. A GitHub token is needed only for PR links.
+- No other tool.
 
 ## Binary and plugin layout
 
@@ -63,8 +64,7 @@ herdr-peek/                (repository root)
 ```
 
 Subcommands: `peek link` (link handler action), `peek action <name>` (herdr actions: toggle, reload, find, zoom-in,
-zoom-out, zoom-reset, screenshot, browser, back; and select-to-open, the switch), `peek viewer` (the pane), `peek auth
-github` (token registration); since 0.6.0 `peek watch [--spawn]` (the select-to-open watcher, or start it detached)
+zoom-out, zoom-reset, screenshot, browser, back; and select-to-open, the switch), `peek viewer` (the pane); since 0.6.0 `peek watch [--spawn]` (the select-to-open watcher, or start it detached)
 and `peek select <text>` (one selection through select to open, as the watcher would; for tests and by hand).
 
 The crate is in layers, each importing only its own layer or lower ones; `tests/layers.rs` fails on any import
@@ -73,11 +73,11 @@ tests on Linux; CI runs `cargo test` on Ubuntu and macOS.
 
 | Layer | Folder | Modules |
 |---|---|---|
-| 1 base | `base/` | `model` (the state file's items and mode, a clicked string classified as a PR or a path with `:line`, actions, the find query), `geom` (`Viewport`: rows, tiles and CSS px at the page zoom, a cell's centre), `input` (keys, SGR cell mouse reports, Kitty replies and OSC answers parsed; `Gestures`), `text` (terminal widths, cutting, the status row's text), `ansi` (Kitty graphics commands, mouse modes, the caret, the colour query, entering and leaving the terminal), `color`, `fsutil`, `proc`, `platform` (the traits an adapter implements) |
-| 2 services | `services/` | `resolve` (clicked text to candidates, rules below), `select` (select to open), `state` (state files, viewer bookkeeping, the zoom preference, the `/tmp` layout), `herdr` (the herdr CLI), `page` (page HTML: template, theme, CSP), `script` (peek's own page scripts), `theme` (the terminal's colours and Ghostty's font), `fetch` (GitHub REST calls, the link cache), `filekind`, `overlay` (the selection's strips), `widgets` (row 1 and the toast) |
+| 1 base | `base/` | `model` (the state file's items and mode, a clicked string classified as a path or web address with `:line`, actions, the find query), `geom` (`Viewport`: rows, tiles and CSS px at the page zoom, a cell's centre), `input` (keys, SGR cell mouse reports, Kitty replies and OSC answers parsed; `Gestures`), `text` (terminal widths, cutting, the status row's text), `ansi` (Kitty graphics commands, mouse modes, the caret, the colour query, entering and leaving the terminal), `color`, `fsutil`, `proc`, `platform` (the traits an adapter implements) |
+| 2 services | `services/` | `resolve` (clicked text to candidates, rules below), `select` (select to open), `state` (state files, viewer bookkeeping, the zoom preference, the `/tmp` layout), `herdr` (the herdr CLI), `page` (page HTML: template, theme, CSP), `script` (peek's own page scripts), `theme` (the terminal's colours and Ghostty's font), `filekind`, `overlay` (the selection's strips), `widgets` (row 1 and the toast) |
 | 3 core | `core/` | the viewer's state and rules, with no platform call, global or clock: `Viewer` and its one entry `handle(Event, now) -> Vec<Effect>`; the sub-states (`document`, `tiles`, `lock`, `pointer`, `selection`, `last_row`, `row1`, `theme_state`, `history`, `choices`); the handlers by concern in `ext/` (`document`, `draw`, `relayout`, `screenshot`, `theme_ask`, `choices`, `find`, `jobs`, `hover`, `selection`, `links`) |
-| 4 entry | `main.rs`, `cli/`, `driver/` | `main.rs` (the subcommands; on macOS it puts the platform together), `cli/link` (`peek link`, `peek action`, one selection), `cli/watch` (the select-to-open watcher), `cli/auth`, `driver` (`peek viewer`: the main loop, its threads and the core's effects, through the traits only) |
-| adapters | `unix/`, `portable/`, `mac/` | each implements `base::platform`'s traits and imports only `base`. `unix/`: the terminal (`tty`: size, raw mode, resize and signals), shared memory for tiles (`shm`), locks, the herdr socket check. `portable/`: file change events on `notify` (`watch`), the opener (`$PEEK_OPEN`, `open` or `xdg-open`). `mac/` (macOS only): the hidden `WKWebView` (`webview`), the main loop, system values, the pasteboard, the Keychain |
+| 4 entry | `main.rs`, `cli/`, `driver/` | `main.rs` (the subcommands; on macOS it puts the platform together), `cli/link` (`peek link`, `peek action`, one selection), `cli/watch` (the select-to-open watcher), `driver` (`peek viewer`: the main loop, its threads and the core's effects, through the traits only) |
+| adapters | `unix/`, `portable/`, `mac/` | each implements `base::platform`'s traits and imports only `base`. `unix/`: the terminal (`tty`: size, raw mode, resize and signals), shared memory for tiles (`shm`), locks, the herdr socket check. `portable/`: file change events on `notify` (`watch`), the opener (`$PEEK_OPEN`, `open` or `xdg-open`). `mac/` (macOS only): the hidden `WKWebView` (`webview`), the main loop, system values, the pasteboard |
 
 Sections written before 2026-11-22 name the modules as they were then: `target` is now in `base::model`; `kitty` in
 `base::ansi`, `core::tiles` and `unix::shm`; `term` in `base::input`, `unix::tty` and `services::widgets`; `gesture`
@@ -90,8 +90,9 @@ the binary is built in the checkout with `cargo build --release`.
 ## Flow
 
 1. A click matches a link handler → herdr runs `peek link` with `HERDR_PLUGIN_CLICKED_URL` and `HERDR_PANE_ID`.
-2. `peek link` classifies the text, resolves a path (below) or keeps the URL, writes the state file and opens the
-   viewer pane if the source pane has none. Focus stays on Claude.
+2. `peek link` classifies the text. A web address (a GitHub PR among them) goes to the opener and nothing else happens.
+   A path is resolved (below) and written to the state file, and the viewer pane opens if the source pane has none.
+   Focus stays on Claude.
 3. The viewer sees the state change, shows `Loading <name> ...` as terminal text, builds the page, loads it in the
    hidden WebKit view, captures and shows it. A scroll key pressed before the page is ready is undone: the load puts
    the view where the page opens (its line, or the position a reload or Back keeps). Clicks and hovers on a page still
@@ -101,11 +102,11 @@ Inside the viewer (since 2026-11-22): `driver::run` starts the core (`core::View
 happens is an `Event`: the start, terminal input (with the time it was read), a new pane size, a new state, a file
 change, and every answer the platform gives back. The driver hands each to `Viewer::handle` with the time it handles
 it, and runs the `Effect`s that come back in order, through the platform traits: write to the terminal, load a page,
-run a script, snapshot, transmit or free a tile, set a timer, copy, open, fetch, read the fonts, measure the pane,
+run a script, snapshot, transmit or free a tile, set a timer, copy, open, read the fonts, measure the pane,
 write a log line, follow a file, quit. A script's or snapshot's answer and a timer come back carrying the `Reply` or
 `Timer` the effect named, with the epoch it belongs to (the page load, the tile layout, the lock hold, the toast, the
 open, the colour query), and the core drops what is stale. Only the input thread, the state thread (the state file
-every 30 ms), the fetch and font threads, the opener and the file watch run off the main loop, and they only post
+every 30 ms), the font thread, the opener and the file watch run off the main loop, and they only post
 events to it (the opener posts nothing).
 
 ### Path resolution (on a link click; unchanged from the 2026-11-13 design)
@@ -127,16 +128,16 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
    takes the shown page's place, as loading does: nothing draws, scrolls or follows that file's changes until another
    page opens: a number, or `r`, `v` or `h`, which do what they would have done without the list. Nothing the pointer
    did on the page stands: its waiting scripts, the status row and the selection (the selection since 2026-11-21,
-   behaviour decision 7 of the layered-core design). Showing the list ends what was under way for the old page: a fetch,
-   a load, a start-up retry or a relayout that finishes later leaves the list alone, and no relayout starts while it
+   behaviour decision 7 of the layered-core design). Showing the list ends what was under way for the old page: a load,
+   a start-up retry or a relayout that finishes later leaves the list alone, and no relayout starts while it
    stands: one that was waiting applies only its size and zoom, for the next page, and `+`, `-` and `0` under the list
    do nothing, as on main. Since 2026-11-21 (decision 8); before, any of them could draw the old page over the list. Of
-   two opens still waiting (for the cell size or the terminal's colours, each for its fetch, or a reload for the
+   two opens still waiting (for the cell size or the terminal's colours, or a reload for the
    colours), the one asked for last wins. A relayout that a page load overtakes is dropped, as the load lays the page
    out again; the size and zoom it applied stay. A ready poll or a late-image watch for a page that went stops (since
    2026-11-22; before, a poll for a page replaced could write its "did not finish loading" over the newer page). Every
-   way a page opens ends the list, `r` on a link page included (decision 9; before, that reload left the list's digits
-   active and the page's pointer scripts blocked).
+   way a page opens ends the list (decision 9; before, a reload of a link page left the list's digits active and the
+   page's pointer scripts blocked; link pages are gone since 2026-11-28).
 
 ## The page
 
@@ -395,25 +396,24 @@ draws one row shorter while the toast stands. No herdr notification (user reques
 ## Open in browser
 
 A local document: write its page with absolute `file://` references to `browser/` and hand it to the opener
-(`$PEEK_OPEN`, else `open`; the opener since 2026-11-21, behaviour decision 4 of the layered-core design). A PR view:
-open the original URL the same way.
+(`$PEEK_OPEN`, else `open`; the opener since 2026-11-21, behaviour decision 4 of the layered-core design). 
 
 ## File changes
 
 Subscribe to file change events (`notify`: FSEvents on macOS, inotify on Linux) for the shown file's folder; react to
 the file (writes, atomic renames). Debounce 300 ms; reload and keep the reading position.
 
-## GitHub PR
+## PR links in the browser (2026-11-28)
 
-| Link | Call | Page |
-|---|---|---|
-| `https://github.com/<o>/<r>/pull/<n>` | `GET /repos/<o>/<r>/pulls/<n>`, issue and review comments, `Accept: application/vnd.github.html+json` | title, state, `body_html`, comments |
-
-- Token: `peek auth github` (token, Bearer), stored in the macOS Keychain. peek does not read other tools'
-  credentials.
-- Fetched pages are cached in `~/.cache/peek/links/` with the fetch time; `r` fetches again. The folder is the
-  user's only (0700), set again with each stored page, so one an older peek made with the default mode closes too.
-- Failures show a page with the cause and the fix: no token (`peek auth ...`), 401/403, 404, timeout.
+Design: `2026-11-28-peek-pr-links-in-browser-design.md`; plan: `docs/superpowers/plans/2026-11-28-peek-pr-links-in-browser.md`.
+GitHub PR addresses were fetched through the GitHub API and shown in the viewer (title, state, description and
+comments; a token from `peek auth github` in the macOS Keychain; fetched pages cached in `~/.cache/peek/links/`).
+Since 2026-11-28 a PR address is a web address like any other: `peek link` hands it to the opener and no viewer pane
+opens. Removed with it: `services/fetch/`, `Target::GithubPr`, `Fetched`, `Item.url`, the core's `Effect::Fetch`,
+`Event::Fetched` and link reload, `peek auth`, `TokenStore` with the Keychain adapter, and the `ureq`,
+`security-framework` and `tiny_http` dependencies. A state file an older peek wrote, with an item that has a web
+address and no path, shows "Nothing to show". The token and the cache an earlier version left are removed by hand
+(the README says how).
 
 ## Tests
 
@@ -546,8 +546,7 @@ Differences from the design above:
 - HTML files get `script-src 'none'; object-src 'none'` instead of the page CSP, so their own stylesheets, images and
   fonts load; scripts stay off (also in the browser copy).
 - Markdown headings get GitHub-style ids (`#the-end`), so in-page links work.
-- Jira comments come from a second call (`/rest/api/3/issue/<KEY>/comment?expand=renderedBody`), paged; GitHub
-  comments are paged too. GitHub needs a token for public repositories as well.
+- Jira comments come from a second call (`/rest/api/3/issue/<KEY>/comment?expand=renderedBody`), paged.
 - Images on the same Atlassian site are downloaded with the token, attachments or not.
 - The first page waits for the pane's pixel size (herdr reports it a moment after the pane starts); the page's font
   size is the cell height in CSS px / 1.35.
@@ -659,6 +658,6 @@ adapters behind traits.
 - The core has no platform call, global or clock, so the viewer's rules have unit tests ("Tests"). Each change to the
   viewer's wiring was also run in a pty against the commit before; Checkpoint A, a scripted run in a herdr tab, is in
   `evals/results.md`.
-- Everything but `mac/` builds and tests on Linux (`scripts/test-linux.sh`). On Linux `peek viewer`, `peek watch` and
-  `peek auth` still say they need macOS: a Linux viewer needs a web view, a main loop, system values, a clipboard and
-  a token store behind the same traits, and `main.rs` putting them together with the Unix and portable adapters.
+- Everything but `mac/` builds and tests on Linux (`scripts/test-linux.sh`). On Linux `peek viewer` and `peek watch`
+  still say they need macOS: a Linux viewer needs a web view, a main loop, system values and a clipboard behind the
+  same traits, and `main.rs` putting them together with the Unix and portable adapters.

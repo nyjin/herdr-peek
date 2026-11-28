@@ -26,7 +26,7 @@ engine and shown in the pane beside it with Kitty graphics. Targets, from the la
    - It follows that the Linux tests pass before the release is made. Today nothing tests Linux on a push to main.
 2. **The traits assume nothing only a native desktop has** (layered-core design):
    - no clipboard change counter (a WSL adapter compares contents or watches the Windows clipboard);
-   - no running keyring (the PR links work removes the token store, so this need goes away);
+   - no running keyring (the token store is gone since 2026-11-28, so this need is gone);
    - `open` may not reach the user's browser (in WSL, `wslview` or `explorer.exe` through `$PEEK_OPEN` or an
      adapter).
 3. **Snapshots take a rectangle inside the view's frame.** An engine that cannot snapshot a rectangle crops the
@@ -49,7 +49,7 @@ engine and shown in the pane beside it with Kitty graphics. Targets, from the la
   - `Clipboard`: change detection, text, copy text, copy PNG.
 
   `Tty`, `ImageTransport` (`src/unix/`), `FileWatch` and `Opener` (`src/portable/`) already build on Linux.
-  `TokenStore` goes away with the PR links work.
+  `TokenStore` is gone (since 2026-11-28).
 - **macOS-specific sources of values:**
   - the screen scales come from NSScreen;
   - Ghostty's font families and font size come from `ghostty +show-config`, read only when `GHOSTTY_BIN_DIR` is set

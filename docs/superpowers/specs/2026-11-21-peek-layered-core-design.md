@@ -216,7 +216,7 @@ These are plain modules with functions, not a plugin trait: there is one viewer 
 | `MainLoop` | `post(f)`, `after(ms, f)`, `run()` | dispatch2 + NSApplication | GLib / own loop |
 | `System` | `dpr()`, `dark()`, `double_click_ms()` | AppKit | config or defaults |
 | `Clipboard` | read side (exists) + `copy_text`, `copy_png` | NSPasteboard | per platform |
-| `TokenStore` | `get`, `set` (exists) | Keychain | Secret Service |
+| `TokenStore` | `get`, `set` (exists); gone since 2026-11-28, when PR links went to the browser | Keychain | Secret Service |
 | `FileWatch` | `watch(path, on_change) -> guard` | `notify` (portable/) | same |
 | `Opener` | `open(url_or_path)` honouring `$PEEK_OPEN` (D21) | `open` | `xdg-open` |
 | `Tty` | raw-mode guard, no-echo guard (D28), size, resize events, read with timeout | unix/ | unix/ on Linux |
@@ -226,7 +226,7 @@ The later Linux project includes WSL2 as a target: herdr and peek run in WSL, sh
 traits must not assume anything only a native desktop has:
 
 - a clipboard change counter (a WSL adapter compares contents or watches the Windows clipboard);
-- a running keyring (a WSL adapter needs a fallback);
+- a running keyring (a WSL adapter needs a fallback; since 2026-11-28 the token store is gone, so this need is too);
 - that `open` reaches the user's browser (in WSL, `wslview` or `explorer.exe` through `$PEEK_OPEN` or an adapter).
 
 The web view's snapshot must not assume a rectangle API. WebKitGTK can only snapshot the visible area or the

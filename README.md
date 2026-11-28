@@ -19,7 +19,7 @@ macOS's own WebKit renders the page out of sight, and the picture is shown in th
 
 **Ctrl+click a link.** herdr passes a click to a plugin only while you hold **Control** (on macOS too: the mouse reports herdr gets cannot tell Command from a plain click), and only on two kinds of text:
 
-- a web address (`http://`, `https://`) printed as plain text: GitHub PR addresses open in peek, other addresses (Jira and Confluence among them) in the browser;
+- a web address (`http://`, `https://`) printed as plain text opens in the browser (GitHub PR addresses, Jira and Confluence among them), not in peek;
 - a hyperlink (OSC 8) that a program printed, whatever its target: `file:///Users/me/a.md`, `docs/a.md`, `src/app.rs:42`.
 
 A path printed as plain text is not clickable, because herdr does not look for paths in plain text (requested in [herdr discussion #609](https://github.com/herdrdev/herdr/discussions/609)); select it instead. Clicks also need herdr's mouse capture (`ui.mouse_capture`, on by default).
@@ -29,7 +29,6 @@ A path printed as plain text is not clickable, because herdr does not look for p
 | a `.md` / `.markdown` path | rendered markdown (tables, task lists, footnotes, images); `v` switches to the source |
 | a source path (`.py` `.java` `.kt` `.ts` `.rs` …); a trailing `:line` jumps to and marks that line | highlighted source with line numbers |
 | an image (`.png` `.jpg` `.gif` `.webp` `.svg`) or an `.html` file | the image, or the page with its own styles |
-| GitHub PR `github.com/<o>/<r>/pull/<n>` | title, state, description and comments |
 
 - A shortened path (`docs/a.md`, `…/deep/a.md`, `a.md`) is looked up in four places at once: the pane's working folder, the session scratchpad, the session transcript and the git checkout. One candidate opens directly; several show a numbered list; none gives a herdr notification.
 - There is one viewer per pane you select or click in, opened without taking focus. It follows the shown file: when Claude (or you) saves it, the page is redrawn where you were reading.
@@ -47,11 +46,11 @@ The top row of the viewer is a bar: the document's name, then `⟳ Reload`, `⌕
 | `space` `b` PgDn PgUp | scroll a screen |
 | `g` `G` | top, bottom |
 | `/` | find (above) |
-| `r` | reload (fetches a link again) |
+| `r` | reload |
 | `v` | rendered ↔ source |
 | `+` `-` `0` | zoom in, out, reset (50-200 %, remembered) |
 | `s` | screenshot of the screen, also copied to the clipboard; a toast at the bottom says where it was saved |
-| `o` | open in the browser (a local document as a page with its images; a link at its address) |
+| `o` | open in the browser (the document as a page with its images) |
 | a click on a link | on release: a local file opens here, a web address in the browser, `#anchor` scrolls |
 | `h` Backspace | back |
 | `q` | close the viewer |
@@ -76,15 +75,14 @@ command = "nyjin.peek:toggle-view"
 
 Pages take the terminal's colours: background, text, links and find marks, and source highlighting in its 16 colours (peek asks the terminal; herdr answers with the outer terminal's). Under Ghostty, code and source text use Ghostty's `font-family`; body text keeps peek's font. Both are read when the viewer starts and when you press `r` (Reload): after changing the terminal's theme or the system appearance, press `r`. When the terminal does not answer, pages use Catppuccin Mocha or Latte.
 
-## GitHub token
+## From earlier versions
 
-PRs are fetched through the GitHub API, so peek needs a token once. It is kept in the macOS Keychain (service `peek`).
+Up to 0.6.x, peek fetched GitHub PRs through the GitHub API and showed them in the viewer; it needed a token (`peek auth github`) and kept fetched pages in a cache. PR addresses now open in the browser like any other web address, and `peek auth` is gone. peek no longer reads or writes the token or the cache; remove what an earlier version left:
 
 ```sh
-peek auth github   # a GitHub token (public repositories need one too)
+security delete-generic-password -s peek   # the token in the macOS Keychain
+rm -rf ~/.cache/peek/links                 # the fetched pages
 ```
-
-Run it with the plugin's binary: `<plugin folder>/bin/peek auth github`. Without a token the viewer shows the command to run; press `r` after running it.
 
 ## Where things go
 
@@ -95,7 +93,6 @@ Run it with the plugin's binary: `<plugin folder>/bin/peek auth github`. Without
   pages/                                  pages the viewer loads
   viewer.log                              timings and errors of the last viewer run
 ~/.local/state/peek/                      what each viewer shows, the zoom, the select-to-open switch, watch.log
-~/.cache/peek/links/                      fetched PR pages
 ```
 
 `/tmp` may be emptied on restart: copy screenshots you want to keep.
@@ -117,7 +114,7 @@ peek lived in [nyjin/herdr-skills](https://github.com/nyjin/herdr-skills) until 
 
 ## Layout
 
-- `src/`: one crate in layers, each importing only its own layer or lower ones (`tests/layers.rs` checks it): `base/` (data types, pure helpers, the platform traits), `services/` (pages, themes, page scripts, fetching PRs, path resolution, select to open, state, herdr calls), `core/` (the viewer's state and rules, tested without a platform), and the entry points `main.rs`, `cli/` and `driver/` (the viewer's loop). Adapters implement the platform traits: `unix/` (terminal, shared memory, locks) and `portable/` (file watch, opening in the browser) build and test anywhere, `mac/` (WebKit view, main loop, Keychain, clipboard) needs macOS.
+- `src/`: one crate in layers, each importing only its own layer or lower ones (`tests/layers.rs` checks it): `base/` (data types, pure helpers, the platform traits), `services/` (pages, themes, page scripts, path resolution, select to open, state, herdr calls), `core/` (the viewer's state and rules, tested without a platform), and the entry points `main.rs`, `cli/` and `driver/` (the viewer's loop). Adapters implement the platform traits: `unix/` (terminal, shared memory, locks) and `portable/` (file watch, opening in the browser) build and test anywhere, `mac/` (WebKit view, main loop, clipboard) needs macOS.
 - `bin/peek`: runs the binary built in this checkout.
 - Releases: `.releaserc.json`, `.github/workflows/release.yml` and `scripts/set-version.sh` (`CLAUDE.md`, "Releases").
 - `tests/`: `cargo test`, which also checks that the repository is English outside `*.ko.md` files and tests.
