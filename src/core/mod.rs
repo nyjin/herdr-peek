@@ -17,6 +17,7 @@ pub mod selection;
 pub mod theme_state;
 pub mod tiles;
 
+use crate::base::ansi;
 use crate::base::geom::{Geometry, Viewport};
 use crate::base::input::Input;
 use crate::base::model::{Fetched, Item, Mode, SelOp, ViewState};
@@ -97,7 +98,14 @@ impl Viewer {
             }
             Event::Input(Input::Key(k), t) => self.on_key(k, t, now_ms),
             Event::Input(Input::Mouse(m), t) => self.on_mouse(m, t, now_ms),
-            Event::Input(Input::Reply(r), _) => vec![Effect::Log(json!({"ev": "kitty-reply", "reply": r}), None)],
+            Event::Input(Input::Reply(r), _) => {
+                let missing = ansi::missing_image(&r);
+                let mut fx = vec![Effect::Log(json!({"ev": "kitty-reply", "reply": r}), None)];
+                if let Some(image) = missing {
+                    fx.extend(self.image_missing(image, now_ms));
+                }
+                fx
+            }
             Event::Input(Input::Osc(body), _) => self.on_osc(&body),
             Event::Input(Input::Attributes, _) => self.on_attributes(),
             Event::Resized => self.resized(now_ms),

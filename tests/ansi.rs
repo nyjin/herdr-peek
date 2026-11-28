@@ -13,7 +13,17 @@ fn transmit_shm_command() {
 #[test]
 fn place_command() {
     let p = Placement { image: 9, src_row: 2, rows: 4, row: 5 };
-    assert_eq!(place(&p, 300, 37), "\x1b[5;1H\x1b_Ga=p,i=9,p=1,x=0,y=74,w=300,h=148,C=1,q=2\x1b\\");
+    // errors come back (q=1): a tile the terminal no longer holds answers ENOENT
+    assert_eq!(place(&p, 300, 37), "\x1b[5;1H\x1b_Ga=p,i=9,p=1,x=0,y=74,w=300,h=148,C=1,q=1\x1b\\");
+}
+
+#[test]
+fn a_missing_image_reply_names_the_image() {
+    assert_eq!(missing_image("i=98316,p=1;ENOENT: image not found"), Some(98316));
+    assert_eq!(missing_image("i=7;ENOENT"), Some(7));
+    assert_eq!(missing_image("i=7;OK"), None);
+    assert_eq!(missing_image("i=7,p=1;ENOMEM: too big"), None);
+    assert_eq!(missing_image("garbage"), None);
 }
 
 #[test]

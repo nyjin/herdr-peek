@@ -17,6 +17,11 @@ pub struct Geometry {
 /// Above about 12 MiB per image herdr gets much slower (spike: 91 ms at 12 MB, 318 ms at 21.5 MB; 67 MB refused).
 pub const TILE_BUDGET: usize = 12 * 1024 * 1024;
 
+/// The bytes of images peek keeps in the terminal at once. Herdr's pane holds 64 MiB of Kitty images (0.9.0 to 0.9.5)
+/// and frees the oldest unplaced one to take a new one, without a word: a tile placed after that shows nothing (Ghostty
+/// 1.4.0 holds 320 MB per screen).
+pub const TERMINAL_BUDGET: usize = 64 * 1024 * 1024;
+
 /// Whole cell rows per tile within `budget` bytes of RGBA, at least 1.
 pub fn tile_rows(g: &Geometry, budget: usize) -> u32 {
     let row_bytes = (g.cols as usize * g.cell_w as usize * 4).max(1) * (g.cell_h as usize).max(1);
@@ -88,6 +93,11 @@ impl Viewport {
     /// Rows per tile (`TILE_BUDGET`).
     pub fn tile_rows(&self) -> u32 {
         tile_rows(&self.g, TILE_BUDGET)
+    }
+
+    /// A tile's bytes of RGBA in the terminal.
+    pub fn tile_bytes(&self) -> usize {
+        self.width_px() as usize * self.tile_rows() as usize * self.g.cell_h as usize * 4
     }
 
     /// The web view's width in points: the pane's width in device px over the device pixel ratio, whole.

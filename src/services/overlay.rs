@@ -114,6 +114,11 @@ impl Strips {
         out
     }
 
+    /// The bytes of the strips the terminal holds.
+    pub fn bytes(&self) -> usize {
+        self.sent.values().map(|((w, h), _)| *w as usize * *h as usize * 4).sum()
+    }
+
     /// Forget what was sent, after the terminal lost its images (a cleared screen, `delete_all`).
     pub fn forget(&mut self) {
         self.sent.clear();

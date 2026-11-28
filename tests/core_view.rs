@@ -5,7 +5,7 @@ mod common;
 
 use peek::base::ansi;
 use peek::base::geom::{Geometry, Viewport};
-use peek::base::input::Key;
+use peek::base::input::{Input, Key};
 use peek::base::model::{Action, FindQuery, Item, Mode, SelOp};
 use peek::core::ext::jobs::NUDGE_JS;
 use peek::core::history::Place;
@@ -14,7 +14,7 @@ use peek::core::lock::{Lock, RelayoutReq};
 use peek::core::pointer::Job;
 use peek::core::row1::{self, Row1};
 use peek::core::theme_state::AfterAsk;
-use peek::core::{AfterTile, Effect, Fallback, Measure, OpenAsk, Relayout, Reply, Timer, Viewer};
+use peek::core::{AfterTile, Effect, Event, Fallback, Measure, OpenAsk, Relayout, Reply, Timer, Viewer};
 use peek::services::script;
 
 const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
@@ -281,6 +281,53 @@ fn message_takes_the_page_area_and_forgets_the_tiles() {
     let expected = format!("{}\x1b[2;1H\x1b[J\x1b[3;3HLoading notes.md ...", ansi::delete_all());
     assert_eq!(fx, vec![Effect::Write(expected)]);
     assert!(v.tiles.ready.is_empty());
+}
+
+/// The tile probes (captures begun) among `fx`.
+fn probes(fx: &[Effect]) -> Vec<u64> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Eval(_, Reply::TileProbe { tile, .. }) => Some(*tile),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_tile_the_terminal_lost_is_captured_again_once_per_view() {
+    let mut v = shown();
+    let lost = |v: &Viewer, tile: u64| {
+        let id = peek::base::geom::image_id(v.tiles.generation, tile);
+        Event::Input(Input::Reply(format!("i={id},p=1;ENOENT: image not found")), 9.0)
+    };
+    // the terminal let go of tile 0 (it freed it for room): it is not ready, and the draw captures it again
+    let fx = v.handle(lost(&v, 0), 10.0);
+    assert!(!v.tiles.ready.contains(&0));
+    assert_eq!(probes(&fx), vec![0]);
+    assert!(fx.iter().any(|e| matches!(e, Effect::Log(line, _) if line["ev"] == "kitty-reply")));
+    // the capture came back, and the terminal lost it again at the same view: no capture loop
+    v.gate.release();
+    v.tiles.ready.insert(0);
+    let fx = v.handle(lost(&v, 0), 20.0);
+    assert!(probes(&fx).is_empty(), "{fx:?}");
+    // a new layout at the same view top may take it again
+    v.tiles.invalidate();
+    v.tiles.ready.insert(0);
+    assert_eq!(probes(&v.handle(lost(&v, 0), 25.0)), vec![0]);
+    v.gate.release();
+    // and so may another view top
+    v.vp.view_top = 3;
+    v.tiles.ready.insert(0);
+    assert_eq!(probes(&v.handle(lost(&v, 0), 30.0)), vec![0]);
+    // an image that is no tile of this layout (a selection strip, an old layout's tile) only logs
+    v.gate.release();
+    let before = v.tiles.ready.clone();
+    let old = peek::base::geom::image_id(v.tiles.generation + 7, 1);
+    for id in [5, old] {
+        let fx = v.handle(Event::Input(Input::Reply(format!("i={id},p=1;ENOENT: image not found")), 40.0), 40.0);
+        assert!(probes(&fx).is_empty(), "{fx:?}");
+    }
+    assert_eq!(v.tiles.ready, before);
 }
 
 #[test]

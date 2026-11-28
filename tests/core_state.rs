@@ -147,6 +147,48 @@ fn prefetch_evicts_far_tiles_and_takes_the_nearest_missing() {
     assert_eq!(tiles.prefetch(&vp, 39).capture, None);
 }
 
+/// Herdr's pane keeps 64 MiB of Kitty images (`KITTY_IMAGE_STORAGE_LIMIT_BYTES`, 0.9.0 to 0.9.5) and frees the
+/// oldest unplaced one, silently, to take a new one: tiles peek still counts as ready show as blank bands.
+const HERDR_PANE_IMAGES: usize = 64 * 1024 * 1024;
+
+/// The tiles ready after the draw and the idle prefetch at view row `top` have run to the end, as the viewer runs
+/// them: every capture they ask for is taken, and what they free is no longer ready. Fails when, at any capture, the
+/// tiles held would not fit in herdr's pane.
+fn settle(tiles: &mut Tiles, vp: &Viewport, rows: u32, tile_bytes: usize) {
+    loop {
+        let plan = tiles.plan(vp, rows, FIRST_ROW);
+        let Some(tile) = plan.capture else { break };
+        tiles.ready.insert(tile);
+        assert!(tiles.ready.len() * tile_bytes <= HERDR_PANE_IMAGES, "draw at {}: {:?}", vp.view_top, tiles.ready);
+    }
+    while let Some(tile) = tiles.prefetch(vp, rows).capture {
+        tiles.ready.insert(tile);
+        assert!(tiles.ready.len() * tile_bytes <= HERDR_PANE_IMAGES, "prefetch at {}: {:?}", vp.view_top, tiles.ready);
+    }
+}
+
+#[test]
+fn tiles_held_in_the_terminal_fit_in_herdrs_pane() {
+    // The blank band's run (2026-11-28): a 301 x 71 pane of 8 x 18 px cells at dpr 1, 72-row tiles of 12,483,072
+    // bytes (5 fit in 64 MiB), a 3.2 million px document; down 15 tiles, up 8, down again, 3 rows a wheel notch.
+    let g = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
+    let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None };
+    let t = vp.tile_rows() as u64;
+    assert_eq!(t, 72);
+    let tile_bytes = vp.width_px() as usize * t as usize * g.cell_h as usize * 4;
+    assert_eq!(tile_bytes, 12_483_072);
+    let rows = g.rows as u32 - 1;
+    let mut tiles = Tiles::default();
+    let tops = (0..=15 * t).step_by(3).chain((7 * t..15 * t).rev().step_by(3)).chain((7 * t..=19 * t).step_by(3));
+    for top in tops {
+        vp.view_top = top;
+        settle(&mut tiles, &vp, rows, tile_bytes);
+        // the view's tiles are all held
+        let shown = geom::layout(top, rows, t as u32, FIRST_ROW, tiles.generation);
+        assert!(shown.iter().all(|(tile, _)| tiles.ready.contains(tile)), "view at {top}: {:?}", tiles.ready);
+    }
+}
+
 #[test]
 fn lock_queues_relayouts_merging_them_latest_zoom_wins() {
     let mut gate = Gate::default();

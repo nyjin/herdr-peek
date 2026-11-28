@@ -24,13 +24,17 @@ impl Viewer {
         }
         self.vp.view_top = self.vp.view_top.min(self.vp.max_top(self.last.scroll_rows(&self.vp.g)));
         let (vp, rows) = (self.vp, self.view_rows());
+        self.tiles.reserved = self.sel.strips.bytes();
         let plan = self.tiles.plan(&vp, rows, FIRST_ROW);
         if let Some(tile) = plan.capture {
+            // the room for it goes first, whether or not it is captured now
+            let mut fx = self.free_tiles(&plan.evict);
             if !self.gate.try_take(Lock::Capture(tile)) {
                 self.tiles.dirty = true;
-                return Vec::new();
+                return fx;
             }
-            return self.capture(tile, AfterTile::Draw(t_key), now_ms);
+            fx.extend(self.capture(tile, AfterTile::Draw(t_key), now_ms));
+            return fx;
         }
         let mut s = String::new();
         for gone in &plan.unplace {
@@ -163,14 +167,29 @@ impl Viewer {
             return Vec::new();
         }
         let (vp, rows) = (self.vp, self.view_rows());
+        self.tiles.reserved = self.sel.strips.bytes();
         let plan = self.tiles.prefetch(&vp, rows);
-        let generation = self.tiles.generation;
-        let s: String = plan.evict.iter().map(|x| ansi::delete_image(geom::image_id(generation, *x))).collect();
-        let mut fx = if s.is_empty() { Vec::new() } else { vec![Effect::Write(s)] };
+        let mut fx = self.free_tiles(&plan.evict);
         if let Some(tile) = plan.capture.filter(|tile| self.gate.try_take(Lock::Capture(*tile))) {
             fx.extend(self.capture(tile, AfterTile::Prefetch, now_ms));
         }
         fx
+    }
+
+    /// The terminal frees `tiles` of this layout (no longer ready).
+    fn free_tiles(&self, tiles: &[u64]) -> Vec<Effect> {
+        let generation = self.tiles.generation;
+        let s: String = tiles.iter().map(|x| ansi::delete_image(geom::image_id(generation, *x))).collect();
+        if s.is_empty() { Vec::new() } else { vec![Effect::Write(s)] }
+    }
+
+    /// The terminal answered that it does not hold image `image` (a placement's `ENOENT`): a tile it lost is captured
+    /// again (`Tiles::lost`).
+    pub fn image_missing(&mut self, image: u32, now_ms: f64) -> Vec<Effect> {
+        if self.tiles.lost(image, self.vp.view_top) {
+            return self.draw(now_ms, now_ms);
+        }
+        Vec::new()
     }
 
     /// Scroll the view by `rows` (never past the top or the last view top), for the key or wheel read at `t_key`.

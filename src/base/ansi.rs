@@ -38,15 +38,26 @@ pub fn place_at(image: u32, row: u16, w: u32, h: u32, z: i32) -> String {
     format!("\x1b[{row};1H\x1b_Ga=p,i={image},p=1,x=0,y=0,w={w},h={h},z={z},C=1,q=2\x1b\\")
 }
 
-/// Show `p` at its row, full width, without moving the cursor. Placing the same image again moves it.
+/// Show `p` at its row, full width, without moving the cursor. Placing the same image again moves it. Errors are
+/// reported (`q=1`): an image the terminal no longer holds comes back as `ENOENT` (`missing_image`).
 pub fn place(p: &Placement, width_px: u32, cell_h: u32) -> String {
     format!(
-        "\x1b[{};1H\x1b_Ga=p,i={},p=1,x=0,y={},w={width_px},h={},C=1,q=2\x1b\\",
+        "\x1b[{};1H\x1b_Ga=p,i={},p=1,x=0,y={},w={width_px},h={},C=1,q=1\x1b\\",
         p.row,
         p.image,
         p.src_row * cell_h,
         p.rows * cell_h
     )
+}
+
+/// The image a Kitty reply (the body after `G`, as `i=9,p=1;ENOENT: image not found`) says the terminal does not
+/// hold, if it says that.
+pub fn missing_image(reply: &str) -> Option<u32> {
+    let (keys, message) = reply.split_once(';')?;
+    if !message.starts_with("ENOENT") {
+        return None;
+    }
+    keys.split(',').find_map(|kv| kv.strip_prefix("i=")?.parse().ok())
 }
 
 /// Remove an image's placements, keep its data.

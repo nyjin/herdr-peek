@@ -166,6 +166,14 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
   visible tile, each with a source rect inside its tile (a source rect past an image's end stretches the picture).
 - Scrolling moves placements only (measured 34-40 ms key-to-screen, the same as terminal text). Tiles around the view
   are captured ahead while idle; tiles far away are deleted (`a=d`).
+- The terminal holds a budget of images, not all of them (since 2026-11-28; before, a long document showed blank
+  bands). Herdr's pane keeps 64 MiB of Kitty images (0.9.0 to 0.9.5), five 12 MB tiles, and frees the oldest unplaced
+  one, silently, to take a new one; Ghostty 1.4.0 keeps 320 MB per screen. Peek kept up to eight tiles ready, so a
+  tile it placed later was gone and showed as the page background. Now the tiles held, with the selection's strips,
+  stay within 64 MiB (`geom::TERMINAL_BUDGET`): a capture for the view first frees the ready tiles farthest from it,
+  and the idle prefetch takes a tile only when one farther away can make room. Placements report errors (`q=1`): a
+  tile the terminal answers `ENOENT` for is captured again, once per tile and view position, so a terminal that cannot
+  hold the view does not loop.
 - Resize: re-measure (cells and pixels from `TIOCGWINSZ`), re-lay out, keep the reading position by the element at
   the top of the screen, drop and rebuild the tiles.
 - The device pixel ratio starts as the scale of the screen showing the terminal's window, then follows the pane's
