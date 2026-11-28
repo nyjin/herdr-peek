@@ -73,6 +73,7 @@ fn try_lock_is_exclusive_and_the_socket_check_needs_a_listener() {
 #[cfg(unix)]
 #[test]
 fn shm_stash_and_discard() {
+    // one test for every stash: each transport names its objects from 1, so two tests at once would collide
     use peek::base::platform::{ImageTransport, Payload};
     use peek::unix::shm::ShmTransport;
     use std::ffi::CString;
@@ -88,20 +89,16 @@ fn shm_stash_and_discard() {
     let Payload::Shm { name, w, h } = &payload else { panic!("a POSIX shm payload") };
     assert_eq!((*w, *h), (4, 2));
     assert!(name.starts_with(&format!("/pk{}_", std::process::id())), "{name}");
-    // the terminal would open it by name and read the pixels
+    // the terminal would open it by name and read the pixels: RGB, the fill's alpha dropped (w x h x 3 bytes)
+    let read = read_shm(name, 24);
+    let want: Vec<u8> = (0..8u8).flat_map(|px| [px * 4, px * 4 + 1, px * 4 + 2]).collect();
+    assert_eq!(read, want);
     let c = CString::new(name.as_str()).unwrap();
-    // SAFETY: open, map, read and unmap a 32-byte object this test made.
-    let read = unsafe {
-        let fd = libc::shm_open(c.as_ptr(), libc::O_RDONLY, 0);
-        assert!(fd >= 0, "the object exists");
-        let p = libc::mmap(std::ptr::null_mut(), 32, libc::PROT_READ, libc::MAP_SHARED, fd, 0);
-        libc::close(fd);
-        assert_ne!(p, libc::MAP_FAILED);
-        let bytes = std::slice::from_raw_parts(p as *const u8, 32).to_vec();
-        libc::munmap(p, 32);
-        bytes
-    };
-    assert_eq!(read, (0..32u8).collect::<Vec<_>>());
+    // CoreGraphics draws RGBA; what is stashed is the three colour bytes of each pixel
+    let packed = shm.stash(2, 1, &mut |buf: &mut [u8]| buf.copy_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255])).unwrap();
+    let Payload::Shm { name: packed_name, .. } = &packed else { panic!("a POSIX shm payload") };
+    assert_eq!(read_shm(packed_name, 6), vec![1, 2, 3, 4, 5, 6]);
+    shm.discard(&packed);
     // each stash has its own name
     let second = shm.stash(1, 1, &mut |_| {}).unwrap();
     assert_ne!(&second, &payload);
@@ -117,4 +114,22 @@ fn shm_stash_and_discard() {
     // SAFETY: shm_open of a name that should be gone.
     let gone = unsafe { libc::shm_open(c.as_ptr(), libc::O_RDONLY, 0) };
     assert!(gone < 0, "discard unlinks the object");
+}
+
+/// The first `len` bytes of the POSIX shared memory object `name`, as the terminal reads them.
+#[cfg(unix)]
+fn read_shm(name: &str, len: usize) -> Vec<u8> {
+    use std::ffi::CString;
+    let c = CString::new(name).unwrap();
+    // SAFETY: open, map, read and unmap an object the caller made, of at least `len` bytes.
+    unsafe {
+        let fd = libc::shm_open(c.as_ptr(), libc::O_RDONLY, 0);
+        assert!(fd >= 0, "the object exists");
+        let p = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd, 0);
+        libc::close(fd);
+        assert_ne!(p, libc::MAP_FAILED);
+        let bytes = std::slice::from_raw_parts(p as *const u8, len).to_vec();
+        libc::munmap(p, len);
+        bytes
+    }
 }

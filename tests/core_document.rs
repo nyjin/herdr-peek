@@ -196,19 +196,21 @@ fn load_draws_captures_and_transmits() {
 
 #[test]
 fn a_scroll_that_stops_short_moves_the_band_down() {
-    // tile 1's top is 873.33 CSS px; the view stops at 873: the band starts a third of a CSS px (half a point at
-    // 150 %) below the view's top, and the slack keeps the rest of the tile in view
+    // tile 1's top is 1160 CSS px (174-row tiles of 20 px at 3 px a CSS px, 6.67 CSS px a row); the view stops a third
+    // of a CSS px short: the band starts a third of a CSS px (half a point at 150 %) below the view's top, and the
+    // slack keeps the rest of the tile in view
     let e = env();
     let mut v = shown(&e);
     v.tiles.ready.clear();
-    v.vp.view_top = 140;
+    v.vp.view_top = 200;
     let fx = v.draw(5.0, 5.0);
     let (js, probe) = eval_for(&fx, |r| matches!(r, Reply::TileProbe { tile: 1, .. }));
     let top_css = v.vp.tile_top_css(1);
     assert_eq!(js, script::scroll_probe(top_css));
-    let fx = v.replied(probe, Some("873".into()), 6.0);
+    let stopped = top_css - 1.0 / 3.0;
+    let fx = v.replied(probe, Some(stopped.to_string()), 6.0);
     let (w_pt, tile_h_pt) = v.vp.frame_pt();
-    let band = geom::band(top_css, 873.0, 1.5, tile_h_pt + geom::slack(1.5), None);
+    let band = geom::band(top_css, stopped, 1.5, tile_h_pt + geom::slack(1.5), None);
     assert!((band.offset_pt - 0.5).abs() < 1e-9, "{band:?}");
     assert_eq!(snapshot_in(&fx).0, [0.0, band.offset_pt, w_pt, band.height_pt]);
     assert_eq!(band.height_pt, tile_h_pt);
@@ -406,8 +408,8 @@ fn resize_restores_the_anchor_with_the_proportional_fallback() {
 
 #[test]
 fn a_height_only_resize_cuts_new_tiles_in_a_new_layout() {
-    // At 2x on a full-width pane tiles follow the pane's height too (`geom::fit_tile_rows`): 71 rows give 5-row tiles,
-    // 61 rows 8-row ones. A resize that changes only the height relays out: the web view gets the new tile's height
+    // At 2x on a full-width pane tiles follow the pane's height too (`geom::fit_tile_rows`): 71 rows give 14-row tiles,
+    // 61 rows 16-row ones. A resize that changes only the height relays out: the web view gets the new tile's height
     // and the old layout's tiles are never placed again.
     let e = env();
     let mut v = shown(&e);
@@ -416,15 +418,15 @@ fn a_height_only_resize_cuts_new_tiles_in_a_new_layout() {
     v.vp.g = tall;
     v.vp.dpr = 2.0;
     v.vp.cell_h_pt = Some(18.0);
-    assert_eq!(v.vp.tile_rows(), 5);
+    assert_eq!(v.vp.tile_rows(), 14);
     let generation = v.tiles.generation;
     let fx = v.resized(10.0);
     let (_, anchor) = eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
     let fx = v.replied(anchor, Some("[3,0.5]".into()), 11.0);
     let [Effect::Measure(m @ Measure::Relayout(_))] = fx.as_slice() else { panic!("{fx:?}") };
     let fx = v.measured(m.clone(), reading(short), 12.0);
-    assert_eq!(v.vp.tile_rows(), 8);
-    assert_eq!(fx[0], Effect::SetFrame(v.vp.css_w(), 8.0 * 36.0 / 2.0));
+    assert_eq!(v.vp.tile_rows(), 16);
+    assert_eq!(fx[0], Effect::SetFrame(v.vp.css_w(), 16.0 * 36.0 / 2.0));
     let (_, width) = eval_for(&fx, |r| matches!(r, Reply::Width { .. }));
     let Reply::Width { inner, .. } = width.clone() else { unreachable!() };
     let fx = v.replied(width, Some(format!("[{inner},4000]")), 13.0);
@@ -506,7 +508,7 @@ fn a_relayout_that_finds_the_page_gone_applies_the_size_and_lets_go() {
     v.resized(3.0);
     let list = listed(&e);
     v.on_state(list, false, 1.0);
-    let fx = v.snapshotted(tile, Ok(Payload::Rgba { w: 1, h: 1, bytes: vec![0; 4] }), 4.0);
+    let fx = v.snapshotted(tile, Ok(Payload::Rgb { w: 1, h: 1, bytes: vec![0; 3] }), 4.0);
     assert!(matches!(fx[0], Effect::Discard(_)), "{fx:?}");
     let measure = Measure::Unloaded(RelayoutReq { zoom: None, resize: true });
     assert!(fx.contains(&Effect::Measure(measure.clone())), "{fx:?}");

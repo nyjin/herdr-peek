@@ -6,16 +6,26 @@
 use crate::base::geom::Placement;
 use crate::base::text::display_width;
 
-/// Transmit an RGBA image held in shared memory `shm_name` (the terminal reads and unlinks it). Errors are
-/// reported (`q=1`): an image too large comes back as `ENOMEM`.
+/// Transmit a tile, an RGB image (`f=24`, 3 bytes a pixel), held in shared memory `shm_name` (the terminal reads and
+/// unlinks it). Errors are reported (`q=1`): an image too large comes back as `ENOMEM`.
 pub fn transmit_shm(image: u32, shm_name: &str, w: u32, h: u32) -> String {
-    format!("\x1b_Ga=t,i={image},f=32,s={w},v={h},t=s,S={},q=1;{}\x1b\\", w as u64 * h as u64 * 4, base64(shm_name.as_bytes()))
+    format!("\x1b_Ga=t,i={image},f=24,s={w},v={h},t=s,S={},q=1;{}\x1b\\", w as u64 * h as u64 * 3, base64(shm_name.as_bytes()))
 }
 
 /// Transmit an RGBA image (non-premultiplied, `f=32`) directly in the escape sequence, its base64 cut into
-/// 4096-byte chunks. Small images (selection strips) only: big ones go through shared memory (`transmit_shm`).
+/// 4096-byte chunks. Small images (selection strips, which are translucent) only: tiles go through shared memory
+/// (`transmit_shm`).
 pub fn transmit_direct(image: u32, w: u32, h: u32, rgba: &[u8]) -> String {
-    let data = base64(rgba);
+    transmit_chunked(32, image, w, h, rgba)
+}
+
+/// `transmit_direct` for a tile: RGB (`f=24`), where there is no shared memory.
+pub fn transmit_direct_rgb(image: u32, w: u32, h: u32, rgb: &[u8]) -> String {
+    transmit_chunked(24, image, w, h, rgb)
+}
+
+fn transmit_chunked(format: u8, image: u32, w: u32, h: u32, pixels: &[u8]) -> String {
+    let data = base64(pixels);
     let mut chunks: Vec<&str> = data.as_bytes().chunks(4096).map(|c| std::str::from_utf8(c).unwrap_or("")).collect();
     if chunks.is_empty() {
         chunks.push("");
@@ -24,7 +34,7 @@ pub fn transmit_direct(image: u32, w: u32, h: u32, rgba: &[u8]) -> String {
     for (n, chunk) in chunks.iter().enumerate() {
         let more = u8::from(n + 1 < chunks.len());
         if n == 0 {
-            out.push_str(&format!("\x1b_Ga=t,t=d,f=32,s={w},v={h},i={image},q=2,m={more};{chunk}\x1b\\"));
+            out.push_str(&format!("\x1b_Ga=t,t=d,f={format},s={w},v={h},i={image},q=2,m={more};{chunk}\x1b\\"));
         } else {
             out.push_str(&format!("\x1b_Gm={more};{chunk}\x1b\\"));
         }

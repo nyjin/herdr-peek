@@ -158,11 +158,13 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
 ## Showing it in the pane
 
 - Kitty graphics written to the viewer's own terminal; herdr renders them. Transmission through POSIX shared memory
-  (`t=s`). Temp files are accepted only from `$TMPDIR`; inline base64 is far too slow for whole screens.
+  (`t=s`). Tiles go as RGB (`f=24`, 3 bytes a pixel, since 2026-11-28): they are opaque, because the page's background is
+  filled in at alpha 255 before the snapshot is drawn, so the alpha byte is dropped as the tile is stashed (the web
+  view draws RGBA, the transport packs). The selection's strips stay RGBA (`f=32`): they are translucent. Temp files are accepted only from `$TMPDIR`; inline base64 is far too slow for whole screens.
 - Native pixels (scale 1.0) always.
 - Byte budget per image, not a fixed size: one image costs about 91 ms on screen at 12 MB and 318 ms at 21.5 MB (two
   data points; 67 MB was refused). So the document is captured in tiles of at most 12 MB (tile height = budget / (pane
-  pixel width × 4), fewer rows when the terminal's budget asks, below), possibly less than a screen. The visible
+  pixel width × 3), fewer rows when the terminal's budget asks, below), possibly less than a screen. The visible
   screen is shown as one placement per visible tile, each with a source rect inside its tile (a source rect past an
   image's end stretches the picture).
 - Scrolling moves placements only (measured 34-40 ms key-to-screen, the same as terminal text). Tiles around the view
@@ -175,9 +177,10 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
   (`geom::TERMINAL_BUDGET`), less one strip of headroom: a strip sent again under its id counts twice for a moment. A
   capture for the view first frees the ready tiles farthest from it, and the idle prefetch takes the missing tile
   nearest the view only when a farther one can make room. Tiles are cut to fit (`geom::fit_tile_rows`): at most 12
-  MiB, and small enough that the tiles a view spans, two spare tiles and 7 rows of strips fit. That leaves 1x
-  full-width tiles at 72 rows (12 MB); at 2x full width they are 5 rows (3.5 MB, 15 per view) where 12 MiB tiles (18
-  rows, 5 per view) left no room at all. Placements report errors (`q=1`): a tile the terminal answers `ENOENT` for is
+  MiB, and small enough that the tiles a view spans, two spare tiles and 7 rows of strips fit (tiles count 3 bytes
+  a pixel, strips 4). That leaves 1x full-width tiles at 96 rows (12 MB); at 2x full width they are 14 rows (7.3 MB, 6
+  per view) where 12 MiB tiles (24 rows, 5 per view) left no room at all. At equal distance from the view the tile
+  above is freed before the one below, the prefetch having taken below first. Placements report errors (`q=1`): a tile the terminal answers `ENOENT` for is
   captured again, once per tile and view position, so a terminal that cannot hold the view does not loop.
 - Resize: re-measure (cells and pixels from `TIOCGWINSZ`), re-lay out, keep the reading position by the element at
   the top of the screen, drop and rebuild the tiles.

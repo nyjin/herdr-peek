@@ -24,10 +24,10 @@ pub enum Sink {
 /// A snapshot's result, or pixels stashed for the terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Payload {
-    /// In POSIX shared memory under `name`: `ansi::transmit_shm` sends it (the terminal reads and unlinks it).
+    /// In POSIX shared memory under `name`, as RGB: `ansi::transmit_shm` sends it (the terminal reads and unlinks it).
     Shm { name: String, w: u32, h: u32 },
-    /// In memory, for `ansi::transmit_direct` where there is no shared memory.
-    Rgba { w: u32, h: u32, bytes: Vec<u8> },
+    /// In memory (3 bytes a pixel), for `ansi::transmit_direct_rgb` where there is no shared memory.
+    Rgb { w: u32, h: u32, bytes: Vec<u8> },
     Png(PathBuf),
 }
 
@@ -127,7 +127,8 @@ pub trait Tty {
 
 /// Pixels stashed under a name for the terminal to read, and freed when the terminal will not.
 pub trait ImageTransport {
-    /// A `w` x `h` RGBA buffer that `fill` draws into, stashed; or why it could not be made.
+    /// A `w` x `h` RGBA buffer that `fill` draws into (CoreGraphics draws RGBA), stashed as RGB, the drawn alpha
+    /// dropped: tiles are opaque. Or why it could not be made.
     fn stash(&self, w: u32, h: u32, fill: &mut dyn FnMut(&mut [u8])) -> Result<Payload, String>;
     /// Free a payload the terminal was never sent.
     fn discard(&self, payload: &Payload);

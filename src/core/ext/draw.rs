@@ -141,7 +141,7 @@ impl Viewer {
         }
         let mut fx = Vec::new();
         match result {
-            Ok(p @ (Payload::Shm { .. } | Payload::Rgba { .. })) if self.tiles.generation == generation => {
+            Ok(p @ (Payload::Shm { .. } | Payload::Rgb { .. })) if self.tiles.generation == generation => {
                 fx.push(Effect::Transmit(geom::image_id(generation, tile), p));
                 self.tiles.ready.insert(tile);
             }
@@ -149,7 +149,7 @@ impl Viewer {
             Ok(p) => fx.push(Effect::Discard(p)),
             Err(e) => fx.push(log(json!({"ev": "error", "what": "capture", "error": e}))),
         }
-        let bytes = self.vp.width_px() as u64 * (self.vp.tile_rows() * self.vp.g.cell_h) as u64 * 4;
+        let bytes = self.vp.width_px() as u64 * (self.vp.tile_rows() * self.vp.g.cell_h) as u64 * 3;
         fx.push(log_since(json!({"ev": "capture", "tile": tile, "bytes": bytes}), "ms", t0));
         fx.extend(self.release(now_ms));
         match then {

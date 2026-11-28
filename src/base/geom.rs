@@ -1,5 +1,5 @@
 //! The viewer's geometry. The document is measured in terminal rows (device pixels / cell height) and captured in
-//! tiles of whole rows, each image at most `TILE_BUDGET` bytes of RGBA and small enough for the terminal's budget
+//! tiles of whole rows, each image at most `TILE_BUDGET` bytes of RGB and small enough for the terminal's budget
 //! (`fit_tile_rows`). The screen is one placement per visible tile,
 //! with a source rect inside that tile: a rect past an image's end would stretch the picture. Whole rows everywhere
 //! mean placements need no pixel offsets. Also the `Viewport`'s conversions, the points behind terminal cells and
@@ -30,23 +30,34 @@ pub const SPARE_TILES: u64 = 2;
 /// (`Tiles::capacity`).
 pub const STRIP_RESERVE_ROWS: u64 = 7;
 
-/// A row's bytes of RGBA, the pane's width: a tile row, or a selection strip.
-fn row_bytes(g: &Geometry) -> usize {
-    (g.cols as usize * g.cell_w as usize * 4).max(1) * (g.cell_h as usize).max(1)
+/// A row's bytes, the pane's width, at `bytes` a pixel.
+fn row_bytes(g: &Geometry, bytes: usize) -> usize {
+    (g.cols as usize * g.cell_w as usize * bytes).max(1) * (g.cell_h as usize).max(1)
 }
 
-/// Whole cell rows per tile within `budget` bytes of RGBA, at least 1.
+/// A tile row's bytes: RGB, 3 a pixel (tiles are opaque).
+fn tile_row_bytes(g: &Geometry) -> usize {
+    row_bytes(g, 3)
+}
+
+/// A selection strip's bytes: RGBA, 4 a pixel (strips are translucent).
+fn strip_row_bytes(g: &Geometry) -> usize {
+    row_bytes(g, 4)
+}
+
+/// Whole cell rows per tile within `budget` bytes of RGB, at least 1.
 pub fn tile_rows(g: &Geometry, budget: usize) -> u32 {
-    ((budget / row_bytes(g)) as u32).max(1)
+    ((budget / tile_row_bytes(g)) as u32).max(1)
 }
 
 /// The tile rows the viewer uses: at most `TILE_BUDGET`, and few enough that the tiles a view of the pane can span
 /// (`ceil(view rows / tile rows) + 1`), `SPARE_TILES` more, `STRIP_RESERVE_ROWS` of strips and one strip of headroom
-/// fit in `TERMINAL_BUDGET`. The headroom is for a strip sent again under its id: the terminal counts the new image
+/// fit in `TERMINAL_BUDGET`: tiles count 3 bytes a pixel, strips 4. The headroom is for a strip sent again under its id: the terminal counts the new image
 /// before it lets go of the old one. At least 1.
 pub fn fit_tile_rows(g: &Geometry) -> u32 {
     let view = (g.rows as u64).saturating_sub(1).max(1);
-    let room = ((TERMINAL_BUDGET / row_bytes(g)) as u64).saturating_sub(STRIP_RESERVE_ROWS + 1);
+    let strips = (STRIP_RESERVE_ROWS as usize + 1) * strip_row_bytes(g);
+    let room = (TERMINAL_BUDGET.saturating_sub(strips) / tile_row_bytes(g)) as u64;
     let mut t = tile_rows(g, TILE_BUDGET) as u64;
     while t > 1 && (view.div_ceil(t) + 1 + SPARE_TILES) * t > room {
         t -= 1;
@@ -126,9 +137,9 @@ impl Viewport {
         self.width_px() as usize * self.g.cell_h as usize * 4
     }
 
-    /// A tile's bytes of RGBA in the terminal.
+    /// A tile's bytes of RGB in the terminal.
     pub fn tile_bytes(&self) -> usize {
-        self.width_px() as usize * self.tile_rows() as usize * self.g.cell_h as usize * 4
+        self.width_px() as usize * self.tile_rows() as usize * self.g.cell_h as usize * 3
     }
 
     /// The web view's width in points: the pane's width in device px over the device pixel ratio, whole.

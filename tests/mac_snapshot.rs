@@ -19,6 +19,7 @@ mod mac {
     use peek::base::platform::{ImageTransport, Payload, Sink, WebView};
     use peek::mac::main_loop::MacLoop;
     use peek::mac::webview::MacWebView;
+    use peek::unix::shm::ShmTransport;
     use std::cell::RefCell;
     use std::path::Path;
     use std::rc::Rc;
@@ -54,10 +55,8 @@ mod mac {
         u32::from_be_bytes(bytes[16..20].try_into().unwrap())
     }
 
-    /// A screenshot of `RECT` at `TARGET` px from a web view that first believes its snapshots come back at
-    /// `believed` px per point: the PNG's width.
-    fn screenshot(mtm: MainThreadMarker, page: &str, png: &Path, believed: f64) -> u32 {
-        let web = MacWebView::with_scale(mtm, Rc::new(NoImages), believed);
+    /// Load `page` into `web`, at the size of `RECT`, and wait until it is complete.
+    fn load_page(web: &MacWebView, page: &str) {
         web.set_frame(RECT[2], RECT[3]);
         web.load(page).unwrap();
         let ready = Rc::new(RefCell::new(None::<String>));
@@ -67,6 +66,59 @@ mod mac {
             let complete = ready.borrow().as_deref() == Some("complete");
             complete
         });
+    }
+
+    /// The `len` bytes of the POSIX shared memory object `name`, as the terminal reads them.
+    fn read_shm(name: &str, len: usize) -> Vec<u8> {
+        let c = std::ffi::CString::new(name).unwrap();
+        // SAFETY: open, map, copy and unmap an object a tile stash made, of at least `len` bytes.
+        unsafe {
+            let fd = libc::shm_open(c.as_ptr(), libc::O_RDONLY, 0);
+            assert!(fd >= 0, "the tile's shared memory exists");
+            let p = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd, 0);
+            libc::close(fd);
+            assert_ne!(p, libc::MAP_FAILED);
+            let bytes = std::slice::from_raw_parts(p as *const u8, len).to_vec();
+            libc::munmap(p, len);
+            bytes
+        }
+    }
+
+    /// A tile of a page with a red block in its top left corner, on a white background, goes to shared memory as RGB:
+    /// the block is red bytes (255, 0, 0), the rest white, 3 bytes a pixel.
+    fn tile_is_rgb(mtm: MainThreadMarker, scale: f64, dir: &Path) {
+        let page = dir.join("red.html");
+        let html = "<html><body style='margin:0;background:#fff'><div style='width:100px;height:50px;background:#f00'></div></body></html>";
+        std::fs::write(&page, html).unwrap();
+        let images = Rc::new(ShmTransport::new());
+        let web = MacWebView::with_scale(mtm, images.clone(), scale);
+        load_page(&web, &format!("file://{}", page.display()));
+        // a snapshot taken the moment the load completes can come back blank: the viewer probes the page first
+        let waited = Instant::now();
+        spin("a painted page", || waited.elapsed() > Duration::from_millis(500));
+        let result = Rc::new(RefCell::new(None));
+        let r = result.clone();
+        let (w, h) = (TARGET, 150);
+        web.snapshot(RECT, (w, h), [255, 255, 255], Sink::Tile, Box::new(move |p| *r.borrow_mut() = Some(p)));
+        spin("the tile's snapshot", || result.borrow().is_some());
+        let taken = result.borrow_mut().take().unwrap();
+        let Ok(Payload::Shm { name, w, h }) = taken else { panic!("a tile in shared memory: {taken:?}") };
+        let rgb = read_shm(&name, w as usize * h as usize * 3);
+        let at = |x: usize, y: usize| rgb[(y * w as usize + x) * 3..][..3].to_vec();
+        // the block is 100 x 50 pt at 1.5 px a point: 150 x 75 px
+        assert_eq!(at(10, 10), vec![255, 0, 0], "inside the red block");
+        assert_eq!(at(w as usize - 10, h as usize - 10), vec![255, 255, 255], "the page's background");
+        let not_white = rgb.chunks_exact(3).filter(|px| *px != [255, 255, 255]).count();
+        assert_eq!(not_white, 150 * 75, "only the block differs from the background");
+        images.discard(&Payload::Shm { name, w, h });
+        println!("mac_snapshot: a tile is RGB: red stays red");
+    }
+
+    /// A screenshot of `RECT` at `TARGET` px from a web view that first believes its snapshots come back at
+    /// `believed` px per point: the PNG's width.
+    fn screenshot(mtm: MainThreadMarker, page: &str, png: &Path, believed: f64) -> u32 {
+        let web = MacWebView::with_scale(mtm, Rc::new(NoImages), believed);
+        load_page(&web, page);
         let result = Rc::new(RefCell::new(None));
         let r = result.clone();
         let sink = Sink::Png(png.to_path_buf());
@@ -99,6 +151,7 @@ mod mac {
             assert_eq!(width, TARGET, "{case} (screen {scale}, believed {believed})");
             println!("mac_snapshot: {case}: {width} px, as asked");
         }
+        tile_is_rgb(mtm, scale, dir.path());
         println!("mac_snapshot: ok");
     }
 }

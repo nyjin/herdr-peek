@@ -7,7 +7,18 @@ use peek::base::geom::Placement;
 fn transmit_shm_command() {
     // the shared memory name travels base64-encoded; S is the byte size
     let c = transmit_shm(7, "/pk1_2", 10, 3);
-    assert_eq!(c, "\x1b_Ga=t,i=7,f=32,s=10,v=3,t=s,S=120,q=1;L3BrMV8y\x1b\\");
+    assert_eq!(c, "\x1b_Ga=t,i=7,f=24,s=10,v=3,t=s,S=90,q=1;L3BrMV8y\x1b\\");
+}
+
+#[test]
+fn tiles_go_to_the_terminal_as_rgb() {
+    // f=24 is 3 bytes a pixel, a quarter fewer than RGBA: S is w x h x 3
+    let c = transmit_shm(7, "/pk1_2", 10, 2);
+    assert!(c.contains("f=24") && c.contains("S=60"), "{c}");
+    assert!(!c.contains("f=32"), "{c}");
+    // the same through the sequence itself, for a transport without shared memory
+    let d = transmit_direct_rgb(9, 2, 1, &[1, 2, 3, 4, 5, 6]);
+    assert_eq!(d, "\x1b_Ga=t,t=d,f=24,s=2,v=1,i=9,q=2,m=0;AQIDBAUG\x1b\\");
 }
 
 #[test]

@@ -219,14 +219,15 @@ fn a_snapshot_comes_back_with_its_pixels_or_its_cause() {
 #[test]
 fn tiles_go_to_the_terminal_and_stale_pixels_are_freed() {
     let shm = Payload::Shm { name: "peek-1".into(), w: 4, h: 2 };
-    let rgba = Payload::Rgba { w: 1, h: 1, bytes: vec![1, 2, 3, 255] };
+    let rgb = Payload::Rgb { w: 1, h: 1, bytes: vec![1, 2, 3] };
     let effects =
-        vec![Effect::Transmit(9, shm.clone()), Effect::Transmit(10, rgba.clone()), Effect::Discard(shm.clone())];
+        vec![Effect::Transmit(9, shm.clone()), Effect::Transmit(10, rgb.clone()), Effect::Discard(shm.clone())];
     assert_eq!(run(fake("null", Err("unused".into())), effects), vec![
         Seen::Write(ansi::transmit_shm(9, "peek-1", 4, 2)),
-        Seen::Write(ansi::transmit_direct(10, 1, 1, &[1, 2, 3, 255])),
+        Seen::Write(ansi::transmit_direct_rgb(10, 1, 1, &[1, 2, 3])),
         Seen::Discarded(shm),
     ]);
+    assert!(ansi::transmit_direct_rgb(10, 1, 1, &[1, 2, 3]).contains("f=24"), "an in-memory tile is RGB");
 }
 
 #[test]

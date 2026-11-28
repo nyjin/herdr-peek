@@ -99,8 +99,8 @@ pub fn execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event) + Clone 
                 p.web.snapshot(rect, out, bg, sink, Box::new(move |result| post(Event::Snapshotted(reply, result))));
             }
             Effect::Transmit(id, Payload::Shm { name, w, h }) => p.tty.write(&ansi::transmit_shm(id, &name, w, h)),
-            Effect::Transmit(id, Payload::Rgba { w, h, bytes }) => {
-                p.tty.write(&ansi::transmit_direct(id, w, h, &bytes))
+            Effect::Transmit(id, Payload::Rgb { w, h, bytes }) => {
+                p.tty.write(&ansi::transmit_direct_rgb(id, w, h, &bytes))
             }
             // a PNG is a file, not a tile: the core never sends one
             Effect::Transmit(_, Payload::Png(_)) => {}

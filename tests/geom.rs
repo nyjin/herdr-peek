@@ -5,9 +5,29 @@ const RETINA: Geometry = Geometry { cols: 176, rows: 51, cell_w: 17, cell_h: 37 
 
 #[test]
 fn tile_rows_from_budget() {
-    // 12 MiB / (176 cells * 17 px * 4 bytes) / 37 px per row
-    assert_eq!(tile_rows(&RETINA, TILE_BUDGET), (TILE_BUDGET / (176 * 17 * 4) / 37) as u32);
-    assert_eq!(tile_rows(&RETINA, TILE_BUDGET), 28);
+    // 12 MiB / (176 cells * 17 px * 3 bytes of RGB) / 37 px per row
+    assert_eq!(tile_rows(&RETINA, TILE_BUDGET), (TILE_BUDGET / (176 * 17 * 3) / 37) as u32);
+    assert_eq!(tile_rows(&RETINA, TILE_BUDGET), 37);
+}
+
+#[test]
+fn fit_tile_rows_counts_tiles_in_rgb_and_strips_in_rgba() {
+    // The room is TERMINAL_BUDGET less (STRIP_RESERVE_ROWS + 1) strips of RGBA, over a tile row's RGB bytes; the tiles
+    // a view spans (ceil(70 / t) + 1) and SPARE_TILES more, t rows each, must fit it.
+    // 301 x 71 cells of 16 x 36 px: the 2x built-in screen. A tile row is 4816 x 36 x 3 = 520,128 B, a strip
+    // 693,504 B; the room is (67,108,864 - 8 x 693,504) / 520,128 = 118 rows. 14 rows a tile: (5 + 3) x 14 = 112 fit,
+    // 15 would take 120.
+    let at2x = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
+    assert_eq!(fit_tile_rows(&at2x), 14);
+    // the same cells at 1x (8 x 18 px): the 12 MiB cap binds, 12 MiB / (2408 x 18 x 3) = 96 rows, and
+    // (ceil(70 / 96) + 3) x 96 = 480 rows fit the 505 the room holds
+    let at1x = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
+    assert_eq!(fit_tile_rows(&at1x), 96);
+    // 150 x 71 cells of 16 x 36 px: a tile row is 2400 x 36 x 3 = 259,200 B, the reserve 8 x 345,600 = 2,764,800 B,
+    // so the room is (67,108,864 - 2,764,800) / 259,200 = 248 rows. The 12 MiB cap gives 48 rows, and
+    // (ceil(70 / 48) + 3) x 48 = 240 fit the 248
+    let narrow = Geometry { cols: 150, rows: 71, cell_w: 16, cell_h: 36 };
+    assert_eq!(fit_tile_rows(&narrow), 48);
 }
 
 #[test]
