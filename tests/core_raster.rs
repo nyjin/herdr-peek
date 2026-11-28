@@ -125,6 +125,28 @@ fn a_pane_larger_than_the_budget_is_captured_and_placed_at_a_lower_resolution() 
     assert!(placed.iter().all(|p| p.contains(",w=5515,") && p.contains(",c=376,r=")), "{placed:?}");
 }
 
+/// The pane resized to `g` through the real relayout, from `t` ms on: the effects of its last step.
+fn resize_to(v: &mut Viewer, g: Geometry, t: f64) -> Vec<Effect> {
+    let find = |fx: &[Effect], want: fn(&Reply) -> bool| {
+        fx.iter()
+            .find_map(|x| match x {
+                Effect::Eval(_, r) if want(r) => Some(r.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{fx:?}"))
+    };
+    let fx = v.resized(t);
+    let anchor = find(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
+    let fx = v.replied(anchor, Some("[3,0.5]".into()), t + 1.0);
+    let [Effect::Measure(m @ Measure::Relayout(_))] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(m.clone(), reading(g), t + 2.0);
+    let width = find(&fx, |r| matches!(r, Reply::Width { .. }));
+    let Reply::Width { inner, .. } = width.clone() else { unreachable!() };
+    let fx = v.replied(width, Some(format!("[{inner},60000]")), t + 3.0);
+    let restore = find(&fx, |r| matches!(r, Reply::Restore(_)));
+    v.replied(restore, Some("null".into()), t + 4.0)
+}
+
 #[test]
 fn coming_back_to_native_after_a_resize_shows_nothing_and_places_as_before() {
     let e = env();
@@ -133,30 +155,10 @@ fn coming_back_to_native_after_a_resize_shows_nothing_and_places_as_before() {
     v.gate.lock = Lock::Free;
     v.tiles.ready.extend(0..30);
     v.last.toast = None;
-    // the pane shrinks to 301 x 71: a relayout, as any resize
-    let fx = v.resized(10.0);
-    let anchor = fx
-        .iter()
-        .find_map(|x| match x {
-            Effect::Eval(_, r @ Reply::ScrollAnchor(_)) => Some(r.clone()),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("{fx:?}"));
-    let fx = v.replied(anchor, Some("[3,0.5]".into()), 11.0);
-    let [Effect::Measure(m @ Measure::Relayout(_))] = fx.as_slice() else { panic!("{fx:?}") };
-    let fx = v.measured(m.clone(), reading(SMALL), 12.0);
-    let width = fx.iter().find_map(|x| match x {
-        Effect::Eval(_, r @ Reply::Width { .. }) => Some(r.clone()),
-        _ => None,
-    });
-    let width = width.unwrap_or_else(|| panic!("{fx:?}"));
-    let Reply::Width { inner, .. } = width.clone() else { unreachable!() };
-    let fx = v.replied(width, Some(format!("[{inner},60000]")), 13.0);
-    let restore = fx.iter().find_map(|x| match x {
-        Effect::Eval(_, r @ Reply::Restore(_)) => Some(r.clone()),
-        _ => None,
-    });
-    let fx = v.replied(restore.unwrap(), Some("null".into()), 14.0);
+    // the pane shrinks to 301 x 71: a relayout, as any resize, and a new generation of tiles
+    let generation = v.tiles.generation;
+    let fx = resize_to(&mut v, SMALL, 10.0);
+    assert!(v.tiles.generation > generation, "a raster change is a new layout");
     let line = logged(&fx, "raster").expect("a raster line");
     assert_eq!((line["row_px"].as_u64(), line["cell_h"].as_u64(), line["tile_rows"].as_u64()), (Some(36), Some(36), Some(14)));
     assert!(v.last.toast.is_none(), "no toast on the way back");
@@ -248,4 +250,20 @@ fn a_native_pane_sends_what_it_always_sent() {
     let old = "2;1H\x1b_Ga=p,i=32768,p=1,x=0,y=0,w=2408,h=1260,C=1,q=1\x1b\\";
     assert_eq!(placed.len(), 1, "{placed:?}");
     assert_eq!(placed[0], old.replace("i=32768", &format!("i={}", peek::base::geom::image_id(v.tiles.generation, 0))));
+}
+
+#[test]
+fn growing_to_a_pane_that_does_not_fit_lowers_the_resolution_with_a_toast() {
+    let e = env();
+    let mut v = viewer(&e, SMALL, TERMINAL_BUDGET);
+    load(&mut v, &e, SMALL);
+    v.gate.lock = Lock::Free;
+    assert!(v.last.toast.is_none());
+    let generation = v.tiles.generation;
+    let fx = resize_to(&mut v, BIG, 10.0);
+    assert!(v.tiles.generation > generation, "a raster change is a new layout");
+    let line = logged(&fx, "raster").expect("a raster line");
+    assert_eq!((line["row_px"].as_u64(), line["tile_rows"].as_u64()), (Some(33), Some(5)));
+    assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some(TOAST));
+    assert_eq!(tile_out(&mut v, &fx, 15.0), (5515, 165));
 }

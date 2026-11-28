@@ -61,8 +61,8 @@ pub struct Viewer {
     pub theme: theme_state::ThemeState,
     pub history: history::History,
     pub choices: choices::Choices,
-    /// The raster the last layout had, and whether it was below the pane's own density (`settle_raster`).
-    pub raster: Option<(Raster, bool)>,
+    /// The raster the last layout had (`settle_raster`).
+    pub raster: Option<Raster>,
 }
 
 impl Viewer {

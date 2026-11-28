@@ -196,12 +196,13 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
   held, with the selection's strips (those sent, or those the view is about to send), stay within 64 MiB
   (`geom::TERMINAL_BUDGET`), less one strip of headroom: a strip sent again under its id counts twice for a moment. A
   capture for the view first frees the ready tiles farthest from it, and the idle prefetch takes the missing tile
-  nearest the view only when a farther one can make room. Tiles are cut to fit (`geom::raster`, its `tile_rows`): at most 12
-  MiB, and small enough that the tiles a view spans, two spare tiles and 7 rows of strips fit (tiles count 3 bytes
-  a pixel, strips 4). That leaves 1x full-width tiles at 96 rows (12 MB); at 2x full width they are 14 rows (7.3 MB, 6
-  per view) where 12 MiB tiles (24 rows, 5 per view) left no room at all. At equal distance from the view the tile
-  above is freed before the one below, the prefetch having taken below first. Placements report errors (`q=1`): a
-  tile the terminal answers `ENOENT` for is captured again, once per tile and view position, so a terminal that cannot hold the view does not loop.
+  nearest the view only when a farther one can make room. Tiles are cut to fit (`geom::raster`, its `tile_rows`): at
+  most 12 MiB, and small enough that the tiles a view spans, two spare tiles and 7 rows of strips fit (tiles count 3
+  bytes a pixel, strips 4). That leaves 1x full-width tiles at 96 rows (12 MB); at 2x full width they are 14 rows
+  (7.3 MB, 6 per view) where 12 MiB tiles (24 rows, 5 per view) left no room at all. At equal distance from the view
+  the tile above is freed before the one below, the prefetch having taken below first. Placements report errors
+  (`q=1`): a tile the terminal answers `ENOENT` for is captured again, once per tile and view position, so a terminal
+  that cannot hold the view does not loop.
 - Resize: re-measure (cells and pixels from `TIOCGWINSZ`), re-lay out, keep the reading position by the element at
   the top of the screen, drop and rebuild the tiles.
 - The device pixel ratio starts as the scale of the screen showing the terminal's window, then follows the pane's
