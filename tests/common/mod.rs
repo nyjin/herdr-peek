@@ -122,3 +122,23 @@ fn draw_at(fx: &[Effect]) -> Option<f64> {
     let then = matches!((ms, timer), (40, Timer::Prefetch) | (0, Timer::Draw(_)));
     (*key == "key_to_written" && line["ev"] == "draw" && s.contains("\x1b_Ga=p") && then).then_some(*t)
 }
+
+/// Runs `body` on a thread of its own and returns what it returns; fails when it has not returned within 5 s. For
+/// tests that run a main loop (`ChannelLoop`, made inside `body`: a loop stays on one thread), so a loop that never
+/// gets where the test waits fails the test instead of hanging it.
+pub fn within_5s<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    within(std::time::Duration::from_secs(5), body)
+}
+
+/// `within_5s` with another bound (a real Chrome's cold start can take seconds).
+pub fn within<T: Send + 'static>(bound: std::time::Duration, body: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(body());
+    });
+    match rx.recv_timeout(bound) {
+        Ok(value) => value,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the loop did not finish within {bound:?}"),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the test body panicked (its message is above)"),
+    }
+}

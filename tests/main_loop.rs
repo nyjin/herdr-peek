@@ -1,25 +1,13 @@
 //! The portable main loop (`portable::main_loop::ChannelLoop`): posted jobs in order, timers by due time, posts from
 //! other threads. Each test runs the loop with `run_until`, which returns once its condition holds after a job, inside
 //! `within_5s`: a loop that never gets there fails the test instead of hanging it.
+mod common;
+
+use common::within_5s;
 use peek::base::platform::MainLoop;
 use peek::portable::main_loop::ChannelLoop;
 use std::rc::Rc;
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
-
-/// Runs `body` (which makes its own loop: the loop stays on one thread) on a thread of its own, and returns what it
-/// returns; fails when it has not returned within 5 s.
-fn within_5s<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(body());
-    });
-    match rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(value) => value,
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the loop did not finish within 5 s"),
-        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("the test body panicked (its message is above)"),
-    }
-}
+use std::sync::{Arc, Mutex};
 
 /// A shared list the jobs push to.
 fn seen() -> Arc<Mutex<Vec<String>>> {
