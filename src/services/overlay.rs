@@ -1,12 +1,14 @@
-//! The selection's overlay: its colour, and its rectangles drawn into strips, one transparent RGBA image per
-//! document cell row, that lie over the page tiles. Herdr places every image in whole cells, so a strip is a whole
-//! row; the rectangle's pixels are coloured inside it. Platform-neutral.
+//! The selection's overlay: its colour, and its rectangles drawn as small transparent RGBA images that lie over the
+//! page tiles. Herdr places every image in whole cells, so each cell row of the selection is cut into runs of whole
+//! cells (`runs`): consecutive cells the coverage does not change across, left to right, are one image 1 px wide and a
+//! cell tall, stretched over the cells; a cell the coverage changes inside (a selection's edge) has an image of its
+//! own, a cell large, placed as it is. Images with the same pixels are sent once and placed as often as needed.
+//! Platform-neutral.
 use crate::base::ansi;
 use crate::base::color::Rgb;
 use crate::base::geom::Rect;
-use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
-use std::hash::{Hash, Hasher};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 
 /// WCAG relative luminance, 0 (black) to 1 (white): sRGB channels linearised, weighted 0.2126 / 0.7152 / 0.0722.
 fn relative_luminance(c: Rgb) -> f64 {
@@ -30,106 +32,199 @@ pub fn rects_from_css(css: &[[f64; 4]], scale: f64) -> Vec<Rect> {
     css.iter().map(|r| Rect { x: r[0] * scale, y: r[1] * scale, w: r[2] * scale, h: r[3] * scale }).collect()
 }
 
-/// The pixel columns or rows `start..end` (exclusive) of a span whose centres lie inside `from..from + len`,
-/// clamped to `0..limit`.
-fn covered(from: f64, len: f64, limit: u32) -> std::ops::Range<u32> {
+/// The pixel columns or rows of a span whose centres lie inside `from..from + len`, clamped to `0..limit`.
+fn covered(from: f64, len: f64, limit: u32) -> Range<u32> {
     let lo = (from - 0.5).ceil().clamp(0.0, limit as f64) as u32;
     let hi = (from + len - 0.5).ceil().clamp(0.0, limit as f64) as u32;
     lo..hi.max(lo)
 }
 
-/// Document row `row` as `width` x `cell_h` RGBA: `color` where a pixel's centre lies inside a rect, transparent
-/// elsewhere (set, not blended, so overlapping rects never darken). `None` when no rect colours a pixel of the row.
-pub fn strip(rects: &[Rect], row: u64, width: u32, cell_h: u32, color: [u8; 4]) -> Option<Vec<u8>> {
+/// A rect's pixels in one document row: the columns and the pixel rows it colours.
+struct Span {
+    xs: Range<u32>,
+    ys: Range<u32>,
+}
+
+/// The rects that colour a pixel of document row `row` (`width` x `cell_h` px).
+fn spans(rects: &[Rect], row: u64, width: u32, cell_h: u32) -> Vec<Span> {
     let top = (row * cell_h as u64) as f64;
-    let mut px = vec![0u8; width as usize * cell_h as usize * 4];
-    let mut any = false;
-    for r in rects {
-        let cols = covered(r.x, r.w, width);
-        for y in covered(r.y - top, r.h, cell_h) {
-            for x in cols.clone() {
-                let i = (y as usize * width as usize + x as usize) * 4;
-                px[i..i + 4].copy_from_slice(&color);
+    rects
+        .iter()
+        .map(|r| Span { xs: covered(r.x, r.w, width), ys: covered(r.y - top, r.h, cell_h) })
+        .filter(|s| !s.xs.is_empty() && !s.ys.is_empty())
+        .collect()
+}
+
+/// One image of a row of the selection, placed over `cells` cells from cell `col`: `w` x `cell_h` px of RGBA. A
+/// column run has `w` 1 (stretched over its cells), a cell image one cell's width, and one cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub col: u32,
+    pub cells: u32,
+    pub w: u32,
+    pub px: Vec<u8>,
+}
+
+/// Document row `row` of the selection `rects` as runs of whole cells (`width` px wide, cells `cell_w` x `cell_h`), left
+/// to right: `color` where a pixel's centre lies inside a rect, transparent elsewhere (set, not blended, so
+/// overlapping rects never darken). No run for a cell no rect colours; none at all for an empty row.
+pub fn runs(rects: &[Rect], row: u64, width: u32, cell_w: u32, cell_h: u32, color: [u8; 4]) -> Vec<Run> {
+    let spans = spans(rects, row, width, cell_h);
+    let mut out: Vec<Run> = Vec::new();
+    if spans.is_empty() || cell_w == 0 {
+        return out;
+    }
+    for col in 0..width.div_ceil(cell_w) {
+        let (x0, x1) = (col * cell_w, ((col + 1) * cell_w).min(width));
+        // the coverage changes inside the cell when some rect starts or ends between its pixels
+        let edge = spans.iter().any(|s| [s.xs.start, s.xs.end].iter().any(|b| x0 < *b && *b < x1));
+        if edge {
+            let mut px = vec![0u8; (x1 - x0) as usize * cell_h as usize * 4];
+            for s in &spans {
+                for y in s.ys.clone() {
+                    for x in s.xs.start.max(x0)..s.xs.end.min(x1) {
+                        let i = (y as usize * (x1 - x0) as usize + (x - x0) as usize) * 4;
+                        px[i..i + 4].copy_from_slice(&color);
+                    }
+                }
+            }
+            out.push(Run { col, cells: 1, w: x1 - x0, px });
+            continue;
+        }
+        // the same in every column of the cell: the pixel rows of the rects that cover it
+        let mut column = vec![0u8; cell_h as usize * 4];
+        let mut any = false;
+        for s in spans.iter().filter(|s| s.xs.contains(&x0)) {
+            for y in s.ys.clone() {
+                column[y as usize * 4..y as usize * 4 + 4].copy_from_slice(&color);
                 any = true;
             }
         }
+        if !any {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.w == 1 && last.col + last.cells == col && last.px == column => last.cells += 1,
+            _ => out.push(Run { col, cells: 1, w: 1, px: column }),
+        }
     }
-    any.then_some(px)
+    out
 }
 
-/// How many of `view`'s rows `rects` give a strip (the rows `strip` returns pixels for), without drawing them.
-pub fn strip_rows(rects: &[Rect], view: StripView) -> usize {
-    let covers = |r: &Rect, row: u64| {
-        let top = (row * view.cell_h as u64) as f64;
-        !covered(r.x, r.w, view.width).is_empty() && !covered(r.y - top, r.h, view.cell_h).is_empty()
-    };
-    (view.top..view.top + view.rows as u64).filter(|row| rects.iter().any(|r| covers(r, *row))).count()
+/// The bytes of the distinct images `rects` give on `view`'s rows: what the terminal will hold for the selection.
+pub fn image_bytes(rects: &[Rect], view: StripView) -> usize {
+    let mut seen: HashSet<(u32, Vec<u8>)> = HashSet::new();
+    for row in view.top..view.top + view.rows as u64 {
+        for run in runs(rects, row, view.width, view.cell_w, view.cell_h, [0, 0, 0, 1]) {
+            seen.insert((run.w, run.px));
+        }
+    }
+    seen.iter().map(|(_, px)| px.len()).sum()
 }
 
-/// The image id of a document row's strip: in `1..1 << 15`, below every tile id (`geom::image_id`).
-pub fn strip_id(row: u64) -> u32 {
-    (row % 32_767) as u32 + 1
-}
-
-/// What the strips show: the document rows `top..top + rows`, from terminal row `first_screen_row`, in strips
-/// `width` x `cell_h` px.
+/// What the runs show: the document rows `top..top + rows`, from terminal row `first_screen_row`, over a pane
+/// `width` px wide of cells `cell_w` x `cell_h` px.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StripView {
     pub top: u64,
     pub rows: u32,
     pub first_screen_row: u16,
     pub width: u32,
+    pub cell_w: u32,
     pub cell_h: u32,
 }
 
-/// The strips the terminal holds: per document row sent, the geometry it was made for and a fingerprint of its
-/// pixels.
+/// An image the terminal holds, by its pixels: the geometry it was made for is in them (its width and height).
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    w: u32,
+    px: Vec<u8>,
+}
+
+struct Image {
+    id: u32,
+    bytes: usize,
+    /// The placement ids (`p=`) in use.
+    placements: BTreeSet<u32>,
+}
+
+/// A run placed: its image, its placement id and its width in cells.
+struct Held {
+    key: Key,
+    p: u32,
+    cells: u32,
+}
+
+/// The images the terminal holds for the selection, and where each is placed (per document row and column).
 #[derive(Default)]
 pub struct Strips {
-    sent: BTreeMap<u64, ((u32, u32), u64)>,
+    images: HashMap<Key, Image>,
+    held: BTreeMap<(u64, u32), Held>,
+    ids: BTreeSet<u32>,
 }
 
 impl Strips {
-    /// The Kitty commands that make the terminal show the selection `rects` on `view`: the strips of rows no longer
-    /// shown or touched are deleted, strips whose pixels or geometry changed are transmitted, and every strip is
-    /// placed (moving it if the view scrolled).
+    /// The Kitty commands that make the terminal show the selection `rects` on `view`: placements no longer wanted
+    /// are removed and images nothing places any more are freed; images not held are transmitted (once, however
+    /// often they are placed); and every run is placed (moving it if the view scrolled).
     pub fn update(&mut self, rects: &[Rect], view: StripView, color: [u8; 4]) -> String {
-        let geometry = (view.width, view.cell_h);
-        let mut wanted = Vec::new();
+        let mut wanted: BTreeMap<(u64, u32), (u32, Key)> = BTreeMap::new();
         for row in view.top..view.top + view.rows as u64 {
-            if let Some(px) = strip(rects, row, view.width, view.cell_h, color) {
-                let mut h = DefaultHasher::new();
-                px.hash(&mut h);
-                wanted.push((row, px, h.finish()));
+            for run in runs(rects, row, view.width, view.cell_w, view.cell_h, color) {
+                wanted.insert((row, run.col), (run.cells, Key { w: run.w, px: run.px }));
             }
         }
         let mut out = String::new();
-        // deletes first: two rows far apart can share an id, and the new one must survive
-        let gone: Vec<u64> = self.sent.keys().copied().filter(|row| !wanted.iter().any(|(r, ..)| r == row)).collect();
-        for row in gone {
-            self.sent.remove(&row);
-            out.push_str(&ansi::delete_image(strip_id(row)));
-        }
-        for (row, px, fingerprint) in &wanted {
-            if self.sent.get(row) != Some(&(geometry, *fingerprint)) {
-                out.push_str(&ansi::transmit_direct(strip_id(*row), view.width, view.cell_h, px));
-                self.sent.insert(*row, (geometry, *fingerprint));
+        // removals first: an image's id is free again for a new one in this update
+        let stale: Vec<(u64, u32)> = self
+            .held
+            .iter()
+            .filter(|(at, h)| wanted.get(at).is_none_or(|(cells, key)| *cells != h.cells || *key != h.key))
+            .map(|(at, _)| *at)
+            .collect();
+        for at in stale {
+            let held = self.held.remove(&at).expect("a held run");
+            let image = self.images.get_mut(&held.key).expect("its image");
+            image.placements.remove(&held.p);
+            if image.placements.is_empty() {
+                out.push_str(&ansi::delete_image(image.id));
+                self.ids.remove(&image.id);
+                self.images.remove(&held.key);
+            } else {
+                out.push_str(&ansi::delete_placement(image.id, held.p));
             }
         }
-        for (row, ..) in &wanted {
+        for (at, (cells, key)) in &wanted {
+            if self.held.contains_key(at) {
+                continue;
+            }
+            if !self.images.contains_key(key) {
+                // the lowest id not in use, below every tile id
+                let id = (1..1 << 15).find(|id| !self.ids.contains(id)).unwrap_or(1);
+                self.ids.insert(id);
+                out.push_str(&ansi::transmit_direct(id, key.w, view.cell_h, &key.px));
+                let bytes = key.px.len();
+                self.images.insert(key.clone(), Image { id, bytes, placements: BTreeSet::new() });
+            }
+            let image = self.images.get_mut(key).expect("its image");
+            let p = (1..).find(|p| !image.placements.contains(p)).unwrap_or(1);
+            image.placements.insert(p);
+            self.held.insert(*at, Held { key: key.clone(), p, cells: *cells });
+        }
+        for ((row, col), held) in &self.held {
             let screen = view.first_screen_row as u64 + (row - view.top);
-            out.push_str(&ansi::place_at(strip_id(*row), screen as u16, view.width, view.cell_h, 1));
+            out.push_str(&ansi::place_cells(self.images[&held.key].id, held.p, screen as u16, *col, held.cells, 1));
         }
         out
     }
 
-    /// The bytes of the strips the terminal holds.
+    /// The bytes of the distinct images the terminal holds for the selection.
     pub fn bytes(&self) -> usize {
-        self.sent.values().map(|((w, h), _)| *w as usize * *h as usize * 4).sum()
+        self.images.values().map(|i| i.bytes).sum()
     }
 
     /// Forget what was sent, after the terminal lost its images (a cleared screen, `delete_all`).
     pub fn forget(&mut self) {
-        self.sent.clear();
+        *self = Strips::default();
     }
 }

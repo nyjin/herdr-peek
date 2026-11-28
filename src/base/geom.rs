@@ -26,23 +26,14 @@ pub const TERMINAL_BUDGET: usize = 64 * 1024 * 1024;
 /// Tiles held beyond the ones the view spans, room for the prefetch.
 pub const SPARE_TILES: u64 = 2;
 
-/// Rows of selection strips the tile size leaves room for. More strips leave the prefetch less room
-/// (`Tiles::capacity`).
-pub const STRIP_RESERVE_ROWS: u64 = 7;
+/// The bytes the tile size leaves room for the selection's images (`overlay`): a selection is a few small images, at
+/// most hundreds of KB. A larger one takes more, which the tiles give up (`Tiles::capacity`); what the terminal frees
+/// meanwhile the retake of a lost tile covers.
+pub const STRIP_RESERVE_BYTES: usize = 1024 * 1024;
 
-/// A row's bytes, the pane's width, at `bytes` a pixel.
-fn row_bytes(g: &Geometry, bytes: usize) -> usize {
-    (g.cols as usize * g.cell_w as usize * bytes).max(1) * (g.cell_h as usize).max(1)
-}
-
-/// A tile row's bytes: RGB, 3 a pixel (tiles are opaque).
+/// A tile row's bytes: the pane's width, a cell tall, RGB, 3 a pixel (tiles are opaque).
 fn tile_row_bytes(g: &Geometry) -> usize {
-    row_bytes(g, 3)
-}
-
-/// A selection strip's bytes: RGBA, 4 a pixel (strips are translucent).
-fn strip_row_bytes(g: &Geometry) -> usize {
-    row_bytes(g, 4)
+    (g.cols as usize * g.cell_w as usize * 3).max(1) * (g.cell_h as usize).max(1)
 }
 
 /// Whole cell rows per tile within `budget` bytes of RGB, at least 1.
@@ -62,16 +53,14 @@ pub struct Raster {
     pub tile_rows: u32,
 }
 
-/// The largest tile height, in cell rows, at which tiles `width_px` wide and `row_px` a row fit `budget` bytes with the
-/// pane's own strips (`g`): at most `TILE_BUDGET`, and few enough that the tiles a view of the pane can span
-/// (`ceil(view rows / tile rows) + 1`), `SPARE_TILES` more, `STRIP_RESERVE_ROWS` of strips and one strip of headroom
-/// fit. The headroom is for a strip sent again under its id: the terminal counts the new image before it lets go of
-/// the old one. Tiles count 3 bytes a pixel, strips 4. `None` when no height of `at_least` rows or more does.
+/// The largest tile height, in cell rows, at which tiles `width_px` wide and `row_px` a row fit `budget` bytes: at most
+/// `TILE_BUDGET`, and few enough that the tiles a view of the pane `g` can span (`ceil(view rows / tile rows) + 1`),
+/// `SPARE_TILES` more and `STRIP_RESERVE_BYTES` for the selection's images fit. Tiles count 3 bytes a pixel. `None`
+/// when no height of `at_least` rows or more does.
 fn largest_fit(g: &Geometry, width_px: u32, row_px: u32, budget: usize, at_least: u32) -> Option<u32> {
     let view = (g.rows as u64).saturating_sub(1).max(1);
-    let strips = (STRIP_RESERVE_ROWS as usize + 1) * strip_row_bytes(g);
     let tile_row = (width_px as usize * 3).max(1) * (row_px as usize).max(1);
-    let room = (budget.saturating_sub(strips) / tile_row) as u64;
+    let room = (budget.saturating_sub(STRIP_RESERVE_BYTES) / tile_row) as u64;
     let mut t = ((TILE_BUDGET / tile_row) as u64).max(1);
     while t >= at_least as u64 {
         if (view.div_ceil(t) + 1 + SPARE_TILES) * t <= room {
@@ -180,11 +169,6 @@ impl Viewport {
     /// Cell rows per tile (`raster`).
     pub fn tile_rows(&self) -> u32 {
         self.raster().tile_rows
-    }
-
-    /// A selection strip's bytes of RGBA in the terminal: one row, the pane's width.
-    pub fn strip_bytes(&self) -> usize {
-        self.width_px() as usize * self.g.cell_h as usize * 4
     }
 
     /// A tile's bytes of RGB in the terminal, at the raster.

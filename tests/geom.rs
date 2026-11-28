@@ -11,21 +11,20 @@ fn tile_rows_from_budget() {
 }
 
 #[test]
-fn fit_tile_rows_counts_tiles_in_rgb_and_strips_in_rgba() {
-    // The room is TERMINAL_BUDGET less (STRIP_RESERVE_ROWS + 1) strips of RGBA, over a tile row's RGB bytes; the tiles
-    // a view spans (ceil(70 / t) + 1) and SPARE_TILES more, t rows each, must fit it.
-    // 301 x 71 cells of 16 x 36 px: the 2x built-in screen. A tile row is 4816 x 36 x 3 = 520,128 B, a strip
-    // 693,504 B; the room is (67,108,864 - 8 x 693,504) / 520,128 = 118 rows. 14 rows a tile: (5 + 3) x 14 = 112 fit,
-    // 15 would take 120.
+fn fit_tile_rows_counts_tiles_in_rgb_and_leaves_the_strip_reserve() {
+    // The room is TERMINAL_BUDGET less STRIP_RESERVE_BYTES (1 MiB), over a tile row's RGB bytes; the tiles a view
+    // spans (ceil(70 / t) + 1) and SPARE_TILES more, t rows each, must fit it.
+    // 301 x 71 cells of 16 x 36 px: the 2x built-in screen. A tile row is 4816 x 36 x 3 = 520,128 B; the room is
+    // (67,108,864 - 1,048,576) / 520,128 = 127 rows. 18 rows a tile: (4 + 3) x 18 = 126 fit, 19 would take 133.
     let at2x = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
-    assert_eq!(fit_tile_rows(&at2x, TERMINAL_BUDGET), 14);
+    assert_eq!(fit_tile_rows(&at2x, TERMINAL_BUDGET), 18);
     // the same cells at 1x (8 x 18 px): the 12 MiB cap binds, 12 MiB / (2408 x 18 x 3) = 96 rows, and
-    // (ceil(70 / 96) + 3) x 96 = 384 rows fit the 505 the room holds
+    // (ceil(70 / 96) + 3) x 96 = 384 rows fit the 508 the room holds
     let at1x = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
     assert_eq!(fit_tile_rows(&at1x, TERMINAL_BUDGET), 96);
-    // 150 x 71 cells of 16 x 36 px: a tile row is 2400 x 36 x 3 = 259,200 B, the reserve 8 x 345,600 = 2,764,800 B,
-    // so the room is (67,108,864 - 2,764,800) / 259,200 = 248 rows. The 12 MiB cap gives 48 rows, and
-    // (ceil(70 / 48) + 3) x 48 = 240 fit the 248
+    // 150 x 71 cells of 16 x 36 px: a tile row is 2400 x 36 x 3 = 259,200 B, so the room is
+    // (67,108,864 - 1,048,576) / 259,200 = 254 rows. The 12 MiB cap gives 48 rows, and
+    // (ceil(70 / 48) + 3) x 48 = 240 fit the 254
     let narrow = Geometry { cols: 150, rows: 71, cell_w: 16, cell_h: 36 };
     assert_eq!(fit_tile_rows(&narrow, TERMINAL_BUDGET), 48);
 }
@@ -34,13 +33,13 @@ fn fit_tile_rows_counts_tiles_in_rgb_and_strips_in_rgba() {
 fn the_raster_is_native_where_the_view_fits_and_lower_where_it_does_not() {
     // 301 x 71 cells of 16 x 36 px in 64 MiB: native, 14-row tiles (`fit_tile_rows`)
     let at2x = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
-    assert_eq!(raster(&at2x, TERMINAL_BUDGET), Raster { row_px: 36, width_px: 4816, tile_rows: 14 });
-    // 376 x 94 cells (a 6K screen at 2x, full screen): a strip is 6016 x 36 x 4 = 866,304 B, the reserve 8 of them
-    // (6,930,432 B). At 33 px a row the raster is 5515 px wide (6016 x 33 / 36 = 5514.7), a tile row 5515 x 33 x 3 =
-    // 545,985 B, and the room (67,108,864 - 6,930,432) / 545,985 = 110 rows: 5-row tiles, (ceil(93 / 5) + 3) x 5 = 110.
-    // At 34 px the room is 103 rows and no tile of 4 rows or more fits: (24 + 3) x 4 = 108.
+    assert_eq!(raster(&at2x, TERMINAL_BUDGET), Raster { row_px: 36, width_px: 4816, tile_rows: 18 });
+    // 376 x 94 cells (a 6K screen at 2x, full screen), 1 MiB reserved for the selection. At 34 px a row the raster is
+    // 5682 px wide (6016 x 34 / 36 = 5681.8), a tile row 5682 x 34 x 3 = 579,564 B, and the room
+    // (67,108,864 - 1,048,576) / 579,564 = 113 rows: 5-row tiles, (ceil(93 / 5) + 3) x 5 = 110 fit, 6 rows would take
+    // 114. At 35 px the room is 107 rows and no tile of 4 rows or more fits: (24 + 3) x 4 = 108.
     let big = Geometry { cols: 376, rows: 94, cell_w: 16, cell_h: 36 };
-    assert_eq!(raster(&big, TERMINAL_BUDGET), Raster { row_px: 33, width_px: 5515, tile_rows: 5 });
+    assert_eq!(raster(&big, TERMINAL_BUDGET), Raster { row_px: 34, width_px: 5682, tile_rows: 5 });
     // a pane so large that not even a quarter fits keeps the quarter (36 / 4 = 9 px a row)
     let huge = Geometry { cols: 2000, rows: 600, cell_w: 16, cell_h: 36 };
     assert_eq!(raster(&huge, TERMINAL_BUDGET).row_px, 9);
@@ -52,8 +51,8 @@ fn the_raster_is_the_largest_that_fits() {
     let budget = 24 * 1024 * 1024;
     let r = raster(&g, budget);
     assert!(r.row_px < 36, "{r:?}");
-    // the strips are the pane's own, native; the tiles a view spans, `SPARE_TILES` more and them fit the budget
-    let strips = (STRIP_RESERVE_ROWS as usize + 1) * 4816 * 36 * 4;
+    // the tiles a view spans, `SPARE_TILES` more and the strip reserve fit the budget
+    let strips = STRIP_RESERVE_BYTES;
     let fits = |r: &Raster| {
         let spans = 70u64.div_ceil(r.tile_rows as u64) + 1 + SPARE_TILES;
         let tile = r.tile_rows as usize * r.width_px as usize * r.row_px as usize * 3;

@@ -408,8 +408,8 @@ fn resize_restores_the_anchor_with_the_proportional_fallback() {
 
 #[test]
 fn a_height_only_resize_cuts_new_tiles_in_a_new_layout() {
-    // At 2x on a full-width pane tiles follow the pane's height too (`geom::fit_tile_rows`): 71 rows give 14-row tiles,
-    // 61 rows 16-row ones. A resize that changes only the height relays out: the web view gets the new tile's height
+    // At 2x on a full-width pane tiles follow the pane's height too (`geom::fit_tile_rows`): 71 rows give 18-row tiles,
+    // 61 rows 21-row ones. A resize that changes only the height relays out: the web view gets the new tile's height
     // and the old layout's tiles are never placed again.
     let e = env();
     let mut v = shown(&e);
@@ -418,15 +418,15 @@ fn a_height_only_resize_cuts_new_tiles_in_a_new_layout() {
     v.vp.g = tall;
     v.vp.dpr = 2.0;
     v.vp.cell_h_pt = Some(18.0);
-    assert_eq!(v.vp.tile_rows(), 14);
+    assert_eq!(v.vp.tile_rows(), 18);
     let generation = v.tiles.generation;
     let fx = v.resized(10.0);
     let (_, anchor) = eval_for(&fx, |r| matches!(r, Reply::ScrollAnchor(_)));
     let fx = v.replied(anchor, Some("[3,0.5]".into()), 11.0);
     let [Effect::Measure(m @ Measure::Relayout(_))] = fx.as_slice() else { panic!("{fx:?}") };
     let fx = v.measured(m.clone(), reading(short), 12.0);
-    assert_eq!(v.vp.tile_rows(), 16);
-    assert_eq!(fx[0], Effect::SetFrame(v.vp.css_w(), 16.0 * 36.0 / 2.0));
+    assert_eq!(v.vp.tile_rows(), 21);
+    assert_eq!(fx[0], Effect::SetFrame(v.vp.css_w(), 21.0 * 36.0 / 2.0));
     let (_, width) = eval_for(&fx, |r| matches!(r, Reply::Width { .. }));
     let Reply::Width { inner, .. } = width.clone() else { unreachable!() };
     let fx = v.replied(width, Some(format!("[{inner},4000]")), 13.0);

@@ -1,6 +1,6 @@
 //! The viewer's sub-states: each test pins a rule the viewer follows today (the formulas copied from
 //! `src/mac/viewer.rs` at the base of this task) or one of the spec's behaviour decisions.
-use peek::base::geom::{self, Geometry, Rect, Viewport, TERMINAL_BUDGET, TILE_BUDGET};
+use peek::base::geom::{self, Geometry, Rect, Viewport, STRIP_RESERVE_BYTES, TERMINAL_BUDGET, TILE_BUDGET};
 use peek::base::model::{Item, Mode, SelOp};
 use peek::core::choices::{self, Choices};
 use peek::core::document::Document;
@@ -12,6 +12,7 @@ use peek::core::selection::Selection;
 use peek::core::theme_state::{AfterAsk, ThemeState};
 use peek::core::tiles::Tiles;
 use peek::core::FIRST_ROW;
+use peek::services::overlay::{self, StripView};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -210,10 +211,11 @@ fn tiles_held_in_the_terminal_fit_in_herdrs_pane() {
 
 #[test]
 fn strips_held_take_room_from_the_tiles() {
-    // the same pane with 30 rows of selection strips held (5.2 MB): one tile fewer fits, and the view stays whole
+    // the same pane with 5 MiB of selection images held (a very large selection): one tile fewer fits, and the view
+    // stays whole
     let g = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
     let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
-    let strips = 30 * vp.strip_bytes();
+    let strips = 5 * 1024 * 1024;
     let mut tiles = Tiles::default();
     tiles.reserved = strips;
     assert_eq!(Tiles::default().capacity(&vp), 5);
@@ -245,7 +247,7 @@ fn at_equal_distance_the_tile_above_is_freed_first() {
     assert!(t > rows as u64 && (t - rows as u64) % 2 == 0, "{t} rows a tile");
     vp.view_top = 10 * t + (t - rows as u64) / 2;
     let mut tiles = Tiles::default();
-    tiles.reserved = TERMINAL_BUDGET - vp.strip_bytes() - 2 * vp.tile_bytes();
+    tiles.reserved = TERMINAL_BUDGET - 2 * vp.tile_bytes();
     assert_eq!(tiles.capacity(&vp), 2);
     tiles.ready.extend([9, 11]);
     let plan = tiles.plan(&vp, rows, FIRST_ROW);
@@ -254,40 +256,55 @@ fn at_equal_distance_the_tile_above_is_freed_first() {
 }
 
 #[test]
-fn strips_coming_free_tiles_even_when_nothing_is_captured() {
-    // 2x full width, 14-row tiles: the view at row 100 (tiles 7..=12) and the 9 tiles the budget holds (5..=13) are
-    // ready. A selection of 7 rows comes into view: before its strips are sent, the draw (which captures nothing)
-    // frees the tile farthest from the view (5), so the tiles and the strips fit; the prefetch then frees nothing more.
+fn a_selection_coming_frees_tiles_even_when_nothing_is_captured() {
+    // 2x full width, 18-row tiles: the view at row 100 (tiles 5..=9) and the 7 tiles the budget holds (4..=10) are
+    // ready. A selection of 8 MiB comes into view: before its images are sent, the draw (which captures nothing)
+    // frees one tile, the farthest from the view (4 and 10 are the same distance: the one above goes), so the tiles
+    // and the selection fit; the prefetch then frees nothing more.
     let g = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
     let vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 3_220_093.0, view_top: 100, cell_h_pt: None, budget: TERMINAL_BUDGET };
-    assert_eq!(vp.tile_rows(), 14);
+    assert_eq!(vp.tile_rows(), 18);
     let mut tiles = Tiles::default();
-    tiles.ready.extend(5..14);
+    tiles.ready.extend(4..11);
     assert_eq!(tiles.ready.len(), Tiles::default().capacity(&vp));
-    tiles.reserved = 7 * vp.strip_bytes();
+    tiles.reserved = 8 * 1024 * 1024;
     let plan = tiles.plan(&vp, 70, FIRST_ROW);
     assert_eq!(plan.capture, None);
-    let mut freed = plan.evict.clone();
-    freed.sort();
-    assert_eq!(freed, vec![5]);
-    assert!(tiles.ready.len() * vp.tile_bytes() + tiles.reserved + vp.strip_bytes() <= HERDR_PANE_IMAGES);
+    assert_eq!(plan.evict, vec![4]);
+    assert!(tiles.ready.len() * vp.tile_bytes() + tiles.reserved <= HERDR_PANE_IMAGES);
     assert!(tiles.prefetch(&vp, 70).evict.is_empty());
 }
 
 #[test]
-fn a_2x_full_width_pane_holds_its_view_two_spare_tiles_and_a_short_selection() {
+fn a_2x_full_width_pane_holds_its_view_two_spare_tiles_and_the_reserve() {
     // The built-in screen: 301 x 71 cells of 16 x 36 device px. With 12 MiB tiles (24 rows of RGB) a view spans 5 of
-    // them, 62.4 MB, and 7 rows of strips would overflow herdr's 64 MiB. Tiles are cut so that the view's tiles, two
-    // spare ones and 7 rows of strips fit; prefetch still has room with those strips held.
+    // them, 62.4 MB, and the selection's images would overflow herdr's 64 MiB. Tiles are cut so that the view's tiles,
+    // two spare ones and the 1 MiB reserve fit; prefetch still has room with that reserve held.
     let g = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
     let mut vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     let t = vp.tile_rows() as u64;
-    assert_eq!(t, 14);
+    assert_eq!(t, 18);
     let rows = g.rows as u64 - 1;
     let spans = rows.div_ceil(t) + 1;
-    let strips = 7 * vp.strip_bytes();
-    assert!((spans + 2) as usize * vp.tile_bytes() + strips <= HERDR_PANE_IMAGES, "{t} rows a tile");
-    assert!(scroll_over(&mut vp, wheel_path(t), strips) >= 2, "prefetch has room");
+    let reserve = STRIP_RESERVE_BYTES;
+    assert!((spans + 2) as usize * vp.tile_bytes() + reserve <= HERDR_PANE_IMAGES, "{t} rows a tile");
+    assert!(scroll_over(&mut vp, wheel_path(t), reserve) >= 2, "prefetch has room");
+}
+
+#[test]
+fn selecting_the_whole_view_at_2x_keeps_every_view_tile_ready_within_the_budget() {
+    // 70 full lines of the built-in screen's pane, each with an edge inside a cell at both ends: a few small images,
+    // far under the reserve, however much of the view is selected
+    let g = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
+    let mut vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
+    let rects: Vec<Rect> =
+        (0..140).map(|i| Rect { x: 10.3, y: 17.3 + i as f64 * 34.2, w: 4816.0 - 31.7, h: 34.2 }).collect();
+    let view = StripView { top: 0, rows: 70, first_screen_row: FIRST_ROW, width: 4816, cell_w: 16, cell_h: 36 };
+    let held = overlay::image_bytes(&rects, view);
+    assert!(held > 0 && held < STRIP_RESERVE_BYTES / 4, "{held} bytes");
+    let t = vp.tile_rows() as u64;
+    // the whole view stays ready, and tiles and selection stay within herdr's 64 MiB, along a scroll
+    scroll_over(&mut vp, wheel_path(t), held);
 }
 
 #[test]

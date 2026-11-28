@@ -42,10 +42,16 @@ fn transmit_chunked(format: u8, image: u32, w: u32, h: u32, pixels: &[u8]) -> St
     out
 }
 
-/// Show an image of `w` x `h` px at terminal row `row`, from its top left, over the tiles (`z` above them),
-/// without moving the cursor.
-pub fn place_at(image: u32, row: u16, w: u32, h: u32, z: i32) -> String {
-    format!("\x1b[{row};1H\x1b_Ga=p,i={image},p=1,x=0,y=0,w={w},h={h},z={z},C=1,q=2\x1b\\")
+/// Show placement `p` of `image` over `cells` cells of one row, from cell `col` (0-based) of terminal row `row`, above
+/// the tiles (`z`), without moving the cursor: the image is stretched over those whole cells. No pixel offsets, which
+/// herdr distorts. The same image can be placed again under another `p`.
+pub fn place_cells(image: u32, p: u32, row: u16, col: u32, cells: u32, z: i32) -> String {
+    format!("\x1b[{row};{}H\x1b_Ga=p,i={image},p={p},c={cells},r=1,z={z},C=1,q=2\x1b\\", col + 1)
+}
+
+/// Remove placement `p` of `image`, keep its data and its other placements.
+pub fn delete_placement(image: u32, p: u32) -> String {
+    format!("\x1b_Ga=d,d=i,i={image},p={p},q=2\x1b\\")
 }
 
 /// Show `p` at its row, full width, without moving the cursor. Placing the same image again moves it. Errors are

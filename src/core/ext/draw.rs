@@ -52,7 +52,7 @@ impl Viewer {
         // the selection over the tiles, on the rows they show
         let rows = plan.place.iter().map(|(_, p)| p.rows).sum();
         let (top, cell_h) = (self.vp.view_top, self.vp.g.cell_h);
-        let view = StripView { top, rows, first_screen_row: FIRST_ROW, width: w, cell_h };
+        let view = StripView { top, rows, first_screen_row: FIRST_ROW, width: w, cell_w: self.vp.g.cell_w, cell_h };
         let color = overlay::selection_color(self.theme.theme.base);
         s.push_str(&self.sel.strips.update(&self.sel.rects, view, color));
         let (last_row, cols) = (self.vp.g.rows, self.vp.g.cols);
@@ -182,7 +182,7 @@ impl Viewer {
         fx
     }
 
-    /// The bytes the selection's strips take in the terminal: those sent, or those the view's selection is about to
+    /// The bytes the selection's images take in the terminal: those sent, or those the view's selection is about to
     /// send, whichever is more.
     fn strip_reserve(&self) -> usize {
         let view = StripView {
@@ -190,9 +190,10 @@ impl Viewer {
             rows: self.view_rows(),
             first_screen_row: FIRST_ROW,
             width: self.vp.width_px(),
+            cell_w: self.vp.g.cell_w,
             cell_h: self.vp.g.cell_h,
         };
-        let coming = overlay::strip_rows(&self.sel.rects, view) * self.vp.strip_bytes();
+        let coming = overlay::image_bytes(&self.sel.rects, view);
         self.sel.strips.bytes().max(coming)
     }
 

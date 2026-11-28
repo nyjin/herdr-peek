@@ -193,16 +193,28 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
   bands). Herdr's pane keeps 64 MiB of Kitty images (0.9.0 to 0.9.5) and, to take a new one, frees old ones without a
   word: the unplaced ones first, then placed ones, the oldest first; Ghostty 1.4.0 keeps 320 MB per screen. Peek kept
   up to eight 12 MB tiles ready, so a tile it placed later was gone and showed as the page background. Now the tiles
-  held, with the selection's strips (those sent, or those the view is about to send), stay within 64 MiB
-  (`geom::TERMINAL_BUDGET`), less one strip of headroom: a strip sent again under its id counts twice for a moment. A
-  capture for the view first frees the ready tiles farthest from it, and the idle prefetch takes the missing tile
-  nearest the view only when a farther one can make room. Tiles are cut to fit (`geom::raster`, its `tile_rows`): at
-  most 12 MiB, and small enough that the tiles a view spans, two spare tiles and 7 rows of strips fit (tiles count 3
-  bytes a pixel, strips 4). That leaves 1x full-width tiles at 96 rows (12 MB); at 2x full width they are 14 rows
-  (7.3 MB, 6 per view) where 12 MiB tiles (24 rows, 5 per view) left no room at all. At equal distance from the view
-  the tile above is freed before the one below, the prefetch having taken below first. Placements report errors
+  held, with the selection's images (those sent, or those the view is about to send), stay within 64 MiB
+  (`geom::TERMINAL_BUDGET`). A capture for the view first frees the ready tiles farthest from it, and the idle
+  prefetch takes the missing tile nearest the view only when a farther one can make room. Tiles are cut to fit
+  (`geom::raster`, its `tile_rows`): at most 12 MiB, and small enough that the tiles a view spans, two spare tiles
+  and a fixed reserve of 1 MiB for the selection's images (`geom::STRIP_RESERVE_BYTES`) fit (tiles count 3 bytes a
+  pixel). That leaves 1x full-width tiles at 96 rows (12 MB); at 2x full width they are 18 rows (9.4 MB, 5 per view)
+  where 12 MiB tiles (24 rows, 5 per view) left no room for the two spare tiles. At equal distance from the view the
+  tile above is freed before the one below, the prefetch having taken below first. Placements report errors
   (`q=1`): a tile the terminal answers `ENOENT` for is captured again, once per tile and view position, so a terminal
   that cannot hold the view does not loop.
+- The selection's images (`services::overlay`). Herdr places images in whole cells, so each cell row of the
+  selection is cut into runs of whole cells:
+  - consecutive cells the coverage does not change across, left to right (coloured over the same pixel rows in every
+    column), are one image 1 px wide and a cell tall, stretched over them with `c=<cells>,r=1`;
+  - a cell the coverage changes inside (a selection's edge) has an image of its own, a cell large, placed as it is.
+  - Images with the same pixels are sent once and placed as often as needed, each placement under its own `p=`.
+    No pixel offsets (`X=`/`Y=`), which herdr distorts.
+  - A change of the selection removes the placements it stops using (`a=d,d=i,i=,p=`) and frees an image nothing
+    places any more (`d=I`); image ids stay below every tile id. The colour, the alpha and "set, not blended" are
+    as they were.
+  - A paragraph of 20 lines at 2x full width is a handful of images and under 100 KB, where it was 14 MB. The
+    reserve is a fixed 1 MiB; a selection over it is covered by the retake.
 - Resize: re-measure (cells and pixels from `TIOCGWINSZ`), re-lay out, keep the reading position by the element at
   the top of the screen, drop and rebuild the tiles.
 - The device pixel ratio starts as the scale of the screen showing the terminal's window, then follows the pane's
@@ -250,8 +262,10 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
 - A drag selects from the press to the pointer; a double-click selects a word (`Intl.Segmenter`, Korean included; at
   a word's end, that word). Releasing copies the rendered text as plain text, as Safari copies it (the source view:
   the file's lines without line numbers), with a pasteboard mark that select to open skips, and a toast
-  `● Copied to clipboard` stands for 2 s. The selection is drawn as translucent strips over the tiles in herdr's own
-  selection colour; `Esc` (when neither the find row nor the `…` row is open), a click and another page take it away;
+  `● Copied to clipboard` stands for 2 s. The selection is drawn as small translucent images over the tiles in
+  herdr's own selection colour (since 2026-11-28: before, one image the pane's width for each row of the selection, up
+  to 693 KB each at 2x); `Esc` (when neither the find row nor the `…` row is open), a click and another page take it
+  away;
   zoom and a pane resize keep it. Its rectangles are asked for again after a resize, a zoom or late images; until the
   answer it is not drawn, but it is still there, and `Esc` or a click takes it away then too (changed 2026-11-21,
   behaviour decision 6 of the layered-core design: before, the emptied rectangle list read as no selection).

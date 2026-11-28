@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 const TIME: LocalTime = LocalTime { year: 2026, month: 11, day: 28, hour: 1, minute: 2, second: 3 };
 const TOAST: &str = "Lower resolution: the pane is larger than herdr's image memory";
-/// 6K at 2x, full screen: its picture needs a lower raster in 64 MiB (`geom::raster`: 33 px a row).
+/// 6K at 2x, full screen: its picture needs a lower raster in 64 MiB (`geom::raster`: 34 px a row).
 const BIG: Geometry = Geometry { cols: 376, rows: 94, cell_w: 16, cell_h: 36 };
 /// The built-in screen at 2x: native.
 const SMALL: Geometry = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
@@ -111,10 +111,10 @@ fn a_pane_larger_than_the_budget_is_captured_and_placed_at_a_lower_resolution() 
     let fx = load(&mut v, &e, BIG);
     // the raster is logged, and the user told once
     let line = logged(&fx, "raster").expect("a raster line");
-    assert_eq!((line["row_px"].as_u64(), line["cell_h"].as_u64(), line["tile_rows"].as_u64()), (Some(33), Some(36), Some(5)));
+    assert_eq!((line["row_px"].as_u64(), line["cell_h"].as_u64(), line["tile_rows"].as_u64()), (Some(34), Some(36), Some(5)));
     assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some(TOAST));
-    // the first tile is snapshotted at the raster's size: 5515 px wide, 5 rows of 33 px
-    assert_eq!(tile_out(&mut v, &fx, 4.0), (5515, 165));
+    // the first tile is snapshotted at the raster's size: 5682 px wide, 5 rows of 34 px
+    assert_eq!(tile_out(&mut v, &fx, 4.0), (5682, 170));
     v.gate.lock = Lock::Free;
     // the view's tiles placed: each placement stretches its source over the pane's 376 columns
     let tiles = 0..(v.vp.view_top + 93).div_ceil(5) + 2;
@@ -122,7 +122,7 @@ fn a_pane_larger_than_the_budget_is_captured_and_placed_at_a_lower_resolution() 
     let fx = v.draw(5.0, 5.0);
     let placed = placements(&fx);
     assert!(!placed.is_empty(), "{fx:?}");
-    assert!(placed.iter().all(|p| p.contains(",w=5515,") && p.contains(",c=376,r=")), "{placed:?}");
+    assert!(placed.iter().all(|p| p.contains(",w=5682,") && p.contains(",c=376,r=")), "{placed:?}");
 }
 
 /// The pane resized to `g` through the real relayout, from `t` ms on: the effects of its last step.
@@ -160,11 +160,11 @@ fn coming_back_to_native_after_a_resize_shows_nothing_and_places_as_before() {
     let fx = resize_to(&mut v, SMALL, 10.0);
     assert!(v.tiles.generation > generation, "a raster change is a new layout");
     let line = logged(&fx, "raster").expect("a raster line");
-    assert_eq!((line["row_px"].as_u64(), line["cell_h"].as_u64(), line["tile_rows"].as_u64()), (Some(36), Some(36), Some(14)));
+    assert_eq!((line["row_px"].as_u64(), line["cell_h"].as_u64(), line["tile_rows"].as_u64()), (Some(36), Some(36), Some(18)));
     assert!(v.last.toast.is_none(), "no toast on the way back");
-    assert_eq!(v.vp.raster(), Raster { row_px: 36, width_px: 4816, tile_rows: 14 });
-    // the capture asks for the native size (a tile of 14 rows of 36 px) and the placements carry no cells
-    assert_eq!(tile_out(&mut v, &fx, 15.0), (4816, 504));
+    assert_eq!(v.vp.raster(), Raster { row_px: 36, width_px: 4816, tile_rows: 18 });
+    // the capture asks for the native size (a tile of 18 rows of 36 px) and the placements carry no cells
+    assert_eq!(tile_out(&mut v, &fx, 15.0), (4816, 648));
     v.gate.lock = Lock::Free;
     v.tiles.ready.extend(0..30);
     let placed = placements(&v.draw(16.0, 16.0));
@@ -180,7 +180,7 @@ fn the_toast_comes_once_and_a_native_pane_has_none() {
     assert!(v.last.toast.is_none(), "no toast at native");
     // the first layout is logged too
     assert_eq!(logged(&fx, "raster").unwrap()["row_px"], 36);
-    assert_eq!(tile_out(&mut v, &fx, 4.0), (4816, 504));
+    assert_eq!(tile_out(&mut v, &fx, 4.0), (4816, 648));
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn a_click_on_a_cell_gives_the_same_page_point_at_any_raster() {
     };
     let (reduced, a) = click(TERMINAL_BUDGET);
     let (native, b) = click(1024 * 1024 * 1024);
-    assert_eq!((reduced, native), (33, 36));
+    assert_eq!((reduced, native), (34, 36));
     assert_eq!(a, b);
 }
 
@@ -263,7 +263,7 @@ fn growing_to_a_pane_that_does_not_fit_lowers_the_resolution_with_a_toast() {
     let fx = resize_to(&mut v, BIG, 10.0);
     assert!(v.tiles.generation > generation, "a raster change is a new layout");
     let line = logged(&fx, "raster").expect("a raster line");
-    assert_eq!((line["row_px"].as_u64(), line["tile_rows"].as_u64()), (Some(33), Some(5)));
+    assert_eq!((line["row_px"].as_u64(), line["tile_rows"].as_u64()), (Some(34), Some(5)));
     assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some(TOAST));
-    assert_eq!(tile_out(&mut v, &fx, 15.0), (5515, 165));
+    assert_eq!(tile_out(&mut v, &fx, 15.0), (5682, 170));
 }

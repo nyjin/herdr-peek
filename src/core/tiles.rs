@@ -103,10 +103,10 @@ impl Tiles {
         PrefetchPlan { evict, capture }
     }
 
-    /// How many tiles the terminal can hold for peek: the budget, less the other images and a strip of headroom (a
-    /// strip sent again counts twice for a moment), over a tile's bytes; at least one.
+    /// How many tiles the terminal can hold for peek: the budget, less the other images (the selection's, at least
+    /// `STRIP_RESERVE_BYTES`, which the tiles are cut for), over a tile's bytes; at least one.
     pub fn capacity(&self, vp: &Viewport) -> usize {
-        let room = vp.budget.saturating_sub(self.reserved + vp.strip_bytes());
+        let room = vp.budget.saturating_sub(self.reserved.max(geom::STRIP_RESERVE_BYTES));
         (room / vp.tile_bytes().max(1)).max(1)
     }
 

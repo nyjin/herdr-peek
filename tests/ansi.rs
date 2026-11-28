@@ -84,13 +84,6 @@ fn small_direct_transmission_is_one_command() {
     assert!(out.contains(",m=0;"), "{out}");
 }
 
-#[test]
-fn placement_over_tiles_has_a_z() {
-    let out = place_at(7, 4, 800, 36, 1);
-    assert!(out.contains("\x1b[4;1H"), "{out}");
-    assert!(out.contains("a=p,i=7,p=1,x=0,y=0,w=800,h=36,z=1,C=1,q=2"), "{out}");
-}
-
 fn unbase64(s: &str) -> Vec<u8> {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = Vec::new();
@@ -135,4 +128,13 @@ fn a_pill_stands_centred_or_at_the_left_of_a_cleared_row() {
     assert_eq!(pill("x", 24, None), "\x1b[24;1H\x1b[2K\x1b[7m x \x1b[27m");
     // " ok " is four columns: (10 - 4) / 2 = 3 spaces before it
     assert_eq!(pill("ok", 3, Some(10)), "\x1b[3;1H\x1b[2K   \x1b[7m ok \x1b[27m");
+}
+
+#[test]
+fn a_run_is_placed_over_cells_with_its_own_placement_id() {
+    // a 1 px wide image stretched over 20 columns of one row, from column 3 (the cursor goes to column 4, 1-based),
+    // above the tiles; no pixel offsets
+    assert_eq!(place_cells(7, 2, 5, 3, 20, 1), "\x1b[5;4H\x1b_Ga=p,i=7,p=2,c=20,r=1,z=1,C=1,q=2\x1b\\");
+    // one placement of an image goes, its data and other placements stay
+    assert_eq!(delete_placement(7, 2), "\x1b_Ga=d,d=i,i=7,p=2,q=2\x1b\\");
 }
