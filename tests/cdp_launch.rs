@@ -89,7 +89,8 @@ fn a_start_that_never_answers_times_out() {
     let pids = dir.path().join("pids");
     let chrome = fake(dir.path(), "chrome", &format!("echo $$ >> '{}'\nexec sleep 60\n", pids.display()));
     let main = ChannelLoop::new();
-    let Err(e) = launch_within(&chrome, dir.path(), main.poster(), Duration::from_millis(500)) else {
+    // the bound leaves the fake ample time to write its pid, even on a loaded machine
+    let Err(e) = launch_within(&chrome, dir.path(), main.poster(), Duration::from_secs(2)) else {
         panic!("a silent browser answered")
     };
     assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
