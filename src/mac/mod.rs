@@ -1,8 +1,7 @@
 //! macOS adapters behind `base::platform`'s traits: the hidden WebKit view (`webview`), the main loop (`main_loop`),
-//! system values (`system`), the pasteboard (`clipboard`) and the Keychain (`keychain`). They import only `base`;
+//! system values (`system`), and the pasteboard (`clipboard`). They import only `base`;
 //! `platform` puts them together with the adapters the entry point builds from the other folders.
 pub mod clipboard;
-pub mod keychain;
 pub mod main_loop;
 pub mod system;
 pub mod webview;
@@ -12,7 +11,7 @@ use objc2::MainThreadMarker;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// The macOS platform: WebKit, the main dispatch queue, AppKit's values, the pasteboard and the Keychain, with the
+/// The macOS platform: WebKit, the main dispatch queue, AppKit's values, and the pasteboard, with the
 /// terminal `tty`, the tile transport `images` (the web view stashes its snapshots there), the file watch `watch` and
 /// the opener `opener`, which are not macOS's own. The application is made first (`MacLoop::new`), before AppKit is
 /// asked for values. Call it on the main thread, as `main` runs.
@@ -29,7 +28,6 @@ pub fn platform(
         main,
         system: Rc::new(system::MacSystem::new(mtm)),
         clipboard: Rc::new(clipboard::Pasteboard),
-        tokens: Arc::new(keychain::Keychain),
         watch,
         opener,
         tty,

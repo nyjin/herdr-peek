@@ -137,8 +137,7 @@ fn text_take_width_matches_cut_and_fit_tail() {
 }
 
 #[test]
-fn one_esc_for_pages_and_error_pages() {
-    // what page.rs's own `esc` and fetch's both gave
+fn esc_escapes_the_five_html_characters() {
     assert_eq!(esc("<a href=\"x\">&'"), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;");
 }
 

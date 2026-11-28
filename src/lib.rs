@@ -2,10 +2,10 @@
 //! pane beside it. Design: docs/superpowers/specs/2026-11-15-peek-webkit-viewer-design.md.
 //!
 //! Layers, each importing only its own layer or lower ones (`tests/layers.rs`): `base` (data types, pure helpers,
-//! platform traits), `services` (pages, themes, scripts, fetching, path resolution, state, herdr calls, row-1
+//! platform traits), `services` (pages, themes, scripts, path resolution, state, herdr calls, row-1
 //! widgets), `core` (the viewer's state and rules), and the entry points (`main.rs`, `cli`, `driver`: the viewer's
 //! loop). The adapters implement `base::platform`'s traits and import only `base`: `unix` (terminal, shared memory,
-//! locks, socket check), `portable` (file events, opener) and `mac` (WebKit, main loop, system values, Keychain,
+//! locks, socket check), `portable` (file events, opener) and `mac` (WebKit, main loop, system values,
 //! clipboard; macOS only). Everything but `mac` builds and tests on Linux too.
 pub mod base;
 pub mod cli;

@@ -9,8 +9,8 @@ pub struct Document {
     pub title: String,
     /// The number of the latest page load: a reply about an older load is stale.
     pub marker: u64,
-    /// The number of the latest open asked for (or of the choice list shown): an open still waiting for the cell size
-    /// or for its fetch, asked for before it, is stale.
+    /// The number of the latest open asked for (or of the choice list shown): an open still waiting for the cell size,
+    /// asked for before it, is stale.
     pub asked: u64,
     /// The latest load is on screen (and nothing, such as the choice list, stands over it).
     pub loaded: bool,

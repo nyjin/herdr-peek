@@ -1,10 +1,9 @@
 //! The terminal on POSIX: the pane's size (`TIOCGWINSZ`), raw mode as a guard, SIGWINCH as a flag, SIGINT, SIGTERM
-//! and SIGHUP as a flag with a fallback, stdin read with a timeout and stdout written (`UnixTty`, the viewer's `Tty`),
-//! and stdin read without echo for a secret (`NoEcho`, the second guard).
+//! and SIGHUP as a flag with a fallback, stdin read with a timeout and stdout written (`UnixTty`, the viewer's `Tty`).
 use crate::base::geom::Geometry;
 use crate::base::platform::Tty;
 use std::any::Any;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -215,30 +214,3 @@ pub fn pixel_size_known() -> bool {
     (unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0) && ws.ws_xpixel > 0 && ws.ws_ypixel > 0
 }
 
-/// One secret line from stdin after a prompt on stderr; without echo when stdin is a terminal.
-pub fn read_secret(prompt: &str) -> io::Result<String> {
-    eprint!("{prompt}");
-    io::stderr().flush()?;
-    let quiet = NoEcho::on_stdin();
-    let mut line = String::new();
-    io::stdin().lock().read_line(&mut line)?;
-    if quiet.is_some() {
-        eprintln!();
-    }
-    Ok(line.trim().to_string())
-}
-
-/// Terminal echo off on stdin until dropped.
-pub struct NoEcho {
-    _mode: Mode,
-}
-
-impl NoEcho {
-    pub fn on_stdin() -> Option<NoEcho> {
-        // SAFETY: isatty(3) on fd 0.
-        if unsafe { libc::isatty(0) } != 1 {
-            return None;
-        }
-        Mode::set(|t| t.c_lflag &= !libc::ECHO).map(|m| NoEcho { _mode: m })
-    }
-}

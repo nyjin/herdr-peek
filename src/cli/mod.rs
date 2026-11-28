@@ -1,5 +1,4 @@
-//! The entry points behind `main.rs`: `peek link`, `peek action` and select to open (`link`), the select-to-open
-//! watcher process (`watch`), and token registration (`auth`). Entry points may use adapters.
-pub mod auth;
+//! The entry points behind `main.rs`: `peek link`, `peek action` and select to open (`link`) and the select-to-open
+//! watcher process (`watch`). Entry points may use adapters.
 pub mod link;
 pub mod watch;

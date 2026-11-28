@@ -73,7 +73,7 @@ pub trait MainLoop {
     fn after(&self, ms: u64, f: Box<dyn FnOnce()>);
     /// Run the loop; does not return.
     fn run(&self);
-    /// A handle other threads post with (the input, state, fetch and font threads, file events).
+    /// A handle other threads post with (the input, state and font threads, file events).
     fn poster(&self) -> Poster;
 }
 
@@ -156,12 +156,6 @@ pub trait Clipboard {
 /// to the pasteboard does.
 pub const PEEK_COPY_TYPE: &str = "local.peek.copy";
 
-/// Key `github` holds a GitHub token.
-pub trait TokenStore {
-    fn get(&self, key: &str) -> Option<String>;
-    fn set(&self, key: &str, value: &str) -> io::Result<()>;
-}
-
 /// File change events for one file.
 pub trait FileWatch {
     /// Watch `path`; `on_change` runs (on another thread) once a burst of changes has settled and the file really
@@ -177,16 +171,14 @@ pub trait Opener {
 }
 
 /// The platform, as the entry point builds it. Trait objects, no generics. The adapters that threads other than the
-/// main one use are `Arc` and `Send + Sync`: the token store (the link fetch's thread), the opener (run off the main
-/// thread so it never holds the loop up) and the terminal (the input thread); threads post to the loop through
-/// `MainLoop::poster`.
+/// main one use are `Arc` and `Send + Sync`: the opener (run off the main thread so it never holds the loop up) and
+/// the terminal (the input thread); threads post to the loop through `MainLoop::poster`.
 #[derive(Clone)]
 pub struct Platform {
     pub web: Rc<dyn WebView>,
     pub main: Rc<dyn MainLoop>,
     pub system: Rc<dyn System>,
     pub clipboard: Rc<dyn Clipboard>,
-    pub tokens: Arc<dyn TokenStore + Send + Sync>,
     pub watch: Rc<dyn FileWatch>,
     pub opener: Arc<dyn Opener + Send + Sync>,
     /// Read on the input thread.

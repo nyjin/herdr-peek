@@ -64,7 +64,7 @@ pub struct PageTheme {
     /// The marked source line.
     pub surface1: Rgb,
     pub text: Rgb,
-    /// Quotes, footnotes, the fetch line.
+    /// Quotes and footnotes.
     pub subtext0: Rgb,
     /// Line numbers, the quote bar.
     pub overlay0: Rgb,

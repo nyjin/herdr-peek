@@ -639,7 +639,7 @@ fn choice_list_clears_the_selection() {
 #[test]
 fn choice_list_moves_the_load_epoch_on() {
     // decision 8: showing the list starts a new page epoch (`core::begin_page`), so a load or a relayout begun for the
-    // old page finds its marker stale and leaves the list alone; a fetch and a start-up retry carry the open token
+    // old page finds its marker stale and leaves the list alone; a start-up retry carries the open token
     // (`Document.asked`) instead, which the list moves too (`a_later_open_or_the_list_makes_a_pending_open_stale`)
     let mut choices = Choices::default();
     let mut doc = Document::new(PathBuf::from("/tmp/session"));

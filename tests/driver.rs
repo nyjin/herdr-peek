@@ -4,7 +4,7 @@ use peek::base::ansi;
 use peek::base::geom::{self, Geometry};
 use peek::base::platform::{
     Clipboard, FileWatch, ImageTransport, LocalTime, MainLoop, Opener, Payload, Platform, Poster, Sink, System,
-    SystemValues, TokenStore, Tty, WebView,
+    SystemValues, Tty, WebView,
 };
 use peek::core::{AfterTile, Effect, Event, Measure, Reading, Reply, Timer};
 use peek::driver;
@@ -102,14 +102,6 @@ impl Clipboard for Unused {
         Err("unused".into())
     }
 }
-impl TokenStore for Unused {
-    fn get(&self, _: &str) -> Option<String> {
-        None
-    }
-    fn set(&self, _: &str, _: &str) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 impl FileWatch for Unused {
     fn watch(&self, _: &Path, _: Box<dyn Fn() + Send>) -> Box<dyn Any> {
         Box::new(())
@@ -161,7 +153,6 @@ fn platform(web: Rc<FakeWeb>) -> Platform {
         main: Rc::new(Loop),
         system: Rc::new(Unused),
         clipboard: Rc::new(Unused),
-        tokens: Arc::new(Unused),
         watch: Rc::new(Unused),
         opener: Arc::new(Unused),
         tty: Arc::new(Unused),

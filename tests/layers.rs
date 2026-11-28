@@ -29,7 +29,7 @@ fn module_layer(name: &str) -> Option<Layer> {
     }
 }
 
-/// The layer of a file, by its path under `src/` (`services/fetch/mod.rs`).
+/// The layer of a file, by its path under `src/` (`services/herdr.rs`).
 fn file_layer(rel: &str) -> Option<Layer> {
     if EXCEPTIONS.iter().any(|(file, _)| *file == rel) {
         return Some(Layer::Ranked(4));
@@ -41,7 +41,7 @@ fn file_layer(rel: &str) -> Option<Layer> {
     }
 }
 
-/// The module path of a file: `services/fetch/github.rs` is `services::fetch::github`, a `mod.rs` is its folder's
+/// The module path of a file: `services/select/pick.rs` is `services::select::pick`, a `mod.rs` is its folder's
 /// module, and `lib.rs` and `main.rs` are the crate root.
 fn module_path(rel: &str) -> Vec<&str> {
     let rel = rel.strip_suffix(".rs").unwrap_or(rel);
@@ -211,7 +211,7 @@ fn a_planted_upward_import_is_caught() {
     assert!(found[0].starts_with("src/base/sample.rs:3: "), "{found:?}");
     // in a group, through `super::`, and from an adapter
     assert_eq!(violations("services/sample.rs", "use crate::{base::text, cli::link};").len(), 1);
-    assert_eq!(violations("services/fetch/sample.rs", "use super::super::super::cli::link;").len(), 1);
+    assert_eq!(violations("services/select/sample.rs", "use super::super::super::cli::link;").len(), 1);
     assert_eq!(violations("unix/sample.rs", "fn f() { crate::services::state::zoom(); }").len(), 1);
     // after a URL in a string on the same line: the `//` of `https://` starts no comment
     assert_eq!(violations("services/sample.rs", "let u = (\"https://x\", crate::cli::link::run_link);").len(), 1);
@@ -219,9 +219,9 @@ fn a_planted_upward_import_is_caught() {
     let fine = concat!(
         "use crate::base::text;\n",
         "use crate::services::theme;\n",
-        "use super::{Client, FetchError};\n",
+        "use super::{Context, Screen};\n",
         "// crate::cli::link\n",
     );
-    assert_eq!(violations("services/fetch/sample.rs", fine), Vec::<String>::new());
-    assert_eq!(violations("cli/sample.rs", "use crate::unix::tty::read_secret;"), Vec::<String>::new());
+    assert_eq!(violations("services/select/sample.rs", fine), Vec::<String>::new());
+    assert_eq!(violations("cli/sample.rs", "use crate::unix::tty::UnixTty;"), Vec::<String>::new());
 }

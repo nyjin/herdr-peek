@@ -1,9 +1,7 @@
-//! The `peek` command: link handler action, herdr actions, the viewer pane, the select-to-open watcher and token
-//! registration.
+//! The `peek` command: link handler action, herdr actions, the viewer pane and the select-to-open watcher.
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: peek link | action <name> | viewer [<file>] | watch [--spawn] | select <text> \
-                     | auth github";
+const USAGE: &str = "Usage: peek link | action <name> | viewer [<file>] | watch [--spawn] | select <text>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -25,7 +23,6 @@ fn main() -> ExitCode {
                 println!("opened {opened}");
             }
         }),
-        Some("auth") => auth(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -68,12 +65,3 @@ fn watch() -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the clipboard watcher needs macOS"))
 }
 
-#[cfg(target_os = "macos")]
-fn auth(args: &[String]) -> std::io::Result<()> {
-    peek::cli::auth::run_auth(args, &peek::mac::keychain::Keychain)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn auth(_args: &[String]) -> std::io::Result<()> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "token storage needs macOS"))
-}

@@ -20,3 +20,11 @@ fn binary_prints_usage() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("Usage: peek"));
 }
+
+#[test]
+fn auth_is_not_a_command() {
+    let out = common::peek_command().args(["auth", "github"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let usage = String::from_utf8_lossy(&out.stderr);
+    assert!(usage.contains("Usage: peek") && !usage.contains("auth"), "{usage}");
+}

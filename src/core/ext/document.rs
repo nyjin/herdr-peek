@@ -31,7 +31,7 @@ impl Viewer {
         fx
     }
 
-    /// Show `item`: build its page (fetching a link first), load it, draw it. `keep_top` puts the view back where it
+    /// Show `item`: build its page, load it, draw it. `keep_top` puts the view back where it
     /// was (reload, back, file changes). The open takes a token (`Document::begin_open`): an open or the list asked
     /// for while it waits makes it stale (decision 8).
     pub fn open(&mut self, item: Item, mode: Mode, keep_top: Option<u64>) -> Vec<Effect> {
