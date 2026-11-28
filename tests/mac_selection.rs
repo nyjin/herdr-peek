@@ -72,6 +72,7 @@ mod mac {
     fn set_range(web: &MacWebView, start: &str, end: &str) {
         let js = format!(
             "(function(){{ try {{ const pt = (s) => {{ const [sel, i, off] = s; const e = document.querySelector(sel);
+               if (i === -2) return [e.parentNode, Array.prototype.indexOf.call(e.parentNode.childNodes, e)];
                return i < 0 ? [e, off < 0 ? e.childNodes.length : off] : [e.childNodes[i], off]; }};
              const a = pt({start}), b = pt({end}); const r = new Range();
              r.setStart(a[0], a[1]); r.setEnd(b[0], b[1]);
@@ -119,6 +120,7 @@ mod mac {
         let html = "<html><body style='margin:8px;font:16px serif'><h1>Title</h1><p id=p>alpha <b>bold</b> beta</p>\
             <script>var x = 1;</script><ul id=u><li>one</li><li>two <i>it</i> end</li></ul>\
             <table><tr><td class=n>1</td><td class=c>code one</td></tr><tr><td class=n>2</td><td class=c>code two</td></tr></table>\
+            <hr><p id=r><img src='data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==' width=20 height=20></p>\
             <p id=q>last paragraph</p></body></html>";
         let web = open(mtm, dir, "small.html", html);
         // [start, end] as [selector, child index (-1: the element itself), offset]
@@ -133,6 +135,11 @@ mod mac {
             ("inside an inline", r#"["b",0,1]"#, r#"["i",0,1]"#),
             ("across the line numbers", r#"["td.c",0,2]"#, r#"["tr:nth-child(2) td.c",0,3]"#),
             ("from the end of a text node", r#"["p[id=p]",0,6]"#, r#"["p[id=q]",0,0]"#),
+            ("ending before an hr", r#"["h1",0,1]"#, r#"["hr",-2,0]"#),
+            ("ending in a paragraph holding only an image", r#"["h1",0,1]"#, r#"["p[id=r]",-1,0]"#),
+            ("ending before a paragraph holding only an image", r#"["h1",0,1]"#, r#"["p[id=r]",-2,0]"#),
+            ("starting before an hr", r#"["hr",-2,0]"#, r#"["p[id=q]",0,4]"#),
+            ("starting in a paragraph holding only an image", r#"["p[id=r]",-1,0]"#, r#"["p[id=q]",0,4]"#),
             ("to the start of a text node", r#"["h1",0,0]"#, r#"["p[id=q]",0,0]"#),
         ];
         for (name, a, b) in cases {
@@ -153,6 +160,10 @@ mod mac {
         let mut html = String::from("<html><body style='margin:0;font:16px serif'>");
         for i in 0..20_000 {
             html.push_str(&format!("<p>paragraph number {i} with a few words in it</p>"));
+            // a rule right after the selection's end: the node past the end holds no text
+            if i == 10_001 {
+                html.push_str("<hr>");
+            }
         }
         html.push_str("</body></html>");
         let web = open(mtm, dir, "long.html", &html);
@@ -163,7 +174,7 @@ mod mac {
               P[m] = function() { window.__work++; return o.apply(this, arguments); }; } return 'ok'; })()"),
             "ok"
         );
-        set_range(&web, r#"["body > p:nth-child(10001)",0,3]"#, r#"["body > p:nth-child(10002)",0,5]"#);
+        set_range(&web, r#"["body > p:nth-child(10001)",0,3]"#, r#"["hr",-2,0]"#);
         let started = Instant::now();
         let rects = eval(&web, &script::selection(SelOp::Rects));
         let took = started.elapsed();

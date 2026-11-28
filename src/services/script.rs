@@ -221,14 +221,21 @@ const SEL: &str = r#"  const st = window.peekSel || (window.peekSel = { anchor: 
       // either (it costs the siblings' count): the walk starts at the start's node and stops at the end's.
       const after = (n) => { for (; n && n !== root; n = n.parentNode) if (n.nextSibling) return n.nextSibling; return null; };
       const sc = range.startContainer, so = range.startOffset, ec = range.endContainer, eo = range.endOffset;
-      // the first node at or after the start; the first node past the end (null: the text ends with the root's)
+      // the first node at or after the start; the first text node past the end (null: none left under the root)
       const first = sc.nodeType === 3 ? sc : so < sc.childNodes.length ? sc.childNodes[so] : after(sc);
-      const stop = ec.nodeType === 3 ? null : eo < ec.childNodes.length ? ec.childNodes[eo] : after(ec);
+      const past = ec.nodeType === 3 ? null : eo < ec.childNodes.length ? ec.childNodes[eo] : after(ec);
       const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      // The node past the end may hold no text (a rule, an image, an empty cell): its next text node is the stop, or
+      // the walk would not meet it and would run to the page's end.
+      let stop = null;
+      if (past) {
+        walk.currentNode = past;
+        stop = past.nodeType === 3 ? past : walk.nextNode();
+      }
       walk.currentNode = first || root;
       let n = first && first.nodeType === 3 ? first : first ? walk.nextNode() : null;
       for (; n; n = walk.nextNode()) {
-        if (stop && (n === stop || stop.contains(n))) break;
+        if (n === stop) break;
         nodes.push(n);
         if (n === ec) break;
       }
