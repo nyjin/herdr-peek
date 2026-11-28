@@ -1,7 +1,9 @@
 //! The layer direction: a file imports only its own layer or lower ones, and an adapter imports only `base` and its
 //! own folder. The layers, lowest first: `base/`, `services/`, `core/`, and the entry points (`main.rs`, `lib.rs`,
-//! `cli/`, `driver/`). The adapters (`mac/`, `unix/`, `portable/`) stand beside them; only the entry points import
-//! them. Imports are read from every `crate::…` and `super::…` path, outside comments.
+//! `compose.rs`, `cli/`, `driver/`). The adapters (`mac/`, `unix/`, `portable/`, `cdp/`, `linux/`, `wsl/`) stand
+//! beside them; only the entry points import them. Imports are read from every `crate::…` and `super::…` path,
+//! outside comments. The features (`core/`, `services/`, `driver/`, `cli/`) never ask which OS or access they run
+//! in: the composition module (`compose.rs`) chooses for them.
 use std::path::{Path, PathBuf};
 
 /// Files that count as the entry layer for now, and the task that ends the exception: none left.
@@ -21,10 +23,13 @@ fn module_layer(name: &str) -> Option<Layer> {
         "base" => Some(Layer::Ranked(1)),
         "services" => Some(Layer::Ranked(2)),
         "core" => Some(Layer::Ranked(3)),
-        "cli" | "driver" => Some(Layer::Ranked(4)),
+        "cli" | "driver" | "compose" => Some(Layer::Ranked(4)),
         "mac" => Some(Layer::Adapter("mac")),
         "unix" => Some(Layer::Adapter("unix")),
         "portable" => Some(Layer::Adapter("portable")),
+        "cdp" => Some(Layer::Adapter("cdp")),
+        "linux" => Some(Layer::Adapter("linux")),
+        "wsl" => Some(Layer::Adapter("wsl")),
         _ => None,
     }
 }
@@ -148,6 +153,27 @@ fn violations(rel: &str, source: &str) -> Vec<String> {
     out
 }
 
+/// The folders whose files are features: they hold what the composition module gave them.
+const FEATURES: &[&str] = &["core/", "services/", "driver/", "cli/"];
+
+/// Every place in `source` (a file at `rel` under `src/`) where a feature names the OS (`target_os`) or the access
+/// (`Access::`), outside comments, as `src/<rel>:<line>: <what>`.
+fn platform_names(rel: &str, source: &str) -> Vec<String> {
+    if !FEATURES.iter().any(|dir| rel.starts_with(dir)) {
+        return Vec::new();
+    }
+    let code = strip_comments(source);
+    let mut out = Vec::new();
+    for (n, line) in code.lines().enumerate() {
+        for name in ["target_os", "Access::"] {
+            if line.contains(name) {
+                out.push(format!("src/{rel}:{}: names `{name}`", n + 1));
+            }
+        }
+    }
+    out
+}
+
 /// Every `.rs` file under `dir`, as paths relative to `root` with `/` between folders.
 fn sources(root: &Path, dir: &Path, out: &mut Vec<String>) {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
@@ -178,6 +204,24 @@ fn layers_only_import_downwards() {
 }
 
 #[test]
+fn features_name_no_access_or_target_os() {
+    let (root, files) = src();
+    let found: Vec<String> =
+        files.iter().flat_map(|rel| platform_names(rel, &std::fs::read_to_string(root.join(rel)).unwrap())).collect();
+    assert!(found.is_empty(), "features that ask which platform they run on:\n{}", found.join("\n"));
+    // planted: in each feature folder, and on the line it is on
+    for dir in FEATURES {
+        let found = platform_names(&format!("{dir}sample.rs"), "fn f() {}\n#[cfg(target_os = \"macos\")]\nfn g() {}\n");
+        assert_eq!(found, vec![format!("src/{dir}sample.rs:2: names `target_os`")]);
+        assert_eq!(platform_names(&format!("{dir}sample.rs"), "if a == Access::Ssh {}").len(), 1);
+    }
+    // what stays allowed: the composition module and the adapters, and a comment
+    assert_eq!(platform_names("compose.rs", "match (Os::Mac, Access::Ssh) {}"), Vec::<String>::new());
+    assert_eq!(platform_names("mac/sample.rs", "#[cfg(target_os = \"macos\")]"), Vec::<String>::new());
+    assert_eq!(platform_names("cli/sample.rs", "// the old `target_os` branch went to compose"), Vec::<String>::new());
+}
+
+#[test]
 fn layer_map_covers_every_source_file() {
     let (root, files) = src();
     let unmapped: Vec<&String> = files.iter().filter(|rel| file_layer(rel).is_none()).collect();
@@ -202,6 +246,25 @@ fn the_adapter_folders_are_scanned() {
     assert_eq!(violations("driver/sample.rs", "use crate::unix::shm;").len(), 1);
     let fine = violations("driver/sample.rs", "use crate::{base::platform::WebView, services::script};");
     assert_eq!(fine, Vec::<String>::new());
+}
+
+#[test]
+fn compose_is_an_entry_module_and_the_new_folders_are_adapters() {
+    // the composition module ranks with the entry points: it may import adapters and the features below it
+    assert_eq!(file_layer("compose.rs"), Some(Layer::Ranked(4)));
+    let fine = "use crate::{base::access::Access, services::state, mac::clipboard::Pasteboard, cdp::CdpWebView};";
+    assert_eq!(violations("compose.rs", fine), Vec::<String>::new());
+    assert_eq!(violations("cli/sample.rs", "use crate::compose::viewer;"), Vec::<String>::new());
+    // and the layers below it do not import it
+    assert_eq!(violations("services/sample.rs", "use crate::compose::choose;").len(), 1);
+    // `cdp/`, `linux/` and `wsl/` import only `base` and their own folder, and the driver imports none of them
+    for adapter in ["cdp", "linux", "wsl"] {
+        assert_eq!(violations(&format!("{adapter}/sample.rs"), "use crate::services::state;").len(), 1, "{adapter}");
+        assert_eq!(violations(&format!("{adapter}/sample.rs"), "use crate::unix::tty;").len(), 1, "{adapter}");
+        let fine = format!("use crate::{{base::platform::WebView, {adapter}::sample}};");
+        assert_eq!(violations(&format!("{adapter}/sample.rs"), &fine), Vec::<String>::new(), "{adapter}");
+        assert_eq!(violations("driver/sample.rs", &format!("use crate::{adapter}::sample;")).len(), 1, "{adapter}");
+    }
 }
 
 #[test]

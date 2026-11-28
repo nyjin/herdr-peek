@@ -1,5 +1,6 @@
 //! The base layer: plain data, pure functions and the traits a platform implements. It imports nothing from the
 //! layers above it (services, the viewer, the entry points); they and the platform modules build on it.
+pub mod access;
 pub mod ansi;
 pub mod color;
 pub mod fsutil;

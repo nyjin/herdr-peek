@@ -1,4 +1,5 @@
-//! The `peek` command: link handler action, herdr actions, the viewer pane and the select-to-open watcher.
+//! The `peek` command: link handler action, herdr actions, the viewer pane and the select-to-open watcher. Argument
+//! handling only: `compose` puts the platform together.
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage: peek link | action <name> | viewer [<file>] | watch [--spawn] | select <text>";
@@ -14,9 +15,9 @@ fn main() -> ExitCode {
         Some("link") => peek::cli::link::run_link(&std::env::var("HERDR_PLUGIN_CLICKED_URL").unwrap_or_default(), &pane),
         Some("action") if args.len() == 2 && args[1] == "select-to-open" => peek::cli::link::toggle_select(),
         Some("action") if args.len() == 2 => peek::cli::link::run_action(&args[1], &pane),
-        Some("viewer") => viewer(args.get(1).map(std::path::Path::new)),
+        Some("viewer") => peek::compose::viewer(args.get(1).map(std::path::Path::new)),
         Some("watch") if args.get(1).is_some_and(|a| a == "--spawn") => peek::cli::watch::spawn(),
-        Some("watch") if args.len() == 1 => watch(),
+        Some("watch") if args.len() == 1 => peek::compose::watch(),
         // One selection through select to open, as the watcher would; for tests and by hand.
         Some("select") if args.len() == 2 => peek::cli::link::run_select(&args[1]).map(|opened| {
             if let Some(opened) = opened {
@@ -36,32 +37,3 @@ fn main() -> ExitCode {
         }
     }
 }
-
-/// The viewer pane for the Claude pane in `PEEK_SOURCE`; with a file, that file is shown directly. The macOS
-/// platform, with the Unix terminal and shared memory, and the portable file watch and opener.
-#[cfg(target_os = "macos")]
-fn viewer(path: Option<&std::path::Path>) -> std::io::Result<()> {
-    use peek::portable::{opener::CommandOpener, watch::NotifyWatch};
-    use peek::unix::{shm::ShmTransport, tty::UnixTty};
-    use std::{rc::Rc, sync::Arc};
-    let tty = Arc::new(UnixTty::new(&peek::base::ansi::leave()));
-    let opener = Arc::new(CommandOpener::from_env());
-    let p = peek::mac::platform(tty, Rc::new(ShmTransport::new()), Rc::new(NotifyWatch), opener);
-    peek::driver::run(p, &std::env::var("PEEK_SOURCE").unwrap_or_default(), path)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn viewer(_path: Option<&std::path::Path>) -> std::io::Result<()> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the viewer needs macOS"))
-}
-
-#[cfg(target_os = "macos")]
-fn watch() -> std::io::Result<()> {
-    peek::cli::watch::run(&peek::mac::clipboard::Pasteboard, peek::cli::link::run_select)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn watch() -> std::io::Result<()> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the clipboard watcher needs macOS"))
-}
-
