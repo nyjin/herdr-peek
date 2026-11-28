@@ -25,7 +25,9 @@ impl System for MacSystem {
         let main = || NSScreen::mainScreen(self.mtm).map(|s| s.backingScaleFactor());
         let dpr = terminal_scale(self.mtm).or_else(main).unwrap_or(2.0);
         let dark = NSApplication::sharedApplication(self.mtm).effectiveAppearance().name().to_string().contains("Dark");
-        SystemValues { dpr, scales: screen_scales(self.mtm), dark, double_click_ms: NSEvent::doubleClickInterval() * 1000.0 }
+        let double_click_ms = NSEvent::doubleClickInterval() * 1000.0;
+        // Ghostty tells its font size; without it macOS keeps the system's `dpr`
+        SystemValues { dpr, scales: screen_scales(self.mtm), dark, double_click_ms, default_font_pt: None }
     }
 }
 

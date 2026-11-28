@@ -68,6 +68,7 @@ pub fn run(p: Platform, source: &str, path: Option<&Path>) -> io::Result<()> {
     let vp = Viewport { g: p.tty.size(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0, cell_h_pt: None, budget };
     let mut core = Viewer::new(vp, base, sys.double_click_ms, sys.dark);
     core.density.scales = sys.scales.clone();
+    core.density.default_font_pt = sys.default_font_pt;
     let (main, tty) = (p.main.clone(), p.tty.clone());
     VIEWER.with(|v| *v.borrow_mut() = Some((core, p)));
     terminal_on(tty.clone());

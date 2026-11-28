@@ -88,6 +88,10 @@ pub struct SystemValues {
     /// The system's appearance is dark: the page theme when the terminal does not answer with its background.
     pub dark: bool,
     pub double_click_ms: f64,
+    /// The font size to assume when the terminal tells none, so the starting `dpr` can still be chosen from the cell
+    /// height (`Density::scale_for`): 14 pt on Linux, where terminals other than Ghostty say no size; `None` on macOS,
+    /// which keeps the system's `dpr` then.
+    pub default_font_pt: Option<f64>,
 }
 
 /// The local wall-clock time, for file names.

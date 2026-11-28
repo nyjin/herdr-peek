@@ -1103,7 +1103,7 @@ fn a_first_2x_looking_measure_then_the_real_one_lands_on_1x() {
     let small = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
     let vp = Viewport { g: big, dpr: 2.0, zoom: 100, doc_h: 0.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     let mut v = Viewer::new(vp, e.base.clone(), 500.0, false);
-    v.density = peek::base::geom::Density { scales: vec![1.0, 2.0], font_pt: Some(14.0), font_pending: false };
+    v.density = peek::base::geom::Density { scales: vec![1.0, 2.0], font_pt: Some(14.0), ..Default::default() };
     v.measured(Measure::Resize, reading(big), 1.0);
     assert_eq!(v.vp.dpr, 2.0);
     v.measured(Measure::Resize, reading(small), 2.0);

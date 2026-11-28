@@ -298,7 +298,39 @@ fn the_screen_holding_the_window_centre_gives_the_scale() {
 // terminal's font size, not taken from whichever window is in front.
 
 fn density(scales: &[f64], font_pt: Option<f64>) -> Density {
-    Density { scales: scales.to_vec(), font_pt, font_pending: false }
+    Density { scales: scales.to_vec(), font_pt, ..Density::default() }
+}
+
+/// A density on a system that assumes `default_font_pt` when the terminal says no font size (Linux: 14 pt).
+fn assuming(scales: &[f64], font_pt: Option<f64>, default_font_pt: Option<f64>) -> Density {
+    Density { default_font_pt, ..density(scales, font_pt) }
+}
+
+#[test]
+fn cell_height_alone_picks_2_at_37_px_and_1_at_18_px() {
+    // a terminal that does not tell its font size (WezTerm, among others): the cell height against an assumed 14 pt
+    let d = assuming(&[1.0, 2.0], None, Some(14.0));
+    assert_eq!(d.scale_for(37), Some(2.0));
+    assert_eq!(d.scale_for(18), Some(1.0));
+    // the terminal's own font size, when it tells one, comes first
+    assert_eq!(assuming(&[1.0, 2.0], Some(9.0), Some(14.0)).scale_for(24), Some(2.0));
+}
+
+#[test]
+fn the_boundary_between_1_and_2() {
+    // the geometric middle of 18.2 and 36.4 px (14 pt x CELL_H_PER_FONT at 1x and 2x): about 25.7 px
+    let middle = (14.0 * peek::base::geom::CELL_H_PER_FONT * 14.0 * peek::base::geom::CELL_H_PER_FONT * 2.0_f64).sqrt();
+    assert!((middle - 25.74).abs() < 0.01, "{middle}");
+    let d = assuming(&[1.0, 2.0], None, Some(14.0));
+    assert_eq!(d.scale_for(25), Some(1.0));
+    assert_eq!(d.scale_for(26), Some(2.0));
+}
+
+#[test]
+fn mac_without_font_size_keeps_todays_rule() {
+    // macOS assumes no font size: without the terminal's, nothing is chosen (the starting dpr stays the system's)
+    assert_eq!(assuming(&[1.0, 2.0], None, None).scale_for(37), None);
+    assert_eq!(assuming(&[1.0, 2.0], None, None).scale_for(18), None);
 }
 
 #[test]

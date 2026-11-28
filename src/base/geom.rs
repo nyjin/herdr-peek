@@ -143,13 +143,16 @@ pub struct Density {
     pub font_pt: Option<f64>,
     /// The font size is still being read: nothing is anchored yet.
     pub font_pending: bool,
+    /// The font size assumed when the terminal tells none (`SystemValues::default_font_pt`).
+    pub default_font_pt: Option<f64>,
 }
 
 impl Density {
     /// The screen scale for which cells `cell_h` px tall are closest, in ratio, to the font's expected height in
-    /// points. `None` with no font size, or fewer than two distinct scales (nothing to choose: today's rule).
+    /// points: the terminal's font size, else the assumed one (`default_font_pt`). `None` with neither, or fewer than
+    /// two distinct scales (nothing to choose: today's rule).
     pub fn scale_for(&self, cell_h: u32) -> Option<f64> {
-        let font = self.font_pt.filter(|f| *f > 0.0)?;
+        let font = self.font_pt.filter(|f| *f > 0.0).or(self.default_font_pt).filter(|f| *f > 0.0)?;
         let mut scales = self.scales.clone();
         scales.sort_by(f64::total_cmp);
         scales.dedup();
