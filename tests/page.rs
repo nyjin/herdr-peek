@@ -4,7 +4,7 @@ mod common;
 
 use common::write_file;
 use peek::base::model::{Fetched, Mode};
-use peek::services::page::{browser_page, build, page_url, Doc, PageOptions};
+use peek::services::page::{browser_page, build, build_capped, page_url, Doc, PageOptions};
 use peek::services::theme::{take_answer, PageTheme, TermColors};
 use std::path::Path;
 use std::sync::Arc;
@@ -93,12 +93,47 @@ fn source_page_marks_line() {
     assert!(page.contains("<span"), "a .rs file is highlighted");
 }
 
+/// The source view stops at the cap and says how much it left out. The cap is a parameter, 10 here (50,000 by
+/// default). The notice row has the note row's class, so find and the selection skip it by construction (`SKIP`).
+#[test]
+fn source_page_stops_at_the_line_cap() {
+    let t = tempfile::tempdir().unwrap();
+    let doc = |n: usize| {
+        let src: String = (1..=n).map(|i| format!("line {i}\n")).collect();
+        Doc::File(write_file(t.path(), &format!("f{n}.txt"), src.as_bytes()))
+    };
+    let at = build_capped(&doc(10), &rendered(), 10).unwrap();
+    assert!(at.contains(r#"<tr id="L10">"#) && !at.contains("not shown"), "10 lines are shown whole");
+    let over = build_capped(&doc(11), &rendered(), 10).unwrap();
+    assert!(over.contains(r#"<tr id="L10">"#) && !over.contains(r#"id="L11""#), "10 lines, not the 11th");
+    assert!(over.contains("<tr class=\"note\"><td class=\"n\"></td><td class=\"c\">\u{2026} 1 more lines not shown (11 in all)"));
+    let long = build_capped(&doc(12_345), &rendered(), 10).unwrap();
+    assert!(long.contains("12,335 more lines not shown (12,345 in all). The rendered view shows the whole file."));
+    // a `:line` past the cap marks the notice; one inside it marks its line
+    let past = build_capped(&doc(11), &opts(true, Mode::Rendered, Some(11)), 10).unwrap();
+    assert!(past.contains(r#"<tr class="note hit">"#) && !past.contains(r#"id="L10" class="hit""#));
+    let inside = build_capped(&doc(11), &opts(true, Mode::Rendered, Some(3)), 10).unwrap();
+    assert!(inside.contains(r#"id="L3" class="hit""#) && !inside.contains("note hit"));
+}
+
+/// The default cap is 50,000 lines, and the browser copy has none.
+#[test]
+fn source_page_default_cap_is_fifty_thousand() {
+    let t = tempfile::tempdir().unwrap();
+    let f = write_file(t.path(), "big.txt", "x\n".repeat(50_001).as_bytes());
+    let page = page_of(&f, &rendered());
+    assert!(page.contains(r#"<tr id="L50000">"#) && !page.contains(r#"id="L50001""#));
+    assert!(page.contains("1 more lines not shown (50,001 in all)"));
+    let full = browser_page(&Doc::File(f), &rendered()).unwrap();
+    assert!(full.contains(r#"<tr id="L50001">"#) && !full.contains("not shown"));
+}
+
 #[test]
 fn source_page_caps_highlighting() {
     let t = tempfile::tempdir().unwrap();
-    let page = page_of(&write_file(t.path(), "big.py", "x = 1\n".repeat(60_000).as_bytes()), &rendered());
+    let page = page_of(&write_file(t.path(), "big.py", "x = 1\n".repeat(40_000).as_bytes()), &rendered());
     assert!(page.contains(r#"<tr id="L1">"#));
-    assert!(page.contains(r#"<tr id="L60000">"#));
+    assert!(page.contains(r#"<tr id="L40000">"#));
     assert!(page.contains("Highlighting stops at line 20,000"));
     let cut = page.find(r#"id="L20001""#).unwrap();
     let last_highlighted = &page[page.find(r#"id="L20000""#).unwrap()..cut];

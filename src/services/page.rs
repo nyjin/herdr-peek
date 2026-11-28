@@ -43,6 +43,10 @@ const CSP: &str = "default-src 'none'; img-src * data: file:; style-src 'unsafe-
 /// Source past this line is plain text: syntect on a huge file would hold the page for seconds.
 const HIGHLIGHT_LINES: usize = 20_000;
 
+/// The source view shows this many lines: a table of 169,000 rows is laid out again by WebKit every 30 s, seconds
+/// each time, and no tile capture is answered meanwhile. The rows after it are left out, with a notice row.
+const SOURCE_LINES: usize = 50_000;
+
 const MARKDOWN_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS)
@@ -51,13 +55,19 @@ const MARKDOWN_OPTIONS: Options = Options::ENABLE_TABLES
 static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 pub fn build(doc: &Doc, opts: &PageOptions) -> io::Result<String> {
-    page(doc, opts, false)
+    build_capped(doc, opts, SOURCE_LINES)
+}
+
+/// `build` with the source view cut off after `cap` lines (`SOURCE_LINES` for `build`).
+pub fn build_capped(doc: &Doc, opts: &PageOptions, cap: usize) -> io::Result<String> {
+    page(doc, opts, false, cap)
 }
 
 /// The same page for a browser: absolute `file://` references instead of a base inside the viewer's pages folder.
 /// A `<base>` would send the page's own `#...` links to the document's folder.
 pub fn browser_page(doc: &Doc, opts: &PageOptions) -> io::Result<String> {
-    page(doc, opts, true)
+    // a browser has no trouble with a long table: its copy shows the whole file
+    page(doc, opts, true, usize::MAX)
 }
 
 /// `file://` URL of a page file, percent-encoded, with `?peek=<marker>` so readiness can tell loads apart.
@@ -66,11 +76,11 @@ pub fn page_url(path: &Path, marker: u64) -> String {
     format!("{}?peek={marker}", file_url(&path))
 }
 
-fn page(doc: &Doc, opts: &PageOptions, absolute: bool) -> io::Result<String> {
+fn page(doc: &Doc, opts: &PageOptions, absolute: bool, cap: usize) -> io::Result<String> {
     let path = match doc {
         Doc::Fetched(f) => {
             return Ok(match opts.mode {
-                Mode::Source => source_page(&f.html, SYNTAXES.find_syntax_by_extension("html"), &f.title, opts),
+                Mode::Source => source_page(&f.html, SYNTAXES.find_syntax_by_extension("html"), &f.title, opts, cap),
                 Mode::Rendered => fetched_page(f, opts, absolute),
             });
         }
@@ -90,7 +100,7 @@ fn page(doc: &Doc, opts: &PageOptions, absolute: bool) -> io::Result<String> {
             Ok(template(opts, &name, &head, PROSE_CSS, "prose", &body))
         }
         (FileKind::Html, Mode::Rendered) => Ok(html_file_page(&read_text(&path)?, &folder, opts, absolute)),
-        _ => Ok(source_page(&read_text(&path)?, syntax_for(&path), &name, opts)),
+        _ => Ok(source_page(&read_text(&path)?, syntax_for(&path), &name, opts, cap)),
     }
 }
 
@@ -333,8 +343,8 @@ fn fetched_page(f: &Fetched, opts: &PageOptions, absolute: bool) -> String {
 }
 
 /// Line numbers and code in a table, one row per line (`id="L<n>"`, the marked line `class="hit"`); highlighted
-/// with syntect up to `HIGHLIGHT_LINES`, plain text after that.
-fn source_page(text: &str, syntax: Option<&SyntaxReference>, title: &str, opts: &PageOptions) -> String {
+/// with syntect up to `HIGHLIGHT_LINES`, plain text after that, and cut off after `cap` lines.
+fn source_page(text: &str, syntax: Option<&SyntaxReference>, title: &str, opts: &PageOptions, cap: usize) -> String {
     let builtin = if opts.theme.dark { "base16-ocean.dark" } else { "base16-ocean.light" };
     let theme: &Theme = opts.theme.syntax.as_ref().unwrap_or(&THEMES.themes[builtin]);
     let mut hl = syntax.map(|s| HighlightLines::new(s, theme));
@@ -343,6 +353,23 @@ fn source_page(text: &str, syntax: Option<&SyntaxReference>, title: &str, opts: 
     let mut cell = String::new();
     for (i, line) in LinesWithEndings::from(text).enumerate() {
         let n = i + 1;
+        if n > cap {
+            // the rows after the cap are left out; a `:line` past it marks the notice
+            let total = LinesWithEndings::from(text).count();
+            let hit = if mark.is_some_and(|m| m > cap) { format!(" {}", dom::HIT) } else { String::new() };
+            write!(
+                rows,
+                "<tr class=\"{note}{hit}\"><td class=\"{num}\"></td><td class=\"{code}\">\u{2026} {} more lines not \
+                 shown ({} in all). The rendered view shows the whole file.</td></tr>",
+                thousands(total - cap),
+                thousands(total),
+                note = dom::NOTE,
+                num = dom::NUM,
+                code = dom::CODE,
+            )
+            .unwrap();
+            break;
+        }
         if n == HIGHLIGHT_LINES + 1 && hl.take().is_some() {
             write!(
                 rows,

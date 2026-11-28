@@ -349,6 +349,16 @@ Find and selection pass over the same elements (`script::SKIP`): those never sho
 `template`), the source view's line numbers, and its note row past the highlighting limit, which is no line of the
 file (since 2026-11-21, behaviour decision 2 of the layered-core design: before, find matched that note).
 
+### Source view line cap
+
+The source view shows the first 50,000 lines of a file (`SOURCE_LINES` in `services/page.rs`, beside the 20,000-line
+highlighting limit). After them comes one more note row (the same class, so find and the selection skip it): "… N more
+lines not shown (M in all). The rendered view shows the whole file." A `:line` past the cap marks that row (`note hit`)
+and scrolls to it. The browser copy is not cut. Why: WebKit lays a whole page out again on its own every 30 s, and for a
+table of 169,000 rows that took 9 to 23 s each time, during which the content process answers nothing and every tile
+capture times out (measured 2026-11-28: 8 `no answer in 5 s` errors in 14 captures, 22 s to ready). Block rows lay out
+1.5x faster and `content-visibility` chunks do not help once laid out, so neither fixed it; the cap does.
+
 ## Zoom
 
 `pageZoom`, 50-200 % in 10 % steps, remembered in the state folder; the element at the top of the screen stays at the
