@@ -2,14 +2,14 @@
 //! open".
 //!
 //! herdr gives plugins no selection event, but `copy_on_select` puts a selection on the clipboard. The watcher
-//! looks at the clipboard's change count every 150 ms and, after a change, hands the text to the select handler it
+//! looks at the clipboard's change id every 150 ms and, after a change, hands the text to the select handler it
 //! was given (`cli::link::run_select`). The text stays in memory: only opened paths and errors reach `watch.log`.
 //!
 //! herdr reads a plugin command's stdout and stderr to the end, so the watcher is started with both on
 //! `/dev/null`, in a process group of its own, by `peek watch --spawn`; that returns at once, from a `[[startup]]`
 //! hook or from any other peek run that finds no watcher (`ensure_running`). It exits when the server's socket
 //! stops answering, or when the peek binary is replaced (the next peek run starts the new one).
-use crate::base::platform::Clipboard;
+use crate::base::platform::ClipboardWatcher;
 use crate::services::state;
 use crate::unix::{lock::try_lock, socket};
 use sha2::{Digest, Sha256};
@@ -29,27 +29,27 @@ const MISSES: u32 = 2;
 
 /// Tells a clipboard change from the previous look; what was there when it started does not count.
 pub struct Poll {
-    last: isize,
+    last: u64,
 }
 
 impl Poll {
-    pub fn new(clip: &impl Clipboard) -> Self {
-        Poll { last: clip.change_count() }
+    pub fn new(clip: &dyn ClipboardWatcher) -> Self {
+        Poll { last: clip.change_id() }
     }
 
-    pub fn changed(&mut self, clip: &impl Clipboard) -> bool {
-        let now = clip.change_count();
+    pub fn changed(&mut self, clip: &dyn ClipboardWatcher) -> bool {
+        let now = clip.change_id();
         let changed = now != self.last;
         self.last = now;
         changed
     }
 }
 
-/// The text to look for a path in, once per clipboard change: always looks at the change count (so a change is used
-/// up even when nothing reads it), then reads the text only when something changed, `enabled` is on and the change
-/// is not peek's own copy.
-pub fn selected_text(poll: &mut Poll, clip: &impl Clipboard, enabled: bool) -> Option<String> {
-    if !poll.changed(clip) || !enabled || clip.from_peek() {
+/// The text to look for a path in, once per clipboard change: always looks at the change id (so a change is used up
+/// even when nothing reads it), then reads the text only when something changed, `enabled` is on and the change is
+/// not peek's own copy.
+pub fn selected_text(poll: &mut Poll, clip: &dyn ClipboardWatcher, enabled: bool) -> Option<String> {
+    if !poll.changed(clip) || !enabled || clip.is_peek_copy() {
         return None;
     }
     clip.text()
@@ -57,7 +57,10 @@ pub fn selected_text(poll: &mut Poll, clip: &impl Clipboard, enabled: bool) -> O
 
 /// Runs until the herdr server behind `$HERDR_SOCKET_PATH` goes away, handing each selection to `on_select`, which
 /// returns what it opened. Returns at once when another watcher holds this server's lock.
-pub fn run(clip: &impl Clipboard, mut on_select: impl FnMut(&str) -> io::Result<Option<String>>) -> io::Result<()> {
+pub fn run(
+    clip: &dyn ClipboardWatcher,
+    mut on_select: impl FnMut(&str) -> io::Result<Option<String>>,
+) -> io::Result<()> {
     let socket = socket_path().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "HERDR_SOCKET_PATH is not set: peek watch runs under herdr")
     })?;

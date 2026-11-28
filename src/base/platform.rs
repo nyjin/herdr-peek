@@ -1,6 +1,6 @@
 //! What peek needs from the platform, as traits an adapter implements (`mac/`, `unix/`, `portable/`), held together
-//! in one `Platform` of trait objects: the web view, the main loop, system values, the clipboard, the token store,
-//! file change events, the opener and the image transport.
+//! in one `Platform` of trait objects: the web view, the main loop, system values, the clipboard copies, file change
+//! events, the opener and the image transport. The select-to-open watcher gets its `ClipboardWatcher` on its own.
 //!
 //! peek is also meant to run under WSL2 (herdr and peek in WSL, shown in WezTerm on Windows), so no trait assumes
 //! what only a native desktop has: a clipboard change counter (an adapter without one derives it by comparing the
@@ -136,20 +136,35 @@ pub trait ImageTransport {
     fn discard(&self, payload: &Payload);
 }
 
-/// The system clipboard as the watcher sees it.
-pub trait Clipboard {
-    /// Changes with every write to the clipboard; reading it does not read the contents. An adapter without a native
-    /// counter derives one (it compares the contents, or watches the host's clipboard).
-    fn change_count(&self) -> isize;
+/// The system clipboard as the select-to-open watcher sees it.
+pub trait ClipboardWatcher {
+    /// A number that changes with every write to the clipboard. Cheap, and reads no contents where the system has a
+    /// counter (macOS, Windows); an adapter without one derives it by comparing the text.
+    fn change_id(&self) -> u64;
+    /// The clipboard's text, read only when the feature wants it.
     fn text(&self) -> Option<String>;
-    /// Whether the clipboard's current contents were put there by peek itself (they carry `PEEK_COPY_TYPE`).
-    fn from_peek(&self) -> bool {
-        false
-    }
-    /// Put `text` on the clipboard as plain text, marked as peek's own copy (`PEEK_COPY_TYPE`); or why not.
-    fn copy_text(&self, text: &str) -> Result<(), String>;
-    /// Put the PNG at `path` on the clipboard; or why not (it could not be read, or was refused).
-    fn copy_png(&self, path: &Path) -> Result<(), String>;
+    /// Whether the clipboard holds peek's own copy (on macOS it carries `PEEK_COPY_TYPE`).
+    fn is_peek_copy(&self) -> bool;
+}
+
+/// Copies one kind of content to the clipboard: text (`str`) or an image (`Png`). An environment that cannot copy a
+/// kind has no handler for it (`None` in the `Platform`).
+pub trait CopyHandler<T: ?Sized> {
+    /// Put `item` on the clipboard as peek's own copy; or why not.
+    fn copy(&self, item: &T) -> Result<(), String>;
+}
+
+/// A PNG file to copy as an image, so that a path is never mistaken for text to copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Png(pub PathBuf);
+
+/// Why a copy did not happen, as the driver reports it to the core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyError {
+    /// The platform has no handler for this kind of content here.
+    NotAvailable,
+    /// The handler tried and failed, with its cause.
+    Failed(String),
 }
 
 /// The private pasteboard type peek's own copies carry, next to the text. herdr's next copy clears it, as any write
@@ -178,10 +193,13 @@ pub struct Platform {
     pub web: Rc<dyn WebView>,
     pub main: Rc<dyn MainLoop>,
     pub system: Rc<dyn System>,
-    pub clipboard: Rc<dyn Clipboard>,
     pub watch: Rc<dyn FileWatch>,
     pub opener: Arc<dyn Opener + Send + Sync>,
     /// Read on the input thread.
     pub tty: Arc<dyn Tty + Send + Sync>,
     pub images: Rc<dyn ImageTransport>,
+    /// Copies a selection's text; `None` where text cannot be copied.
+    pub copy_text: Option<Rc<dyn CopyHandler<str>>>,
+    /// Copies a screenshot; `None` where images cannot be copied (the screenshot is still saved).
+    pub copy_image: Option<Rc<dyn CopyHandler<Png>>>,
 }

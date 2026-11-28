@@ -7,6 +7,7 @@ use peek::base::ansi;
 use peek::base::geom::{Geometry, Rect, Viewport, TERMINAL_BUDGET};
 use peek::base::input::{Key, Mouse, MouseKind};
 use peek::base::model::{Item, Mode, SelOp};
+use peek::base::platform::CopyError;
 use common::{drew, fold_draws};
 use peek::core::lock::{Lock, RelayoutReq};
 use peek::core::{Effect, Measure, OpenAsk, Reply, Timer, Viewer};
@@ -94,7 +95,7 @@ fn drag_extends_then_copies_on_release_with_a_toast() {
     assert_eq!(fx[0], drew(60.0));
     assert!(matches!(fx[1], Effect::After(2000, Timer::Toast { .. })));
     assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some("\u{25cf} Copied to clipboard"));
-    v.copied(Err("the clipboard refused the text".into()), 70.0);
+    v.copied(Err(CopyError::Failed("the clipboard refused the text".into())), 70.0);
     let failed = "\u{2715} Copy failed: the clipboard refused the text";
     assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some(failed));
     // an empty selection copies nothing

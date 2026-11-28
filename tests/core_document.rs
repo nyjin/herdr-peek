@@ -9,7 +9,7 @@ use peek::base::ansi;
 use peek::base::geom::{self, Geometry, Viewport, TERMINAL_BUDGET};
 use peek::base::input::{Key, Mouse, MouseKind};
 use peek::base::model::{Action, Item, Mode, ViewState};
-use peek::base::platform::{LocalTime, Payload, Sink};
+use peek::base::platform::{CopyError, LocalTime, Payload, Sink};
 use peek::core::ext::jobs::NUDGE_JS;
 use peek::core::lock::{Lock, RelayoutReq};
 use peek::core::{AfterTile, Effect, Event, Fallback, Measure, OpenAsk, Reading, Relayout, Reply, Timer, Viewer};
@@ -725,7 +725,7 @@ fn screenshot_saves_copies_and_toasts() {
     assert!(toast.starts_with("\u{25cf} Screenshot saved to ") && toast.ends_with(" \u{b7} copied to clipboard"));
     assert!(logged(&fx, "screenshot").is_some());
     // a copy that fails leaves the clipboard out of the toast; a snapshot that fails says why
-    v.png_copied(path.clone(), Err("no".into()), 7.0);
+    v.png_copied(path.clone(), Err(CopyError::Failed("no".into())), 7.0);
     assert!(!v.last.toast.as_ref().unwrap().text.contains("clipboard"));
     let mut v = shown(&e);
     let fx = v.screenshot(1.0);

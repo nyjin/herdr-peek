@@ -118,12 +118,17 @@ pub fn choose(os: Os, access: Access, peek_open: Option<&str>) -> Choice {
 /// platform, with the Unix terminal and shared memory, and the portable file watch and opener.
 #[cfg(target_os = "macos")]
 pub fn viewer(path: Option<&Path>) -> io::Result<()> {
+    use crate::mac::clipboard::Pasteboard;
     use crate::portable::{opener::CommandOpener, watch::NotifyWatch};
     use crate::unix::{shm::ShmTransport, tty::UnixTty};
     use std::{rc::Rc, sync::Arc};
     let tty = Arc::new(UnixTty::new(&crate::base::ansi::leave()));
     let opener = Arc::new(CommandOpener::from_env());
-    let p = crate::mac::platform(tty, Rc::new(ShmTransport::new()), Rc::new(NotifyWatch), opener);
+    // one pasteboard, handed over as both copies
+    let clip = Rc::new(Pasteboard);
+    let (copy_text, copy_image) = (Some(clip.clone() as _), Some(clip as _));
+    let (images, watch) = (Rc::new(ShmTransport::new()), Rc::new(NotifyWatch));
+    let p = crate::mac::platform(tty, images, watch, opener, copy_text, copy_image);
     crate::driver::run(p, &std::env::var("PEEK_SOURCE").unwrap_or_default(), path)
 }
 

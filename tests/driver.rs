@@ -3,8 +3,8 @@
 use peek::base::ansi;
 use peek::base::geom::{self, Geometry};
 use peek::base::platform::{
-    Clipboard, FileWatch, ImageTransport, LocalTime, MainLoop, Opener, Payload, Platform, Poster, Sink, System,
-    SystemValues, Tty, WebView,
+    CopyError, CopyHandler, FileWatch, ImageTransport, LocalTime, MainLoop, Opener, Payload, Platform, Png, Poster,
+    Sink, System, SystemValues, Tty, WebView,
 };
 use peek::core::{AfterTile, Effect, Event, Measure, Reading, Reply, Timer};
 use peek::driver;
@@ -88,17 +88,13 @@ impl System for Unused {
         LocalTime { year: 2026, month: 11, day: 22, hour: 0, minute: 0, second: 0 }
     }
 }
-impl Clipboard for Unused {
-    fn change_count(&self) -> isize {
-        0
-    }
-    fn text(&self) -> Option<String> {
-        None
-    }
-    fn copy_text(&self, _: &str) -> Result<(), String> {
+impl CopyHandler<str> for Unused {
+    fn copy(&self, _: &str) -> Result<(), String> {
         Err("unused".into())
     }
-    fn copy_png(&self, _: &Path) -> Result<(), String> {
+}
+impl CopyHandler<Png> for Unused {
+    fn copy(&self, _: &Png) -> Result<(), String> {
         Err("unused".into())
     }
 }
@@ -152,7 +148,8 @@ fn platform(web: Rc<FakeWeb>) -> Platform {
         web,
         main: Rc::new(Loop),
         system: Rc::new(Unused),
-        clipboard: Rc::new(Unused),
+        copy_text: Some(Rc::new(Unused)),
+        copy_image: Some(Rc::new(Unused)),
         watch: Rc::new(Unused),
         opener: Arc::new(Unused),
         tty: Arc::new(Unused),
@@ -238,7 +235,7 @@ fn a_measure_and_a_png_copy_come_back_at_once() {
     };
     assert_eq!(run(web.clone(), effects), vec![
         Seen::Posted(Event::Measured(Measure::Resize, reading)),
-        Seen::Posted(Event::PngCopied { path: "/shots/a.png".into(), result: Err("unused".into()) }),
+        Seen::Posted(Event::PngCopied { path: "/shots/a.png".into(), result: Err(CopyError::Failed("unused".into())) }),
         Seen::Write("after".into()),
     ]);
     assert_eq!(web.sizes.borrow().as_slice(), [(600.0, 1310.0, 0), (0.0, 0.0, 150)]);
@@ -274,8 +271,21 @@ fn a_copy_comes_back_with_its_result() {
     let effects = vec![Effect::CopyText("two words".into()), Effect::Write("after".into())];
     driver::execute(&platform(web), effects, |ev| SEEN.with(|seen| seen.borrow_mut().push(Seen::Posted(ev))));
     let expected = vec![
-        Seen::Posted(Event::Copied { chars: 9, result: Err("unused".into()) }),
+        Seen::Posted(Event::Copied { chars: 9, result: Err(CopyError::Failed("unused".into())) }),
         Seen::Write("after".into()),
+    ];
+    assert_eq!(SEEN.with(|seen| seen.take()), expected);
+}
+
+#[test]
+fn a_copy_without_a_handler_is_not_available() {
+    // a platform with no clipboard to copy to: both copies come back at once as not available
+    let p = Platform { copy_text: None, copy_image: None, ..platform(fake("null", Err("unused".into()))) };
+    let effects = vec![Effect::CopyText("two words".into()), Effect::CopyPng("/shots/a.png".into())];
+    driver::execute(&p, effects, |ev| SEEN.with(|seen| seen.borrow_mut().push(Seen::Posted(ev))));
+    let expected = vec![
+        Seen::Posted(Event::Copied { chars: 9, result: Err(CopyError::NotAvailable) }),
+        Seen::Posted(Event::PngCopied { path: "/shots/a.png".into(), result: Err(CopyError::NotAvailable) }),
     ];
     assert_eq!(SEEN.with(|seen| seen.take()), expected);
 }

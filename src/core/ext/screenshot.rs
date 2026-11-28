@@ -3,7 +3,7 @@
 //! scrolls would mix), each request is its own screenshot, and nothing else scrolls the view until it is taken.
 use super::jobs::{held_eval, held_snapshot};
 use super::log;
-use crate::base::platform::{LocalTime, Payload, Sink};
+use crate::base::platform::{CopyError, LocalTime, Payload, Sink};
 use crate::base::text;
 use crate::core::{Effect, Measure, Reply, Viewer};
 use crate::services::script;
@@ -129,8 +129,9 @@ impl Viewer {
         fx
     }
 
-    /// The PNG's copy to the clipboard came back: the toast says where it went, and whether it was copied.
-    pub fn png_copied(&mut self, path: PathBuf, result: Result<(), String>, now_ms: f64) -> Vec<Effect> {
+    /// The PNG's copy to the clipboard came back: the toast says where it went, and whether it was copied (not when
+    /// the copy failed or there is no image copy here: the screenshot is saved all the same).
+    pub fn png_copied(&mut self, path: PathBuf, result: Result<(), CopyError>, now_ms: f64) -> Vec<Effect> {
         let tail = if result.is_ok() { " \u{b7} copied to clipboard" } else { "" };
         let head = "\u{25cf} Screenshot saved to ";
         let used = 2 + text::display_width(head) + text::display_width(tail);

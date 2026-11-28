@@ -5,7 +5,7 @@
 use crate::base::ansi;
 use crate::base::geom::{Viewport, TERMINAL_BUDGET};
 use crate::base::input::{self, Input, Key};
-use crate::base::platform::{Payload, Platform, Poster, Tty};
+use crate::base::platform::{CopyError, CopyHandler, Payload, Platform, Png, Poster, Tty};
 use crate::core::{Effect, Event, Reading, Viewer};
 use crate::services::{herdr, state, theme};
 use std::any::Any;
@@ -129,12 +129,13 @@ pub fn execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event) + Clone 
                 p.main.after(ms, Box::new(move || post(Event::Timer(timer))));
             }
             Effect::CopyText(text) => {
-                let result = p.clipboard.copy_text(&text);
+                let result = copy(p.copy_text.as_deref(), text.as_str());
                 post(Event::Copied { chars: text.chars().count(), result });
             }
             Effect::CopyPng(path) => {
-                let result = p.clipboard.copy_png(&path);
-                post(Event::PngCopied { path, result });
+                let png = Png(path);
+                let result = copy(p.copy_image.as_deref(), &png);
+                post(Event::PngCopied { path: png.0, result });
             }
             Effect::Open(target) => {
                 // the opener waits for its command: never on the main thread
@@ -159,6 +160,11 @@ pub fn execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event) + Clone 
 }
 
 /// Read Ghostty's code fonts off the main thread, then post them as `Event::FontsRead`.
+/// A copy through `handler`: not available without one, failed with the handler's cause.
+fn copy<T: ?Sized>(handler: Option<&dyn CopyHandler<T>>, item: &T) -> Result<(), CopyError> {
+    handler.ok_or(CopyError::NotAvailable)?.copy(item).map_err(CopyError::Failed)
+}
+
 fn read_fonts(p: &Platform, id: u64, post: impl Fn(Event) + Send + 'static) {
     let poster = p.main.poster();
     std::thread::spawn(move || {

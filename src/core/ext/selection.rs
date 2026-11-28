@@ -1,6 +1,7 @@
 //! The selection, which lives in the page (the selection script's state): its answers drawn as rectangles or copied,
 //! its rectangles asked for again after a relayout, and "has a selection" kept when a step fails (decisions 6, 11).
 use crate::base::model::SelOp;
+use crate::base::platform::CopyError;
 use crate::core::pointer::Job;
 use crate::core::{Effect, Viewer};
 use crate::services::{overlay, script};
@@ -33,11 +34,14 @@ impl Viewer {
         Vec::new()
     }
 
-    /// The copy's result: a toast for 2 s, saying why when it failed.
-    pub fn copied(&mut self, result: Result<(), String>, now_ms: f64) -> Vec<Effect> {
+    /// The copy's result: a toast for 2 s, saying why when it failed, or that copying is not available here.
+    pub fn copied(&mut self, result: Result<(), CopyError>, now_ms: f64) -> Vec<Effect> {
         match result {
             Ok(()) => self.toast_for("\u{25cf} Copied to clipboard".into(), 2000, now_ms),
-            Err(e) => self.toast_for(format!("\u{2715} Copy failed: {e}"), 2000, now_ms),
+            Err(CopyError::NotAvailable) => {
+                self.toast_for("\u{2715} Copying is not available here".into(), 2000, now_ms)
+            }
+            Err(CopyError::Failed(e)) => self.toast_for(format!("\u{2715} Copy failed: {e}"), 2000, now_ms),
         }
     }
 

@@ -9,7 +9,7 @@ use peek::base::ansi;
 use peek::base::geom::{Geometry, Viewport, TERMINAL_BUDGET};
 use peek::base::input::{Input, Key, Mouse, MouseKind};
 use peek::base::model::{Item, Mode, ViewState};
-use peek::base::platform::LocalTime;
+use peek::base::platform::{CopyError, LocalTime};
 use peek::core::{Effect, Event, Measure, OpenAsk, Reading, Reply, Timer, Viewer};
 use peek::services::script;
 use serde_json::json;
@@ -92,8 +92,38 @@ fn a_copy_is_logged_before_its_toast() {
     let fx = v.handle(Event::Copied { chars: 7, result: Ok(()) }, 5.0);
     assert_eq!(fx[0], Effect::Log(json!({"ev": "copy", "chars": 7, "ok": true}), None));
     assert_eq!(v.last.toast.as_ref().unwrap().text, "\u{25cf} Copied to clipboard");
-    let fx = v.handle(Event::Copied { chars: 3, result: Err("no pasteboard".into()) }, 6.0);
+    let fx = v.handle(Event::Copied { chars: 3, result: Err(CopyError::Failed("no pasteboard".into())) }, 6.0);
     assert_eq!(fx[0], Effect::Log(json!({"ev": "copy", "chars": 3, "ok": false}), None));
+}
+
+#[test]
+fn copy_not_available_toasts_not_available() {
+    let dir = Temp::new();
+    let mut v = shown(&dir);
+    let fx = v.handle(Event::Copied { chars: 4, result: Err(CopyError::NotAvailable) }, 5.0);
+    assert_eq!(fx[0], Effect::Log(json!({"ev": "copy", "chars": 4, "ok": false}), None));
+    assert_eq!(v.last.toast.as_ref().unwrap().text, "\u{2715} Copying is not available here");
+}
+
+#[test]
+fn copy_failed_still_toasts_copy_failed() {
+    let dir = Temp::new();
+    let mut v = shown(&dir);
+    v.handle(Event::Copied { chars: 4, result: Err(CopyError::Failed("x".into())) }, 5.0);
+    assert_eq!(v.last.toast.as_ref().unwrap().text, "\u{2715} Copy failed: x");
+}
+
+#[test]
+fn png_not_available_is_saved() {
+    // no image copy here: the screenshot is still saved, and the toast says so without the clipboard
+    let dir = Temp::new();
+    let mut v = shown(&dir);
+    let path = PathBuf::from("/shots/a.png");
+    v.handle(Event::PngCopied { path: path.clone(), result: Err(CopyError::NotAvailable) }, 5.0);
+    let toast = &v.last.toast.as_ref().unwrap().text;
+    assert!(toast.starts_with("\u{25cf} Screenshot saved to ") && toast.ends_with("a.png"), "{toast}");
+    v.handle(Event::PngCopied { path, result: Ok(()) }, 6.0);
+    assert!(v.last.toast.as_ref().unwrap().text.ends_with(" \u{b7} copied to clipboard"));
 }
 
 #[test]

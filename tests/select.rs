@@ -5,7 +5,7 @@
 //! selected. The strings are the sample content those rules are about.
 mod common;
 
-use peek::base::platform::Clipboard;
+use peek::base::platform::ClipboardWatcher;
 use peek::cli::watch::{selected_text, Poll};
 use peek::services::resolve::Context;
 use peek::services::select::{forms, path_shaped, resolve, source_pane, usable, Screen};
@@ -175,21 +175,21 @@ fn a_decomposed_korean_name_opens_by_its_composed_spelling() {
     assert_eq!(fs::canonicalize(found).unwrap(), fs::canonicalize(&path).unwrap());
 }
 
-/// A clipboard whose change count and text the test sets.
+/// A clipboard whose change id and text the test sets; it counts its text reads.
 struct FakeClipboard {
-    count: Cell<isize>,
+    id: Cell<u64>,
     text: RefCell<Option<String>>,
     reads: Cell<usize>,
     peek: Cell<bool>,
 }
 
 impl FakeClipboard {
-    fn new(count: isize, text: &str) -> Self {
-        FakeClipboard { count: Cell::new(count), text: RefCell::new(Some(text.into())), reads: Cell::new(0), peek: Cell::new(false) }
+    fn new(id: u64, text: &str) -> Self {
+        FakeClipboard { id: Cell::new(id), text: RefCell::new(Some(text.into())), reads: Cell::new(0), peek: Cell::new(false) }
     }
 
     fn copy(&self, text: &str) {
-        self.count.set(self.count.get() + 1);
+        self.id.set(self.id.get() + 1);
         *self.text.borrow_mut() = Some(text.into());
         self.peek.set(false);
     }
@@ -201,9 +201,9 @@ impl FakeClipboard {
     }
 }
 
-impl Clipboard for FakeClipboard {
-    fn change_count(&self) -> isize {
-        self.count.get()
+impl ClipboardWatcher for FakeClipboard {
+    fn change_id(&self) -> u64 {
+        self.id.get()
     }
 
     fn text(&self) -> Option<String> {
@@ -211,17 +211,30 @@ impl Clipboard for FakeClipboard {
         self.text.borrow().clone()
     }
 
-    fn from_peek(&self) -> bool {
+    fn is_peek_copy(&self) -> bool {
         self.peek.get()
     }
+}
 
-    fn copy_text(&self, _: &str) -> Result<(), String> {
-        Err("the fake clipboard copies nothing".into())
-    }
-
-    fn copy_png(&self, _: &std::path::Path) -> Result<(), String> {
-        Err("the fake clipboard copies nothing".into())
-    }
+#[test]
+fn watch_poll_uses_change_id() {
+    // the first id does not count
+    let clip = FakeClipboard::new(u64::MAX, "copied before peek started");
+    let mut poll = Poll::new(&clip);
+    assert_eq!(selected_text(&mut poll, &clip, true), None);
+    // a change of id is a change, whichever way it goes
+    clip.id.set(3);
+    *clip.text.borrow_mut() = Some("docs/a.md".into());
+    assert_eq!(selected_text(&mut poll, &clip, true), Some("docs/a.md".to_string()));
+    assert_eq!(clip.reads.get(), 1);
+    // peek's own copy yields no text, and reads none
+    clip.copy_from_peek("docs/b.md");
+    assert_eq!(selected_text(&mut poll, &clip, true), None);
+    assert_eq!(clip.reads.get(), 1);
+    // a change while select to open is disabled reads no text
+    clip.copy("docs/c.md");
+    assert_eq!(selected_text(&mut poll, &clip, false), None);
+    assert_eq!(clip.reads.get(), 1);
 }
 
 #[test]

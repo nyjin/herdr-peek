@@ -21,7 +21,7 @@ use crate::base::ansi;
 use crate::base::geom::{Density, Geometry, Raster, Viewport};
 use crate::base::input::Input;
 use crate::base::model::{Item, Mode, SelOp, ViewState};
-use crate::base::platform::{LocalTime, Payload, Sink};
+use crate::base::platform::{CopyError, LocalTime, Payload, Sink};
 use lock::RelayoutReq;
 use serde_json::json;
 use std::path::PathBuf;
@@ -211,13 +211,13 @@ pub enum Event {
     Evaluated(Reply, Option<String>),
     Timer(Timer),
     /// A `CopyText` effect's result, for `chars` characters.
-    Copied { chars: usize, result: Result<(), String> },
+    Copied { chars: usize, result: Result<(), CopyError> },
     /// The web view took load `marker`'s page, or why not.
     LoadStarted { marker: u64, result: Result<(), String> },
     /// A snapshot's pixels, or why it failed, with the reply its `Effect::Snapshot` named.
     Snapshotted(Reply, Result<Payload, String>),
     /// A `CopyPng` effect's result for the PNG at `path`.
-    PngCopied { path: PathBuf, result: Result<(), String> },
+    PngCopied { path: PathBuf, result: Result<(), CopyError> },
     /// The code fonts read for colour query `id`, in `ms`.
     FontsRead { id: u64, fonts: Vec<String>, font_pt: Option<f64>, ms: f64 },
     /// What a `Measure` effect read.
