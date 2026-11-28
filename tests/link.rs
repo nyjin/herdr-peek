@@ -246,10 +246,14 @@ fn a_notification_that_fails_is_a_failed_open() {
     f.unset("PEEK_OPEN");
     f.set("PEEK_ACCESS", "ssh");
     f.set("FAKE_NOTIFY_FAILS", "1");
+    let (path, opened) = fake_openers(&f.root);
+    f.set("PATH", &path);
     let out = f.click("https://github.com/acme/app/pull/42");
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("herdr notification show failed"), "{err}");
+    // a failed notification falls back to no browser either
+    assert!(!opened.exists(), "an opener ran: {}", fs::read_to_string(&opened).unwrap_or_default());
 }
 
 #[test]

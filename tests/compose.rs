@@ -92,3 +92,15 @@ fn claude_code_tmpdir_moves_the_root() {
     assert_eq!(claude_tmp_root(Os::Mac, 501, Some(Path::new("/var/scratch/me/"))), dir.join("claude-501"));
     assert_eq!(claude_tmp_root(Os::Linux, 1000, Some(Path::new(""))), PathBuf::from("/tmp/claude-1000"));
 }
+
+#[test]
+fn claude_code_tmpdir_is_taken_by_its_real_path() {
+    // a linked `$CLAUDE_CODE_TMPDIR` gives the folder it links to, as the default `/tmp` gives `/private/tmp` on macOS
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let expected = std::fs::canonicalize(&real).unwrap().join("claude-1000");
+    assert_eq!(claude_tmp_root(Os::Linux, 1000, Some(&link)), expected);
+}

@@ -140,8 +140,8 @@ impl Opener for NotifyOpener {
 }
 
 /// The folder holding Claude Code's per-project temp folders for user `uid`: `claude-<uid>` under
-/// `claude_tmpdir` (`$CLAUDE_CODE_TMPDIR`) when it is set and not empty, else under `/tmp`, on macOS by its real
-/// path `/private/tmp`.
+/// `claude_tmpdir` (`$CLAUDE_CODE_TMPDIR`, by its real path when it exists) when it is set and not empty, else under
+/// `/tmp`, on macOS by its real path `/private/tmp`.
 ///
 /// That is Claude Code's own rule, read from its build (2.1.332, its bundled JavaScript): the per-uid root is
 /// `path.join(Dp(), "claude-" + process.getuid())`, where `Dp()` returns `$CLAUDE_CODE_TMPDIR` when it is truthy
@@ -149,7 +149,8 @@ impl Opener for NotifyOpener {
 pub fn claude_tmp_root(os: Os, uid: u32, claude_tmpdir: Option<&Path>) -> PathBuf {
     let folder = format!("claude-{uid}");
     match (claude_tmpdir.filter(|d| !d.as_os_str().is_empty()), os) {
-        (Some(dir), _) => dir.join(folder),
+        // by its real path, as the default's is, when it exists; as given otherwise
+        (Some(dir), _) => std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).join(folder),
         (None, Os::Mac) => Path::new("/private/tmp").join(folder),
         (None, Os::Linux) => Path::new("/tmp").join(folder),
     }

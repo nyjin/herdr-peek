@@ -1,6 +1,7 @@
 //! A main loop of its own, for engines with no GUI loop (headless Chrome): jobs posted from any thread arrive on a
 //! channel, and timers set on the loop's thread wait in a heap by due time. The loop sleeps on the channel until the
-//! next timer is due.
+//! next timer is due. A due timer runs before jobs posted earlier, unlike `dispatch_after` on macOS; nothing may rely
+//! on either order.
 use crate::base::platform::{MainLoop, Poster};
 use std::cell::{Cell, RefCell};
 use std::cmp::{Ordering, Reverse};
