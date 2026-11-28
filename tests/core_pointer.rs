@@ -4,7 +4,7 @@
 mod common;
 
 use peek::base::ansi;
-use peek::base::geom::{Geometry, Rect, Viewport};
+use peek::base::geom::{Geometry, Rect, Viewport, TERMINAL_BUDGET};
 use peek::base::input::{Key, Mouse, MouseKind};
 use peek::base::model::{Item, Mode, SelOp};
 use common::{drew, fold_draws};
@@ -21,7 +21,7 @@ fn item_at(path: PathBuf) -> Item {
 
 /// `notes.md` shown (page load 1), 4000 CSS px tall, at its top; `base` is the session folder.
 fn shown_in(base: PathBuf) -> Viewer {
-    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 4000.0, view_top: 0, cell_h_pt: None };
+    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 4000.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     let mut v = Viewer::new(vp, base, 500.0, false);
     v.doc.item = Some(item_at(common::nowhere().join("notes.md")));
     v.doc.title = "notes.md".into();

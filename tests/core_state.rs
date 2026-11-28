@@ -19,7 +19,7 @@ const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
 
 /// A 120 x 40 pane of 10 x 20 px cells at dpr 2 and 100 %, a document `doc_h` CSS px tall, the view at row `top`.
 fn viewport(doc_h: f64, top: u64) -> Viewport {
-    Viewport { g: G, dpr: 2.0, zoom: 100, doc_h, view_top: top, cell_h_pt: None }
+    Viewport { g: G, dpr: 2.0, zoom: 100, doc_h, view_top: top, cell_h_pt: None, budget: TERMINAL_BUDGET }
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn tiles_held_in_the_terminal_fit_in_herdrs_pane() {
     // The blank band's run (2026-11-28): a 301 x 71 pane of 8 x 18 px cells at dpr 1, 96-row tiles of 12,483,072
     // bytes of RGB (5 fit in 64 MiB), a 3.2 million px document; down 15 tiles, up 8, down again, 3 rows a wheel notch.
     let g = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
-    let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None };
+    let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     let t = vp.tile_rows() as u64;
     assert_eq!(t, 96);
     assert_eq!(vp.tile_bytes(), 12_483_072);
@@ -212,7 +212,7 @@ fn tiles_held_in_the_terminal_fit_in_herdrs_pane() {
 fn strips_held_take_room_from_the_tiles() {
     // the same pane with 30 rows of selection strips held (5.2 MB): one tile fewer fits, and the view stays whole
     let g = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
-    let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None };
+    let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     let strips = 30 * vp.strip_bytes();
     let mut tiles = Tiles::default();
     tiles.reserved = strips;
@@ -227,7 +227,7 @@ fn a_full_prefetch_takes_the_missing_tile_nearest_the_view() {
     // 96-row tiles, 5 fit; the view's 70 rows from row 960 are tile 10. Tiles 8, 10, 11, 13 and 14 are held; 9 (just
     // above) and 12 (123 rows below) are missing: 9 is taken, for 14, the farthest.
     let g = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
-    let vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 960, cell_h_pt: None };
+    let vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 960, cell_h_pt: None, budget: TERMINAL_BUDGET };
     let mut tiles = Tiles::default();
     tiles.ready.extend([8, 10, 11, 13, 14]);
     let plan = tiles.prefetch(&vp, 70);
@@ -240,7 +240,7 @@ fn at_equal_distance_the_tile_above_is_freed_first() {
     // the tile above goes. The view sits inside tile 10 with as many rows above it in the tile as below, so tiles 9
     // and 11 are the same distance from it; the budget holds two tiles, both of them held, and the draw needs tile 10.
     let g = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
-    let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None };
+    let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     let (t, rows) = (vp.tile_rows() as u64, 70u32);
     assert!(t > rows as u64 && (t - rows as u64) % 2 == 0, "{t} rows a tile");
     vp.view_top = 10 * t + (t - rows as u64) / 2;
@@ -259,7 +259,7 @@ fn strips_coming_free_tiles_even_when_nothing_is_captured() {
     // ready. A selection of 7 rows comes into view: before its strips are sent, the draw (which captures nothing)
     // frees the tile farthest from the view (5), so the tiles and the strips fit; the prefetch then frees nothing more.
     let g = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
-    let vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 3_220_093.0, view_top: 100, cell_h_pt: None };
+    let vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 3_220_093.0, view_top: 100, cell_h_pt: None, budget: TERMINAL_BUDGET };
     assert_eq!(vp.tile_rows(), 14);
     let mut tiles = Tiles::default();
     tiles.ready.extend(5..14);
@@ -280,7 +280,7 @@ fn a_2x_full_width_pane_holds_its_view_two_spare_tiles_and_a_short_selection() {
     // them, 62.4 MB, and 7 rows of strips would overflow herdr's 64 MiB. Tiles are cut so that the view's tiles, two
     // spare ones and 7 rows of strips fit; prefetch still has room with those strips held.
     let g = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
-    let mut vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None };
+    let mut vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     let t = vp.tile_rows() as u64;
     assert_eq!(t, 14);
     let rows = g.rows as u64 - 1;

@@ -1,7 +1,7 @@
 //! The page's tiles on screen: the draw (placing the captured tiles, after capturing a missing one), a tile's capture
 //! (its scroll probe, the band's snapshot, the pixels to the terminal), the idle prefetch around the view, and scrolls.
 use super::jobs::{held_eval, held_snapshot};
-use super::{log, log_since};
+use super::{log, log_since, TOAST_MS};
 use crate::base::geom;
 use crate::base::platform::{Payload, Sink};
 use crate::base::{ansi, text};
@@ -11,6 +11,9 @@ use crate::core::{AfterTile, Effect, Reply, Timer, Viewer, FIRST_ROW};
 use crate::services::overlay::{self, StripView};
 use crate::services::{script, widgets};
 use serde_json::json;
+
+/// The toast when the pane's picture is cut to a lower resolution to fit the terminal's image memory.
+pub const LOWER_RESOLUTION: &str = "Lower resolution: the pane is larger than herdr's image memory";
 
 impl Viewer {
     /// Put the view on screen, for the key or event at `t_key`, capturing a missing tile first. Asked for while a
@@ -42,9 +45,9 @@ impl Viewer {
         for gone in &plan.unplace {
             s.push_str(&ansi::unplace(*gone));
         }
-        let w = self.vp.width_px();
+        let (w, raster) = (self.vp.width_px(), self.vp.raster());
         for (_, p) in &plan.place {
-            s.push_str(&ansi::place(p, w, self.vp.g.cell_h));
+            s.push_str(&ansi::place(p, &raster, self.vp.g.cell_h, self.vp.g.cols));
         }
         // the selection over the tiles, on the rows they show
         let rows = plan.place.iter().map(|(_, p)| p.rows).sum();
@@ -100,7 +103,8 @@ impl Viewer {
         let hold = self.gate.step();
         let scroll_y = script::decode(answer).unwrap_or(top_css);
         let rect = self.band_rect(top_css, scroll_y, None);
-        let out = (self.vp.width_px(), self.vp.tile_rows() * self.vp.g.cell_h);
+        let raster = self.vp.raster();
+        let out = (raster.width_px, raster.tile_rows * raster.row_px);
         let reply = Reply::Tile { hold, generation, tile, then, t0 };
         let snapshot = Effect::Snapshot { rect, out, bg: self.background(), sink: Sink::Tile, reply: reply.clone() };
         held_snapshot(snapshot, reply)
@@ -190,6 +194,25 @@ impl Viewer {
         };
         let coming = overlay::strip_rows(&self.sel.rects, view) * self.vp.strip_bytes();
         self.sel.strips.bytes().max(coming)
+    }
+
+    /// A new layout's raster (`Viewport::raster`) is the one shown: nothing when it is the last layout's, else its
+    /// `raster` log line, and, when it is below the pane's own density and the last was not (or there was none), the
+    /// toast that says so. The caller makes the new generation of tiles and draws, which shows the toast; the draw is
+    /// what a toast otherwise starts (`toast_up`).
+    pub(super) fn settle_raster(&mut self) -> Vec<Effect> {
+        let (raster, cell_h) = (self.vp.raster(), self.vp.g.cell_h);
+        let reduced = raster.row_px < cell_h;
+        let before = self.raster.replace((raster, reduced));
+        if before.map(|(r, _)| r) == Some(raster) {
+            return Vec::new();
+        }
+        let line = json!({"ev": "raster", "row_px": raster.row_px, "cell_h": cell_h, "tile_rows": raster.tile_rows});
+        let mut fx = vec![log(line)];
+        if reduced && !before.is_some_and(|(_, was)| was) {
+            fx.push(self.toast_up(LOWER_RESOLUTION.into(), TOAST_MS));
+        }
+        fx
     }
 
     /// The terminal frees `tiles` of this layout (no longer ready).

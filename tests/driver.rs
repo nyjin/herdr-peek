@@ -320,3 +320,18 @@ fn a_watch_posts_the_file_changes_until_the_next_watch_ends_it() {
     assert_eq!(watched.borrow().as_slice(), ["watch /x/a.md", "dropped"]);
     assert_eq!(SEEN.with(|seen| seen.take()), vec![]);
 }
+
+#[test]
+fn the_image_budget_is_the_terminals_unless_a_positive_number_of_mib_says_otherwise() {
+    use peek::base::geom::TERMINAL_BUDGET;
+    use peek::driver::image_budget;
+    assert_eq!(image_budget(None), (TERMINAL_BUDGET, None));
+    assert_eq!(image_budget(Some("16")), (16 * 1024 * 1024, None));
+    assert_eq!(image_budget(Some(" 1024 ")), (1024 * 1024 * 1024, None));
+    // a value that is not a positive whole number is ignored, and says why
+    for bad in ["0", "-3", "1.5", "lots", ""] {
+        let (budget, why) = image_budget(Some(bad));
+        assert_eq!(budget, TERMINAL_BUDGET, "{bad:?}");
+        assert!(why.is_some_and(|w| w.contains("positive whole number")), "{bad:?}");
+    }
+}

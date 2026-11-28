@@ -4,7 +4,7 @@
 mod common;
 
 use peek::base::ansi;
-use peek::base::geom::{Geometry, Viewport};
+use peek::base::geom::{Geometry, Viewport, TERMINAL_BUDGET};
 use peek::base::input::{Input, Key};
 use peek::base::model::{Action, FindQuery, Item, Mode, SelOp};
 use peek::base::platform::Payload;
@@ -29,7 +29,7 @@ fn item(name: &str) -> Item {
 /// A 120 x 40 pane of 10 x 20 px cells at dpr 2 and page zoom 150 %, showing `notes.md` (page load 1, done at 0 ms),
 /// 4000 CSS px tall (600 rows), at its top, its tiles captured. Neither the document nor the session folder exists.
 fn shown() -> Viewer {
-    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 4000.0, view_top: 0, cell_h_pt: None };
+    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 4000.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     let mut v = Viewer::new(vp, common::nowhere().join("session"), 500.0, false);
     v.doc.item = Some(item("notes.md"));
     v.doc.title = "notes.md".into();

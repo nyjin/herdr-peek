@@ -18,7 +18,7 @@ pub mod theme_state;
 pub mod tiles;
 
 use crate::base::ansi;
-use crate::base::geom::{Geometry, Viewport};
+use crate::base::geom::{Geometry, Raster, Viewport};
 use crate::base::input::Input;
 use crate::base::model::{Fetched, Item, Mode, SelOp, ViewState};
 use crate::base::platform::{LocalTime, Payload, Sink};
@@ -61,6 +61,8 @@ pub struct Viewer {
     pub theme: theme_state::ThemeState,
     pub history: history::History,
     pub choices: choices::Choices,
+    /// The raster the last layout had, and whether it was below the pane's own density (`settle_raster`).
+    pub raster: Option<(Raster, bool)>,
 }
 
 impl Viewer {
@@ -78,6 +80,7 @@ impl Viewer {
             theme: theme_state::ThemeState::new(dark),
             history: history::History::default(),
             choices: choices::Choices::default(),
+            raster: None,
         }
     }
 

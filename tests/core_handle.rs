@@ -6,7 +6,7 @@ mod common;
 
 use common::Temp;
 use peek::base::ansi;
-use peek::base::geom::{Geometry, Viewport};
+use peek::base::geom::{Geometry, Viewport, TERMINAL_BUDGET};
 use peek::base::input::{Input, Key, Mouse, MouseKind};
 use peek::base::model::{Item, Mode, ViewState};
 use peek::base::platform::LocalTime;
@@ -19,7 +19,7 @@ const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
 
 /// Nothing shown, with its session folder in `dir`.
 fn viewer(dir: &Temp) -> Viewer {
-    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 0.0, view_top: 0, cell_h_pt: None };
+    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 0.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     Viewer::new(vp, dir.root.join("session"), 500.0, false)
 }
 

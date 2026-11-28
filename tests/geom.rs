@@ -18,16 +18,53 @@ fn fit_tile_rows_counts_tiles_in_rgb_and_strips_in_rgba() {
     // 693,504 B; the room is (67,108,864 - 8 x 693,504) / 520,128 = 118 rows. 14 rows a tile: (5 + 3) x 14 = 112 fit,
     // 15 would take 120.
     let at2x = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
-    assert_eq!(fit_tile_rows(&at2x), 14);
+    assert_eq!(fit_tile_rows(&at2x, TERMINAL_BUDGET), 14);
     // the same cells at 1x (8 x 18 px): the 12 MiB cap binds, 12 MiB / (2408 x 18 x 3) = 96 rows, and
     // (ceil(70 / 96) + 3) x 96 = 384 rows fit the 505 the room holds
     let at1x = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
-    assert_eq!(fit_tile_rows(&at1x), 96);
+    assert_eq!(fit_tile_rows(&at1x, TERMINAL_BUDGET), 96);
     // 150 x 71 cells of 16 x 36 px: a tile row is 2400 x 36 x 3 = 259,200 B, the reserve 8 x 345,600 = 2,764,800 B,
     // so the room is (67,108,864 - 2,764,800) / 259,200 = 248 rows. The 12 MiB cap gives 48 rows, and
     // (ceil(70 / 48) + 3) x 48 = 240 fit the 248
     let narrow = Geometry { cols: 150, rows: 71, cell_w: 16, cell_h: 36 };
-    assert_eq!(fit_tile_rows(&narrow), 48);
+    assert_eq!(fit_tile_rows(&narrow, TERMINAL_BUDGET), 48);
+}
+
+#[test]
+fn the_raster_is_native_where_the_view_fits_and_lower_where_it_does_not() {
+    // 301 x 71 cells of 16 x 36 px in 64 MiB: native, 14-row tiles (`fit_tile_rows`)
+    let at2x = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
+    assert_eq!(raster(&at2x, TERMINAL_BUDGET), Raster { row_px: 36, width_px: 4816, tile_rows: 14 });
+    // 376 x 94 cells (a 6K screen at 2x, full screen): a strip is 6016 x 36 x 4 = 866,304 B, the reserve 8 of them
+    // (6,930,432 B). At 33 px a row the raster is 5515 px wide (6016 x 33 / 36 = 5514.7), a tile row 5515 x 33 x 3 =
+    // 545,985 B, and the room (67,108,864 - 6,930,432) / 545,985 = 110 rows: 5-row tiles, (ceil(93 / 5) + 3) x 5 = 110.
+    // At 34 px the room is 103 rows and no tile of 4 rows or more fits: (24 + 3) x 4 = 108.
+    let big = Geometry { cols: 376, rows: 94, cell_w: 16, cell_h: 36 };
+    assert_eq!(raster(&big, TERMINAL_BUDGET), Raster { row_px: 33, width_px: 5515, tile_rows: 5 });
+    // a pane so large that not even a quarter fits keeps the quarter (36 / 4 = 9 px a row)
+    let huge = Geometry { cols: 2000, rows: 600, cell_w: 16, cell_h: 36 };
+    assert_eq!(raster(&huge, TERMINAL_BUDGET).row_px, 9);
+}
+
+#[test]
+fn the_raster_is_the_largest_that_fits() {
+    let g = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
+    let budget = 24 * 1024 * 1024;
+    let r = raster(&g, budget);
+    assert!(r.row_px < 36, "{r:?}");
+    // the strips are the pane's own, native; the tiles a view spans, `SPARE_TILES` more and them fit the budget
+    let strips = (STRIP_RESERVE_ROWS as usize + 1) * 4816 * 36 * 4;
+    let fits = |r: &Raster| {
+        let spans = 70u64.div_ceil(r.tile_rows as u64) + 1 + SPARE_TILES;
+        let tile = r.tile_rows as usize * r.width_px as usize * r.row_px as usize * 3;
+        tile <= TILE_BUDGET && spans as usize * tile + strips <= budget
+    };
+    assert!(r.tile_rows >= MIN_TILE_ROWS && fits(&r), "{r:?}");
+    assert_eq!(r.width_px, (4816.0 * r.row_px as f64 / 36.0).round() as u32);
+    // one more pixel a row would leave no tile of `MIN_TILE_ROWS` rows or more that fits
+    let width = (4816.0 * (r.row_px + 1) as f64 / 36.0).round() as u32;
+    let more = |t: u32| Raster { row_px: r.row_px + 1, width_px: width, tile_rows: t };
+    assert!((MIN_TILE_ROWS..=70).all(|t| !fits(&more(t))), "{r:?}");
 }
 
 #[test]
@@ -100,7 +137,7 @@ fn a_reported_cell_stands_for_the_pixel_at_its_centre() {
 
 /// dpr 2, a pane of `cols` x 30 cells of 13 x `cell_h` px, at `zoom` %, a document `doc_h` CSS px tall.
 fn viewport(cols: u16, cell_h: u32, zoom: u32, doc_h: f64) -> Viewport {
-    Viewport { g: Geometry { cols, rows: 30, cell_w: 13, cell_h }, dpr: 2.0, zoom, doc_h, view_top: 0, cell_h_pt: None }
+    Viewport { g: Geometry { cols, rows: 30, cell_w: 13, cell_h }, dpr: 2.0, zoom, doc_h, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET }
 }
 
 #[test]
@@ -168,7 +205,7 @@ fn cells(cell_w: u32, cell_h: u32) -> Geometry {
 
 /// A viewport at `dpr` with `g`, no anchor yet.
 fn at(g: Geometry, dpr: f64) -> Viewport {
-    Viewport { g, dpr, zoom: 100, doc_h: 4000.0, view_top: 0, cell_h_pt: None }
+    Viewport { g, dpr, zoom: 100, doc_h: 4000.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET }
 }
 
 /// `vp` takes `g` the way the core does: `dpr` follows first, then the geometry applies.

@@ -90,10 +90,16 @@ impl Viewer {
 
     /// A toast that stands for `ms`.
     pub fn toast_for(&mut self, text: String, ms: u64, now_ms: f64) -> Vec<Effect> {
-        let id = self.last.show_toast(text);
+        let timer = self.toast_up(text, ms);
         let mut fx = self.draw(now_ms, now_ms);
-        fx.push(Effect::After(ms, Timer::Toast { id }));
+        fx.push(timer);
         fx
+    }
+
+    /// Put `text` on the last row for `ms` and return its timer, for a caller whose own draw follows.
+    pub(super) fn toast_up(&mut self, text: String, ms: u64) -> Effect {
+        let id = self.last.show_toast(text);
+        Effect::After(ms, Timer::Toast { id })
     }
 
     /// End the toast (a click on it) and give its row back to the page.

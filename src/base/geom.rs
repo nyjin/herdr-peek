@@ -1,6 +1,6 @@
 //! The viewer's geometry. The document is measured in terminal rows (device pixels / cell height) and captured in
 //! tiles of whole rows, each image at most `TILE_BUDGET` bytes of RGB and small enough for the terminal's budget
-//! (`fit_tile_rows`). The screen is one placement per visible tile,
+//! (`raster`). The screen is one placement per visible tile,
 //! with a source rect inside that tile: a rect past an image's end would stretch the picture. Whole rows everywhere
 //! mean placements need no pixel offsets. Also the `Viewport`'s conversions, the points behind terminal cells and
 //! pixels, and the snapshot band: the view's scroll slack and the part of the view a capture or a screenshot takes
@@ -50,19 +50,60 @@ pub fn tile_rows(g: &Geometry, budget: usize) -> u32 {
     ((budget / tile_row_bytes(g)) as u32).max(1)
 }
 
-/// The tile rows the viewer uses: at most `TILE_BUDGET`, and few enough that the tiles a view of the pane can span
+/// Tile rows below which a raster is not worth keeping: with fewer, a jump would take a capture a few rows tall each.
+pub const MIN_TILE_ROWS: u32 = 4;
+
+/// The pixels a page's picture has in the terminal, beside the layout (which stays at the pane's own cell size): `row_px`
+/// a cell row (the cell's height, or lower), the picture `width_px` wide, `tile_rows` cell rows to a tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Raster {
+    pub row_px: u32,
+    pub width_px: u32,
+    pub tile_rows: u32,
+}
+
+/// The largest tile height, in cell rows, at which tiles `width_px` wide and `row_px` a row fit `budget` bytes with the
+/// pane's own strips (`g`): at most `TILE_BUDGET`, and few enough that the tiles a view of the pane can span
 /// (`ceil(view rows / tile rows) + 1`), `SPARE_TILES` more, `STRIP_RESERVE_ROWS` of strips and one strip of headroom
-/// fit in `TERMINAL_BUDGET`: tiles count 3 bytes a pixel, strips 4. The headroom is for a strip sent again under its id: the terminal counts the new image
-/// before it lets go of the old one. At least 1.
-pub fn fit_tile_rows(g: &Geometry) -> u32 {
+/// fit. The headroom is for a strip sent again under its id: the terminal counts the new image before it lets go of
+/// the old one. Tiles count 3 bytes a pixel, strips 4. `None` when no height of `at_least` rows or more does.
+fn largest_fit(g: &Geometry, width_px: u32, row_px: u32, budget: usize, at_least: u32) -> Option<u32> {
     let view = (g.rows as u64).saturating_sub(1).max(1);
     let strips = (STRIP_RESERVE_ROWS as usize + 1) * strip_row_bytes(g);
-    let room = (TERMINAL_BUDGET.saturating_sub(strips) / tile_row_bytes(g)) as u64;
-    let mut t = tile_rows(g, TILE_BUDGET) as u64;
-    while t > 1 && (view.div_ceil(t) + 1 + SPARE_TILES) * t > room {
+    let tile_row = (width_px as usize * 3).max(1) * (row_px as usize).max(1);
+    let room = (budget.saturating_sub(strips) / tile_row) as u64;
+    let mut t = ((TILE_BUDGET / tile_row) as u64).max(1);
+    while t >= at_least as u64 {
+        if (view.div_ceil(t) + 1 + SPARE_TILES) * t <= room {
+            return Some(t as u32);
+        }
         t -= 1;
     }
-    t as u32
+    None
+}
+
+/// The tile rows at the pane's own density in `budget` bytes (`largest_fit`). At least 1.
+pub fn fit_tile_rows(g: &Geometry, budget: usize) -> u32 {
+    largest_fit(g, g.cols as u32 * g.cell_w, g.cell_h, budget, 1).unwrap_or(1)
+}
+
+/// The raster of a pane in `budget` bytes of the terminal's image memory. Native (`row_px` the cell's height) when some
+/// tile height of `MIN_TILE_ROWS` rows or more fits; else the largest whole number of pixels a row at which one does,
+/// but not below a quarter of the cell's height (a pane so large that even that does not fit keeps the quarter, and
+/// the retake of a lost tile covers the rest). The width follows the row height, rounded; the tiles are the largest
+/// that fit at that raster.
+pub fn raster(g: &Geometry, budget: usize) -> Raster {
+    let (native, cell_h) = (g.cols as u32 * g.cell_w, g.cell_h.max(1));
+    let width = |row_px: u32| (native as f64 * row_px as f64 / cell_h as f64).round() as u32;
+    let floor = cell_h.div_ceil(4);
+    for row_px in (floor..=cell_h).rev() {
+        let width_px = if row_px == cell_h { native } else { width(row_px) };
+        if let Some(tile_rows) = largest_fit(g, width_px, row_px, budget, MIN_TILE_ROWS) {
+            return Raster { row_px, width_px, tile_rows };
+        }
+    }
+    let width_px = width(floor);
+    Raster { row_px: floor, width_px, tile_rows: largest_fit(g, width_px, floor, budget, 1).unwrap_or(1) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +154,9 @@ pub struct Viewport {
     pub view_top: u64,
     /// The cell height in points, from the first measurement with a real pixel size (`follow_cells`).
     pub cell_h_pt: Option<f64>,
+    /// The bytes of images the terminal keeps for the pane (`TERMINAL_BUDGET`, or the override the viewer started with):
+    /// what the raster is fitted to.
+    pub budget: usize,
 }
 
 impl Viewport {
@@ -127,9 +171,15 @@ impl Viewport {
         (self.doc_h * self.css_scale() / self.g.cell_h as f64).ceil() as u64
     }
 
-    /// Rows per tile (`fit_tile_rows`).
+    /// The raster the pane's picture has in the terminal (`raster`). The layout does not follow it: rows, the web view's
+    /// frame, hit tests, the selection and its strips stay at the pane's own cell size.
+    pub fn raster(&self) -> Raster {
+        raster(&self.g, self.budget)
+    }
+
+    /// Cell rows per tile (`raster`).
     pub fn tile_rows(&self) -> u32 {
-        fit_tile_rows(&self.g)
+        self.raster().tile_rows
     }
 
     /// A selection strip's bytes of RGBA in the terminal: one row, the pane's width.
@@ -137,9 +187,10 @@ impl Viewport {
         self.width_px() as usize * self.g.cell_h as usize * 4
     }
 
-    /// A tile's bytes of RGB in the terminal.
+    /// A tile's bytes of RGB in the terminal, at the raster.
     pub fn tile_bytes(&self) -> usize {
-        self.width_px() as usize * self.tile_rows() as usize * self.g.cell_h as usize * 3
+        let r = self.raster();
+        r.width_px as usize * r.tile_rows as usize * r.row_px as usize * 3
     }
 
     /// The web view's width in points: the pane's width in device px over the device pixel ratio, whole.
@@ -153,7 +204,7 @@ impl Viewport {
         (self.css_w() * 100.0 / self.zoom as f64).round()
     }
 
-    /// The pane's width in device px.
+    /// The pane's own width in device px (not the raster's).
     pub fn width_px(&self) -> u32 {
         self.g.cols as u32 * self.g.cell_w
     }

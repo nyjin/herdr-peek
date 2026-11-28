@@ -3,7 +3,7 @@
 //!
 //! Kitty images are sent through POSIX shared memory (`transmit_shm`), or in the sequence itself when small
 //! (`transmit_direct`), and placed in whole cells.
-use crate::base::geom::Placement;
+use crate::base::geom::{Placement, Raster};
 use crate::base::text::display_width;
 
 /// Transmit a tile, an RGB image (`f=24`, 3 bytes a pixel), held in shared memory `shm_name` (the terminal reads and
@@ -50,13 +50,19 @@ pub fn place_at(image: u32, row: u16, w: u32, h: u32, z: i32) -> String {
 
 /// Show `p` at its row, full width, without moving the cursor. Placing the same image again moves it. Errors are
 /// reported (`q=1`): an image the terminal no longer holds comes back as `ENOENT` (`missing_image`).
-pub fn place(p: &Placement, width_px: u32, cell_h: u32) -> String {
+///
+/// A tile at the pane's own density (`raster.row_px == cell_h`) is placed by its source rect alone. A lower one is
+/// cut in raster pixels and asked to fill `cols` columns and the placement's rows (`c=`/`r=`): the terminal stretches
+/// it over those whole cells, which meets the next tile without a gap (no pixel offsets, which herdr distorts).
+pub fn place(p: &Placement, raster: &Raster, cell_h: u32, cols: u16) -> String {
+    let fill = if raster.row_px < cell_h { format!(",c={cols},r={}", p.rows) } else { String::new() };
     format!(
-        "\x1b[{};1H\x1b_Ga=p,i={},p=1,x=0,y={},w={width_px},h={},C=1,q=1\x1b\\",
+        "\x1b[{};1H\x1b_Ga=p,i={},p=1,x=0,y={},w={},h={}{fill},C=1,q=1\x1b\\",
         p.row,
         p.image,
-        p.src_row * cell_h,
-        p.rows * cell_h
+        p.src_row * raster.row_px,
+        raster.width_px,
+        p.rows * raster.row_px
     )
 }
 

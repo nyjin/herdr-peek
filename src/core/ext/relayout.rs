@@ -211,6 +211,7 @@ impl Viewer {
         };
         self.tiles.invalidate();
         let mut fx = self.message(&[]);
+        fx.extend(self.settle_raster());
         fx.extend(self.draw_bar());
         fx.push(log_since(json!({"ev": "relayout"}), "ms", relayout.t0));
         // done with the view: what waited for the lock starts, and the selection's script may run

@@ -3,7 +3,7 @@
 //! `Viewer::handle` with the time it is handled, and the effects that come back run in order (`execute`). The input
 //! thread, the state thread, the fetch and font threads and the file watch only post events to it.
 use crate::base::ansi;
-use crate::base::geom::Viewport;
+use crate::base::geom::{Viewport, TERMINAL_BUDGET};
 use crate::base::input::{self, Input, Key};
 use crate::base::model;
 use crate::base::platform::{Payload, Platform, Poster, Tty};
@@ -25,6 +25,17 @@ thread_local! {
     static LOG: RefCell<Option<File>> = const { RefCell::new(None) };
     /// The shown file's change events (`Effect::Watch`); dropping the guard stops them.
     static WATCHER: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
+}
+
+/// The bytes of images the terminal keeps for the pane: `PEEK_IMAGE_BUDGET_MIB` (`var`) mebibytes when it is a positive
+/// whole number, else `TERMINAL_BUDGET`, then with what is wrong with a value that was set. It is how a hand test
+/// sees a lower resolution on a screen that fits, and how a herdr with another limit is matched.
+pub fn image_budget(var: Option<&str>) -> (usize, Option<String>) {
+    match var.map(|v| (v, v.trim().parse::<usize>())) {
+        None => (TERMINAL_BUDGET, None),
+        Some((_, Ok(mib))) if mib > 0 => (mib.saturating_mul(1024 * 1024), None),
+        Some((v, _)) => (TERMINAL_BUDGET, Some(format!("not a positive whole number of MiB: {v:?}"))),
+    }
 }
 
 /// The viewer's clock: the ms since `run` began.
@@ -52,7 +63,11 @@ pub fn run(p: Platform, source: &str, path: Option<&Path>) -> io::Result<()> {
         None => File::create(base.join("viewer.log")).ok(),
     };
     LOG.with(|l| *l.borrow_mut() = log);
-    let vp = Viewport { g: p.tty.size(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0, cell_h_pt: None };
+    let (budget, bad) = image_budget(std::env::var("PEEK_IMAGE_BUDGET_MIB").ok().as_deref());
+    if let Some(bad) = bad {
+        self::log(serde_json::json!({"ev": "error", "what": "PEEK_IMAGE_BUDGET_MIB", "error": bad}), None);
+    }
+    let vp = Viewport { g: p.tty.size(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0, cell_h_pt: None, budget };
     let core = Viewer::new(vp, base, sys.double_click_ms, sys.dark);
     let (main, tty) = (p.main.clone(), p.tty.clone());
     VIEWER.with(|v| *v.borrow_mut() = Some((core, p)));

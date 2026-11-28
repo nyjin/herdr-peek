@@ -162,7 +162,26 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
   background is filled in at alpha 255 before the snapshot is drawn, so the alpha byte is dropped as the tile is
   stashed (the web view draws RGBA, the transport packs). The selection's strips stay RGBA (`f=32`): they are
   translucent. Temp files are accepted only from `$TMPDIR`; inline base64 is far too slow for whole screens.
-- Native pixels (scale 1.0) always.
+- The pane's own pixels (scale 1.0) while the picture fits the terminal's image memory, a lower resolution when it
+  does not (since 2026-11-28, `2026-11-28-peek-adaptive-resolution-design.md`).
+  - The layout stays at the pane's cell size: `css_scale`, rows, the web view's frame, hit tests, the selection and
+    its strips. Only the raster changes (`geom::raster`): the tile snapshot's output size, the tile's bytes and the
+    placement's source rect.
+  - The raster is a whole number of pixels a cell row, `row_px`, from the cell's height down to a quarter of it. It
+    is native when some tile height of at least `MIN_TILE_ROWS` (4) rows passes the fit rule below (the tiles a
+    view spans, two spare tiles and the strip reserve within the budget); else the largest `row_px` at which one
+    does. A pane so large that not even a quarter fits keeps the quarter, and the retake covers the rest. The
+    raster is decided where a layout is made (a page's first layout, a resize, a change of the cells' pixel size),
+    not on a zoom or a selection.
+  - A placement below native carries `c=<cols>,r=<rows>` and a source rect in raster pixels: the terminal stretches
+    it over those whole cells, and stacked placements meet without a gap. At native the placement is as it was,
+    without `c=`/`r=`. No pixel offsets (`X=`/`Y=`): herdr stretches the image to fill whole cells.
+  - The budget is `PEEK_IMAGE_BUDGET_MIB` MiB when that variable is a positive whole number (read once, at the
+    start; a bad value is ignored and logged), else `TERMINAL_BUDGET`. A hand test sees a lower resolution with it,
+    and a herdr with another limit can be matched.
+  - Entering a lower resolution shows a toast once, `Lower resolution: the pane is larger than herdr's image
+    memory`; coming back shows nothing. Every raster change writes a `raster` log line (`row_px`, `cell_h`,
+    `tile_rows`). The screenshot (`s`) stays native: it does not go through the terminal.
 - Byte budget per image, not a fixed size: one image costs about 91 ms on screen at 12 MB and 318 ms at 21.5 MB (two
   data points; 67 MB was refused). So the document is captured in tiles of at most 12 MB (tile height = budget / (pane
   pixel width × 3), fewer rows when the terminal's budget asks, below), possibly less than a screen. The visible
@@ -177,7 +196,7 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
   held, with the selection's strips (those sent, or those the view is about to send), stay within 64 MiB
   (`geom::TERMINAL_BUDGET`), less one strip of headroom: a strip sent again under its id counts twice for a moment. A
   capture for the view first frees the ready tiles farthest from it, and the idle prefetch takes the missing tile
-  nearest the view only when a farther one can make room. Tiles are cut to fit (`geom::fit_tile_rows`): at most 12
+  nearest the view only when a farther one can make room. Tiles are cut to fit (`geom::raster`, its `tile_rows`): at most 12
   MiB, and small enough that the tiles a view spans, two spare tiles and 7 rows of strips fit (tiles count 3 bytes
   a pixel, strips 4). That leaves 1x full-width tiles at 96 rows (12 MB); at 2x full width they are 14 rows (7.3 MB, 6
   per view) where 12 MiB tiles (24 rows, 5 per view) left no room at all. At equal distance from the view the tile

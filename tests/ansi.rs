@@ -1,7 +1,7 @@
 //! The escape sequences the viewer writes: Kitty graphics commands, the mouse modes, the caret, the colour query
 //! and the last row's pill.
 use peek::base::ansi::*;
-use peek::base::geom::Placement;
+use peek::base::geom::{Placement, Raster};
 
 #[test]
 fn transmit_shm_command() {
@@ -25,7 +25,20 @@ fn tiles_go_to_the_terminal_as_rgb() {
 fn place_command() {
     let p = Placement { image: 9, src_row: 2, rows: 4, row: 5 };
     // errors come back (q=1): a tile the terminal no longer holds answers ENOENT
-    assert_eq!(place(&p, 300, 37), "\x1b[5;1H\x1b_Ga=p,i=9,p=1,x=0,y=74,w=300,h=148,C=1,q=1\x1b\\");
+    let native = Raster { row_px: 37, width_px: 300, tile_rows: 20 };
+    assert_eq!(place(&p, &native, 37, 10), "\x1b[5;1H\x1b_Ga=p,i=9,p=1,x=0,y=74,w=300,h=148,C=1,q=1\x1b\\");
+}
+
+#[test]
+fn place_below_native_gives_the_source_in_raster_pixels_and_the_cells_it_fills() {
+    let p = Placement { image: 9, src_row: 2, rows: 4, row: 5 };
+    // 30 px a row where the cell is 37: the source rect is in raster pixels (2 rows down = 60, 4 rows = 120 tall, the
+    // raster's 270 wide), and the terminal stretches it over the 10 columns and 4 rows
+    let lower = Raster { row_px: 30, width_px: 270, tile_rows: 20 };
+    assert_eq!(
+        place(&p, &lower, 37, 10),
+        "\x1b[5;1H\x1b_Ga=p,i=9,p=1,x=0,y=60,w=270,h=120,c=10,r=4,C=1,q=1\x1b\\"
+    );
 }
 
 #[test]

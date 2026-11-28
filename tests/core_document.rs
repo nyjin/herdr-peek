@@ -6,7 +6,7 @@ mod common;
 
 use common::Temp;
 use peek::base::ansi;
-use peek::base::geom::{self, Geometry, Viewport};
+use peek::base::geom::{self, Geometry, Viewport, TERMINAL_BUDGET};
 use peek::base::input::{Key, Mouse, MouseKind};
 use peek::base::model::{Action, Fetched, Item, Mode, ViewState};
 use peek::base::platform::{LocalTime, Payload, Sink};
@@ -43,7 +43,7 @@ fn item_at(path: &Path) -> Item {
 
 /// Nothing shown yet.
 fn viewer(e: &Env) -> Viewer {
-    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 0.0, view_top: 0, cell_h_pt: None };
+    let vp = Viewport { g: G, dpr: 2.0, zoom: 150, doc_h: 0.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     Viewer::new(vp, e.base.clone(), 500.0, false)
 }
 
@@ -479,7 +479,7 @@ fn a_real_size_equal_to_the_fallback_still_anchors() {
     // so the open's measure brings no new geometry, and must still anchor the cell height for a later move
     let e = env();
     let fallback = Geometry { cols: 120, rows: 40, cell_w: 8, cell_h: 18 };
-    let vp = Viewport { g: fallback, dpr: 1.0, zoom: 100, doc_h: 0.0, view_top: 0, cell_h_pt: None };
+    let vp = Viewport { g: fallback, dpr: 1.0, zoom: 100, doc_h: 0.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
     let mut v = Viewer::new(vp, e.base.clone(), 500.0, false);
     v.measured(Measure::Start, Reading { pixels_known: false, ..reading(fallback) }, 1.0);
     assert_eq!(v.vp.cell_h_pt, None);

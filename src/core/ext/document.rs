@@ -222,6 +222,7 @@ impl Viewer {
         self.sel.clear();
         let mut fx = vec![log_since(json!({"ev": "loaded", "doc_h": doc_h}), "ms", self.doc.load_t0)];
         fx.extend(self.message(&[]));
+        fx.extend(self.settle_raster());
         fx.extend(self.draw(now_ms, now_ms));
         fx.extend(self.watch_images(marker, 0, false));
         fx

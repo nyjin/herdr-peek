@@ -1,7 +1,7 @@
 //! The page's tiles in the terminal: which are captured (ready) for the current layout, which are placed, and what a
 //! draw or an idle moment does next. The ready tiles, with the other images peek keeps there (`reserved`), stay within
 //! `geom::TERMINAL_BUDGET`: a terminal over its own limit frees images without a word.
-use crate::base::geom::{self, Placement, Viewport, TERMINAL_BUDGET};
+use crate::base::geom::{self, Placement, Viewport};
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -106,7 +106,7 @@ impl Tiles {
     /// How many tiles the terminal can hold for peek: the budget, less the other images and a strip of headroom (a
     /// strip sent again counts twice for a moment), over a tile's bytes; at least one.
     pub fn capacity(&self, vp: &Viewport) -> usize {
-        let room = TERMINAL_BUDGET.saturating_sub(self.reserved + vp.strip_bytes());
+        let room = vp.budget.saturating_sub(self.reserved + vp.strip_bytes());
         (room / vp.tile_bytes().max(1)).max(1)
     }
 
