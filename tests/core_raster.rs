@@ -267,3 +267,21 @@ fn growing_to_a_pane_that_does_not_fit_lowers_the_resolution_with_a_toast() {
     assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some(TOAST));
     assert_eq!(tile_out(&mut v, &fx, 15.0), (5682, 170));
 }
+
+#[test]
+fn a_cell_size_change_from_native_to_reduced_shows_the_toast() {
+    // the window moves from a 1x monitor (cells of 8 x 18 px, native) to a 2x one (16 x 36 px, the same 376 x 94 cells):
+    // the raster is now below native, and the last one was native at its own cell height, not the new one's
+    let e = env();
+    let at_1x = Geometry { cell_w: 8, cell_h: 18, ..BIG };
+    let vp = Viewport { g: at_1x, dpr: 1.0, zoom: 100, doc_h: 0.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
+    let mut v = Viewer::new(vp, e.base.clone(), 500.0, false);
+    load(&mut v, &e, at_1x);
+    v.gate.lock = Lock::Free;
+    assert_eq!(v.vp.raster().row_px, 18, "native at 1x");
+    assert!(v.last.toast.is_none());
+    let fx = resize_to(&mut v, BIG, 10.0);
+    assert_eq!(v.vp.dpr, 2.0, "the cells follow the monitor");
+    assert_eq!(logged(&fx, "raster").expect("a raster line")["row_px"], 34);
+    assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some(TOAST));
+}
