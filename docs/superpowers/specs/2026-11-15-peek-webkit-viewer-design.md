@@ -199,7 +199,7 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
   (`geom::raster`, its `tile_rows`): at most 12 MiB, and small enough that the tiles a view spans, two spare tiles
   and a fixed reserve of 1 MiB for the selection's images (`geom::STRIP_RESERVE_BYTES`) fit (tiles count 3 bytes a
   pixel). That leaves 1x full-width tiles at 96 rows (12 MB); at 2x full width they are 18 rows (9.4 MB, 5 per view)
-  where 12 MiB tiles (24 rows, 5 per view) left no room for the two spare tiles. At equal distance from the view the
+  where 12 MiB tiles (24 rows, 4 per view) left no room for the two spare tiles. At equal distance from the view the
   tile above is freed before the one below, the prefetch having taken below first. Placements report errors
   (`q=1`): a tile the terminal answers `ENOENT` for is captured again, once per tile and view position, so a terminal
   that cannot hold the view does not loop.

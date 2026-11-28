@@ -205,7 +205,7 @@ impl Viewer {
         let (raster, cell_h) = (self.vp.raster(), self.vp.g.cell_h);
         let reduced = raster.row_px < cell_h;
         let before = self.raster.replace((raster, reduced));
-        if before.map(|(r, _)| r) == Some(raster) {
+        if before == Some((raster, reduced)) {
             return Vec::new();
         }
         let line = json!({"ev": "raster", "row_px": raster.row_px, "cell_h": cell_h, "tile_rows": raster.tile_rows});

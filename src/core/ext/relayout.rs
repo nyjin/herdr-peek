@@ -227,7 +227,9 @@ impl Viewer {
         if self.doc.marker == marker {
             return None;
         }
-        let mut fx = self.release(now_ms);
+        // the new geometry is applied, so its raster is the one the next draw shows (a no-op when it did not change)
+        let mut fx = self.settle_raster();
+        fx.extend(self.release(now_ms));
         // a page that finished loading meanwhile found the lock held and left its draw owed; under the list this only
         // marks it owed
         fx.extend(self.draw(now_ms, now_ms));

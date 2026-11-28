@@ -285,3 +285,23 @@ fn a_cell_size_change_from_native_to_reduced_shows_the_toast() {
     assert_eq!(logged(&fx, "raster").expect("a raster line")["row_px"], 34);
     assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some(TOAST));
 }
+
+#[test]
+fn a_raster_equal_to_the_last_one_but_reduced_now_still_shows_the_toast() {
+    // 1x native (8 x 18 px cells, 18 px a row) and, on a 2x monitor, reduced to exactly 18 of 36: the same Raster
+    // struct, but the first was the pane's own density and the second is not. A budget of 19 MiB gives both.
+    let e = env();
+    let budget = 19 * 1024 * 1024;
+    let at_1x = Geometry { cell_w: 8, cell_h: 18, ..BIG };
+    let vp = Viewport { g: at_1x, dpr: 1.0, zoom: 100, doc_h: 0.0, view_top: 0, cell_h_pt: None, budget };
+    let mut v = Viewer::new(vp, e.base.clone(), 500.0, false);
+    load(&mut v, &e, at_1x);
+    v.gate.lock = Lock::Free;
+    let before = v.vp.raster();
+    assert_eq!(before.row_px, 18);
+    assert!(v.last.toast.is_none());
+    let fx = resize_to(&mut v, BIG, 10.0);
+    assert_eq!(v.vp.raster(), before, "the same raster struct");
+    assert!(logged(&fx, "raster").is_some(), "a layout at another density is logged");
+    assert_eq!(v.last.toast.as_ref().map(|t| t.text.as_str()), Some(TOAST));
+}

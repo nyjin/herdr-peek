@@ -31,7 +31,7 @@ fn fit_tile_rows_counts_tiles_in_rgb_and_leaves_the_strip_reserve() {
 
 #[test]
 fn the_raster_is_native_where_the_view_fits_and_lower_where_it_does_not() {
-    // 301 x 71 cells of 16 x 36 px in 64 MiB: native, 14-row tiles (`fit_tile_rows`)
+    // 301 x 71 cells of 16 x 36 px in 64 MiB: native, 18-row tiles (`fit_tile_rows`)
     let at2x = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
     assert_eq!(raster(&at2x, TERMINAL_BUDGET), Raster { row_px: 36, width_px: 4816, tile_rows: 18 });
     // 376 x 94 cells (a 6K screen at 2x, full screen), 1 MiB reserved for the selection. At 34 px a row the raster is
