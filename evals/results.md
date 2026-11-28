@@ -196,3 +196,38 @@ Not checked (left to Checkpoint B, the user's hand test):
 - the screenshot: it copies a PNG to the clipboard;
 - what the tiles and strips look like: only herdr's outer terminal shows the images;
 - the browser view (`o`), a GitHub link with a token, a web link (it opens the browser).
+
+# Layered core and the monitor's scale: the user's hand test (Checkpoint B, 2026-11-28)
+
+The user's own herdr 0.9.0 under Ghostty (macOS). The branch's release build (42ed2af) ran as `peek viewer` in a tab
+of the session, beside a shell pane that switched what it showed through the viewer's state file (a scratch
+`state.sh`: a file, or a two-file choice list). The test document had headings, paragraphs, a tight and a loose
+list, a table, a `<br>` line, a code block with an empty line, Korean text, local, web and in-page links, and filler
+for scrolling, plus a five-line `sample.rs`.
+
+## Rows checked
+
+The user was given a 22-row checklist. Their reports were "the choice list shows, a number picks a file, and that
+file opens well" for the choice-list row, then "everything works well". Neither gave detail row by row, so "reported
+working" below means those answers.
+
+| Row | Result |
+|---|---|
+| 1-5. Drag copy (paragraphs, lists, a table row, `<br>`, code), double-click a Korean word, source-view copy without numbers, the selection following the pointer and the wheel, `Esc` and a click clearing it | checked: reported working by the user |
+| 6-8. Hover shows a link's address on the last row; the in-page link scrolls, the local link opens `sample.rs`, Back; a drag starting on a link selects | checked: reported working by the user |
+| 9-10. `+` three times quickly, `-`, `0`; a pane resize | checked: reported working by the user |
+| 11-15. Find; screenshot (`s`); browser copy (`o`); reload, and `r` then `v` at once; a file change reloads at the same place | checked: reported working by the user |
+| 16. The choice list: nothing of the old page over it, a number opens its file | checked: reported working by the user |
+| 17. `q` and Ctrl-C leave the terminal as it was | checked: reported working by the user |
+
+Not checked:
+
+- **Row 18, a GitHub PR link.** The user wants PR links opened in the browser instead (design and plan of
+  2026-11-28), so the in-viewer PR page was left out.
+- **Rows 19-22, the two-monitor rows** (Task 14). The external monitor was not connected during the test unless the
+  user's "everything works" covered it:
+  - moving the window between the 1x and 2x screens;
+  - opening peek on each;
+  - a terminal font-size change;
+  - a screenshot after plugging or unplugging a monitor.
+
