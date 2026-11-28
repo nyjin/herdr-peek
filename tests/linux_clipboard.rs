@@ -1,0 +1,159 @@
+//! The desktop clipboard's logic (`linux::clipboard::DesktopClipboard`) over a fake backend: the change id derived
+//! from the text, and peek's own copies recognised across two instances (the viewer copies, the watcher watches)
+//! through the mark file, which holds a hash and never the text.
+use peek::base::platform::{ClipboardWatcher, CopyHandler, Png};
+use peek::linux::clipboard::{ClipBackend, DesktopClipboard};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// What a fake clipboard holds: text, or a PNG's bytes. Several backends sharing one stand for several processes
+/// seeing one system clipboard.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Held {
+    #[default]
+    Empty,
+    Text(String),
+    Png(Vec<u8>),
+}
+
+#[derive(Clone, Default)]
+struct Fake(Arc<Mutex<Held>>);
+
+impl Fake {
+    fn put(&self, held: Held) {
+        *self.0.lock().unwrap() = held;
+    }
+
+    fn held(&self) -> Held {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl ClipBackend for Fake {
+    fn get_text(&self) -> Option<String> {
+        match &*self.0.lock().unwrap() {
+            Held::Text(t) => Some(t.clone()),
+            _ => None,
+        }
+    }
+
+    fn set_text(&self, t: &str) -> Result<(), String> {
+        self.put(Held::Text(t.to_string()));
+        Ok(())
+    }
+
+    fn set_png(&self, png: &[u8]) -> Result<(), String> {
+        self.put(Held::Png(png.to_vec()));
+        Ok(())
+    }
+}
+
+fn clipboard(fake: &Fake, mark: &Path) -> DesktopClipboard {
+    DesktopClipboard::new(Box::new(fake.clone()), mark.to_path_buf())
+}
+
+fn mark_in(dir: &tempfile::TempDir) -> PathBuf {
+    dir.path().join("state").join("copy-mark")
+}
+
+#[test]
+fn change_id_grows_only_on_a_different_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let clip = clipboard(&fake, &mark_in(&dir));
+
+    let start = clip.change_id();
+    assert_eq!(clip.change_id(), start, "nothing written, nothing changed");
+
+    fake.put(Held::Text("a.md".into()));
+    let first = clip.change_id();
+    assert!(first > start, "a new text is a change");
+    assert_eq!(clip.change_id(), first, "the same text read again is no change");
+
+    fake.put(Held::Text("a.md".into()));
+    assert_eq!(clip.change_id(), first, "the same text written again is no change");
+
+    fake.put(Held::Text("b.md".into()));
+    let second = clip.change_id();
+    assert!(second > first, "a different text is a change");
+
+    // A read with no text may be one that failed while the clipboard changed hands: it changes nothing, or an
+    // unchanged text around it would count twice.
+    fake.put(Held::Png(vec![1, 2, 3]));
+    assert_eq!(clip.change_id(), second, "no text read is no change");
+    fake.put(Held::Empty);
+    assert_eq!(clip.change_id(), second, "no text read is no change");
+
+    fake.put(Held::Text("b.md".into()));
+    assert_eq!(clip.change_id(), second, "the text read before the textless reads is no change");
+    fake.put(Held::Text("c.md".into()));
+    assert!(clip.change_id() > second, "a different text after textless reads is a change");
+}
+
+#[test]
+fn own_copy_is_recognised_across_instances() {
+    let dir = tempfile::tempdir().unwrap();
+    let mark = mark_in(&dir);
+    let fake = Fake::default();
+    let viewer = clipboard(&fake, &mark);
+    let watcher = clipboard(&fake, &mark);
+
+    assert!(!watcher.is_peek_copy(), "no mark file yet");
+    fake.put(Held::Text("notes/plan.md".into()));
+    assert!(!watcher.is_peek_copy(), "a text peek never copied, and no mark file");
+
+    CopyHandler::<str>::copy(&viewer, "selected words").unwrap();
+    assert_eq!(fake.held(), Held::Text("selected words".into()));
+    assert_eq!(watcher.text().as_deref(), Some("selected words"));
+    assert!(watcher.is_peek_copy(), "the viewer's copy, seen by the watcher");
+
+    fake.put(Held::Text("selected words, edited".into()));
+    assert!(!watcher.is_peek_copy(), "another program's text");
+
+    fake.put(Held::Empty);
+    assert!(!watcher.is_peek_copy(), "an empty clipboard");
+}
+
+#[test]
+fn mark_file_holds_no_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mark = mark_in(&dir);
+    let fake = Fake::default();
+    let clip = clipboard(&fake, &mark);
+
+    let secret = "the password is hunter2";
+    CopyHandler::<str>::copy(&clip, secret).unwrap();
+    let written = std::fs::read_to_string(&mark).unwrap();
+    assert!(!written.contains("hunter2"), "the mark holds the text: {written:?}");
+    let hex = written.trim();
+    assert_eq!(hex.len(), 64, "a SHA-256 in hex: {written:?}");
+    assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()), "a SHA-256 in hex: {written:?}");
+}
+
+#[test]
+fn a_mark_that_cannot_be_written_fails_the_copy_and_leaves_the_clipboard() {
+    let dir = tempfile::tempdir().unwrap();
+    // The mark's folder is a file, so the mark cannot be written.
+    let blocker = dir.path().join("state");
+    std::fs::write(&blocker, "").unwrap();
+    let fake = Fake::default();
+    fake.put(Held::Text("before".into()));
+    let clip = clipboard(&fake, &blocker.join("copy-mark"));
+
+    assert!(CopyHandler::<str>::copy(&clip, "after").is_err());
+    assert_eq!(fake.held(), Held::Text("before".into()), "an unmarked copy would be opened by the watcher");
+}
+
+#[test]
+fn png_copy_puts_the_file_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("shot.png");
+    std::fs::write(&file, [0x89, b'P', b'N', b'G']).unwrap();
+    let fake = Fake::default();
+    let clip = clipboard(&fake, &mark_in(&dir));
+
+    CopyHandler::<Png>::copy(&clip, &Png(file)).unwrap();
+    assert_eq!(fake.held(), Held::Png(vec![0x89, b'P', b'N', b'G']));
+    let missing = CopyHandler::<Png>::copy(&clip, &Png(dir.path().join("gone.png")));
+    assert!(missing.is_err(), "a file that cannot be read");
+}

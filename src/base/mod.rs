@@ -5,6 +5,7 @@ pub mod ansi;
 pub mod color;
 pub mod fsutil;
 pub mod geom;
+pub mod image;
 pub mod input;
 pub mod model;
 pub mod platform;

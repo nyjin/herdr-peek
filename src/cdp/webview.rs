@@ -10,6 +10,7 @@
 use super::launch::Launched;
 use super::pipe::Connection;
 use crate::base::geom::{self, Band};
+use crate::base::image::decode_png;
 use crate::base::platform::{ImageTransport, Payload, Sink, WebView};
 use base64::Engine;
 use serde_json::{json, Value};
@@ -310,7 +311,7 @@ fn draw_tile(
     rows: usize,
     bg: [u8; 3],
 ) -> Result<Payload, String> {
-    let (iw, ih, rgba) = decode(png)?;
+    let (iw, ih, rgba) = decode_png(png)?;
     let (wu, hu) = (w as usize, h as usize);
     let rows = rows.min(hu);
     images.stash(w, h, &mut |px: &mut [u8]| {
@@ -326,24 +327,4 @@ fn draw_tile(
             }
         }
     })
-}
-
-/// A PNG's pixels as 8-bit RGBA, with its width and height.
-fn decode(png: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
-    let mut buf = vec![0u8; reader.output_buffer_size().ok_or("an image too large")?];
-    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
-    let (w, h) = (info.width as usize, info.height as usize);
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => buf[..w * h * 4].to_vec(),
-        png::ColorType::Rgb => buf[..w * h * 3].chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => {
-            buf[..w * h * 2].chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
-        }
-        png::ColorType::Grayscale => buf[..w * h].iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::Indexed => return Err("an indexed PNG after expansion".into()),
-    };
-    Ok((w, h, rgba))
 }

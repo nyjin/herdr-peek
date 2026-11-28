@@ -32,6 +32,11 @@ objc2-core-foundation = "0.3"
 block2 = "0.6"
 dispatch2 = "0.3"
 
+# The X11 and Wayland clipboard (`linux::clipboard`): Wayland's data-control protocol where the compositor has it,
+# else X11 (XWayland included). It speaks both protocols itself, so no `xclip` or `wl-clipboard` is needed.
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7", features = ["wayland-data-control"] }
+
 [dev-dependencies]
 tempfile = "3"
 
