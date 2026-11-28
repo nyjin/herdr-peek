@@ -2,6 +2,8 @@
 //! Calls are written on the main loop's thread; a reader thread splits what Chrome sends into messages and posts each
 //! to the main loop, where its reply reaches the call's callback, or its event the event's handlers. When the pipe
 //! closes (Chrome exited or crashed), every pending call, and every call made after, is answered with an error once.
+//! A page's commands and events go through its session (`Target.attachToTarget` with `flatten`): `call_in` and
+//! `on_event_in` carry the `sessionId`; `call` and `on_event` are the browser's own.
 use crate::base::platform::Poster;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -50,7 +52,8 @@ enum Incoming {
 #[derive(Default)]
 struct State {
     pending: HashMap<u64, Done>,
-    events: HashMap<String, Vec<Rc<dyn Fn(Value)>>>,
+    /// The handlers by session (`None`: the browser's) and event name.
+    events: HashMap<(Option<String>, String), Vec<Rc<dyn Fn(Value)>>>,
     /// Why the pipe closed, once it has.
     closed: Option<String>,
 }
@@ -87,8 +90,13 @@ impl Connection {
         Connection { number, to_chrome: RefCell::new(to_chrome), next_id: Cell::new(1), state, poster }
     }
 
-    /// Call `method` with `params`; `done` gets the result on the main loop, never before this returns.
+    /// Call the browser's `method` with `params`; `done` gets the result on the main loop, never before this returns.
     pub fn call(&self, method: &str, params: Value, done: Done) {
+        self.call_in(None, method, params, done)
+    }
+
+    /// `call` in the session `session` (a page's, from `Target.attachToTarget`), or the browser's for `None`.
+    pub fn call_in(&self, session: Option<&str>, method: &str, params: Value, done: Done) {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
         let closed = {
@@ -101,7 +109,11 @@ impl Connection {
             (self.poster)(Box::new(move || deliver(number, Incoming::Unsent(id, why))));
             return;
         }
-        let mut frame = serde_json::to_vec(&json!({"id": id, "method": method, "params": params})).unwrap_or_default();
+        let mut message = json!({"id": id, "method": method, "params": params});
+        if let Some(session) = session {
+            message["sessionId"] = json!(session);
+        }
+        let mut frame = serde_json::to_vec(&message).unwrap_or_default();
         frame.push(0);
         if let Err(e) = self.to_chrome.borrow_mut().write_all(&frame) {
             let why = format!("writing to Chrome: {e}");
@@ -109,9 +121,15 @@ impl Connection {
         }
     }
 
-    /// Run `f` with the `params` of every `method` event, on the main loop.
+    /// Run `f` with the `params` of every `method` event of the browser, on the main loop.
     pub fn on_event(&self, method: &str, f: Box<dyn Fn(Value)>) {
-        self.state.borrow_mut().events.entry(method.to_string()).or_default().push(Rc::from(f));
+        self.on_event_in(None, method, f)
+    }
+
+    /// `on_event` for the events of session `session`, or the browser's for `None`.
+    pub fn on_event_in(&self, session: Option<&str>, method: &str, f: Box<dyn Fn(Value)>) {
+        let key = (session.map(String::from), method.to_string());
+        self.state.borrow_mut().events.entry(key).or_default().push(Rc::from(f));
     }
 }
 
@@ -155,7 +173,9 @@ fn deliver(number: u64, incoming: Incoming) {
                     done(reply(&message));
                 }
             } else if let Some(method) = message.get("method").and_then(Value::as_str) {
-                let handlers = state.borrow().events.get(method).cloned().unwrap_or_default();
+                let session = message.get("sessionId").and_then(Value::as_str).map(String::from);
+                let key = (session, method.to_string());
+                let handlers = state.borrow().events.get(&key).cloned().unwrap_or_default();
                 let params = message.get("params").cloned().unwrap_or(Value::Null);
                 for handler in handlers {
                     handler(params.clone());

@@ -74,6 +74,15 @@ fn find_regex_flag_and_bad_regex_reply() {
 }
 
 #[test]
+fn find_script_passes_no_filter_function() {
+    // Chrome refuses a DOM callback into script while page scripts are off ("The provided callback is no longer
+    // runnable"): the walk skips `SKIP`'s elements in its own loop
+    let s = find(&q("x", false, false, false), 0);
+    assert!(!s.contains("acceptNode"), "{s}");
+    assert!(s.contains("createTreeWalker") && s.contains("nextSibling"), "{s}");
+}
+
+#[test]
 fn find_clear_removes_marks() {
     let s = find_clear();
     assert_replies_json(&s);

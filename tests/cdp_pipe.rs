@@ -149,3 +149,33 @@ fn closed_pipe_answers_every_pending_call() {
         assert_eq!(names.iter().filter(|n| **n == name).count(), 1, "{got:?}");
     }
 }
+
+#[test]
+fn session_calls_and_events_carry_the_session() {
+    let got = within_5s(|| {
+        let main = ChannelLoop::new();
+        let (conn, mut fake) = connect(&main);
+        let answers = Answers::default();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (page, browser) = (events.clone(), events.clone());
+        conn.on_event_in(Some("S1"), "Page.loadEventFired", Box::new(move |_| page.borrow_mut().push("page")));
+        conn.on_event("Page.loadEventFired", Box::new(move |_| browser.borrow_mut().push("browser")));
+        conn.call_in(Some("S1"), "Runtime.evaluate", json!({}), answer(&answers, "in S1"));
+        conn.call("Target.getTargets", json!({}), answer(&answers, "browser"));
+        let sent = fake.requests(2);
+        assert_eq!(sent[0]["sessionId"], "S1");
+        assert!(sent[1].get("sessionId").is_none(), "{sent:?}");
+        // an event of the session reaches the session's handlers only, one of another session nobody's
+        fake.send(b"{\"method\":\"Page.loadEventFired\",\"params\":{},\"sessionId\":\"S1\"}\0");
+        fake.send(b"{\"method\":\"Page.loadEventFired\",\"params\":{},\"sessionId\":\"S2\"}\0");
+        fake.send(b"{\"method\":\"Page.loadEventFired\",\"params\":{}}\0");
+        let replies = format!("{{\"id\":{},\"result\":{{}},\"sessionId\":\"S1\"}}\0", sent[0]["id"]);
+        fake.send(replies.as_bytes());
+        fake.send(format!("{{\"id\":{},\"result\":{{}}}}\0", sent[1]["id"]).as_bytes());
+        main.run_until(|| answers.borrow().len() == 2);
+        let names: Vec<String> = answers.borrow().iter().map(|(n, _)| n.clone()).collect();
+        let seen: Vec<&str> = events.borrow().clone();
+        (names, seen)
+    });
+    assert_eq!(got, (vec!["in S1".to_string(), "browser".to_string()], vec!["page", "browser"]));
+}

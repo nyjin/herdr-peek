@@ -16,6 +16,8 @@ regex = "1"
 sha2 = "0.10"
 libc = "0.2"
 notify = "8"
+png = "0.18"
+base64 = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -47,6 +49,10 @@ harness = false
 
 [[test]]
 name = "cdp_chrome"
+harness = false
+
+[[test]]
+name = "cdp_webview"
 harness = false
 
 [profile.release]

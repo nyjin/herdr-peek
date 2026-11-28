@@ -95,15 +95,26 @@ const FIND: &str = r#"  const LIMIT = 10000;
   if (!st) {
     const nodes = [], starts = [], parts = [];
     let len = 0, last = null;
+    // No filter function: Chrome refuses a DOM callback while page scripts are off. An element matching SKIP is
+    // passed over with its subtree here instead: the walk goes on at its next sibling, or an ancestor's.
     const walk = document.createTreeWalker(document.body || document.documentElement,
-      NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-      { acceptNode: (n) => n.nodeType === 1 && n.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      if (n.nodeType !== 3 || !n.data) continue;
-      const block = n.parentElement.closest(BLOCK);
-      if (block !== last && len) { parts.push('\n'); len += 1; }
-      last = block;
-      nodes.push(n); starts.push(len); parts.push(n.data); len += n.data.length;
+      NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    const past = () => {
+      for (;;) {
+        const s = walk.nextSibling();
+        if (s) return s;
+        if (!walk.parentNode()) return null;
+      }
+    };
+    for (let n = walk.nextNode(); n;) {
+      if (n.nodeType === 1 && n.matches(SKIP)) { n = past(); continue; }
+      if (n.nodeType === 3 && n.data) {
+        const block = n.parentElement.closest(BLOCK);
+        if (block !== last && len) { parts.push('\n'); len += 1; }
+        last = block;
+        nodes.push(n); starts.push(len); parts.push(n.data); len += n.data.length;
+      }
+      n = walk.nextNode();
     }
     st = window.peekFind = { nodes, starts, text: parts.join(''), src: null, flags: null, ms: [], all: null, lo: 0 };
   }

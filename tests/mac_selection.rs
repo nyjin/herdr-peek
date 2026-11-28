@@ -13,7 +13,7 @@ fn main() {}
 mod mac {
     use objc2::MainThreadMarker;
     use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop};
-    use peek::base::model::SelOp;
+    use peek::base::model::{FindQuery, SelOp};
     use peek::base::platform::{ImageTransport, Payload, WebView};
     use peek::mac::main_loop::MacLoop;
     use peek::mac::webview::MacWebView;
@@ -111,18 +111,27 @@ mod mac {
         let _app = MacLoop::new(mtm);
         let dir = tempfile::tempdir().unwrap();
         same_rectangles(mtm, dir.path());
+        finds_as_before(mtm, dir.path());
+        finds_past_trailing_skips(mtm, dir.path());
         work_follows_selection(mtm, dir.path());
         println!("mac_selection: ok");
     }
 
-    /// Every kind of selection end gives the rectangles the whole-document walk gave.
-    fn same_rectangles(mtm: MainThreadMarker, dir: &std::path::Path) {
-        let html = "<html><body style='margin:8px;font:16px serif'><h1>Title</h1><p id=p>alpha <b>bold</b> beta</p>\
+    /// The small page: blocks, inlines, a script, a table with line numbers (`td.n`), a rule and an image.
+    const SMALL: &str =
+        "<html><body style='margin:8px;font:16px serif'><h1>Title</h1><p id=p>alpha <b>bold</b> beta</p>\
             <script>var x = 1;</script><ul id=u><li>one</li><li>two <i>it</i> end</li></ul>\
             <table><tr><td class=n>1</td><td class=c>code one</td></tr><tr><td class=n>2</td><td class=c>code two</td></tr></table>\
             <hr><p id=r><img src='data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==' width=20 height=20></p>\
             <p id=q>last paragraph</p></body></html>";
-        let web = open(mtm, dir, "small.html", html);
+
+    /// Skipped elements that are last children: a script ending a `div` (text after the `div`) and one ending the body.
+    pub const ENDS: &str = "<html><body style='margin:8px;font:16px serif'><div><p>first part</p>text in div\
+        <script>var y = 2;</script></div>after the div <b>end</b><script>var z = 3;</script></body></html>";
+
+    /// Every kind of selection end gives the rectangles the whole-document walk gave.
+    fn same_rectangles(mtm: MainThreadMarker, dir: &std::path::Path) {
+        let web = open(mtm, dir, "small.html", SMALL);
         // [start, end] as [selector, child index (-1: the element itself), offset]
         let cases: &[(&str, &str, &str)] = &[
             ("across blocks", r#"["h1",0,2]"#, r#"["p[id=q]",0,4]"#),
@@ -152,6 +161,53 @@ mod mac {
         // some of the cases must select something, or the comparison proves nothing
         set_range(&web, r#"["h1",0,2]"#, r#"["p[id=q]",0,4]"#);
         assert!(eval(&web, &script::selection(SelOp::Rects)).len() > 50);
+    }
+
+    /// `find` on the small page gives the replies the walk with a filter function gave (taken from it on this page
+    /// before the walk changed): the same matches, the skipped elements (`SKIP`: the script, the line numbers)
+    /// passed over with their text, the same current match and its top.
+    fn finds_as_before(mtm: MainThreadMarker, dir: &std::path::Path) {
+        let web = open(mtm, dir, "small-find.html", SMALL);
+        let q = |text: &str| FindQuery { text: text.into(), case: false, word: false, regex: false };
+        // `[count, index, y]`, as the old walk answered on this page (2026-11-29)
+        let cases: &[(&str, i64, &str)] = &[
+            ("code", 0, "[2,0,155]"),
+            ("code", 1, "[2,1,177]"),
+            ("e", 3, "[7,3,118]"),
+            ("e", -1, "[7,6,177]"),
+            // only in the script and the line numbers, which are skipped
+            ("1", 0, "[0,0,-1]"),
+            // across an inline's boundary
+            ("alpha bold", 0, "[1,0,66]"),
+            ("two", 1, "[2,1,177]"),
+        ];
+        for (text, index, want) in cases {
+            let got = eval(&web, &script::find(&q(text), *index));
+            println!("mac_selection: find {text:?} at {index}: {got}");
+            assert_eq!(&got, want, "find {text:?} at {index}");
+        }
+    }
+
+    /// `find` where a skipped element is the last child: a script at the end of a `div` with text after the `div`,
+    /// and one at the end of the body. The walk climbs out of them to go on; the replies are the old walk's on this
+    /// page (2026-11-29).
+    fn finds_past_trailing_skips(mtm: MainThreadMarker, dir: &std::path::Path) {
+        let web = open(mtm, dir, "ends.html", ENDS);
+        let q = |text: &str| FindQuery { text: text.into(), case: false, word: false, regex: false };
+        let cases: &[(&str, i64, &str)] = &[
+            ("part", 0, "[1,0,8]"),
+            // in the div, and after it: the walk went on past the div's last child, a script
+            ("div", 1, "[2,1,60]"),
+            ("div end", 0, "[1,0,60]"),
+            // only in the scripts
+            ("2", 0, "[0,0,-1]"),
+            ("3", 0, "[0,0,-1]"),
+        ];
+        for (text, index, want) in cases {
+            let got = eval(&web, &script::find(&q(text), *index));
+            println!("mac_selection: find {text:?} at {index} (trailing skips): {got}");
+            assert_eq!(&got, want, "find {text:?} at {index}");
+        }
     }
 
     /// On a flat document of 20,000 paragraphs a selection across two neighbours (whose common ancestor is the body)
