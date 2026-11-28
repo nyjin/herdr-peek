@@ -110,7 +110,8 @@ impl Tiles {
         (room / vp.tile_bytes().max(1)).max(1)
     }
 
-    /// Free ready tiles, farthest from the view first, until `more` more fit in the budget. Tiles the view shows are
+    /// Free ready tiles, farthest from the view first (the one above before the one below at the same distance, the
+    /// prefetch having taken below first), until `more` more fit in the budget. Tiles the view shows are
     /// kept, and so are those no farther than `beyond` rows (when given). Returns the tiles freed.
     fn make_room(&mut self, vp: &Viewport, view_rows: u32, beyond: Option<u64>, more: usize) -> Vec<u64> {
         let mut freed = Vec::new();
@@ -118,10 +119,10 @@ impl Tiles {
             let far = self
                 .ready
                 .iter()
-                .map(|x| (distance(vp, view_rows, *x), *x))
+                .map(|x| (distance(vp, view_rows, *x), std::cmp::Reverse(*x)))
                 .filter(|(d, _)| *d > beyond.unwrap_or(0))
                 .max();
-            let Some((_, x)) = far else { break };
+            let Some((_, std::cmp::Reverse(x))) = far else { break };
             self.ready.remove(&x);
             self.placed.remove(&geom::image_id(self.generation, x));
             freed.push(x);

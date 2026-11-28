@@ -1,6 +1,6 @@
 //! The viewer's sub-states: each test pins a rule the viewer follows today (the formulas copied from
 //! `src/mac/viewer.rs` at the base of this task) or one of the spec's behaviour decisions.
-use peek::base::geom::{self, Geometry, Rect, Viewport, TILE_BUDGET};
+use peek::base::geom::{self, Geometry, Rect, Viewport, TERMINAL_BUDGET, TILE_BUDGET};
 use peek::base::model::{Item, Mode, SelOp};
 use peek::core::choices::{self, Choices};
 use peek::core::document::Document;
@@ -148,7 +148,8 @@ fn prefetch_evicts_far_tiles_and_takes_the_nearest_missing() {
 }
 
 /// Herdr's pane keeps 64 MiB of Kitty images (`KITTY_IMAGE_STORAGE_LIMIT_BYTES`, 0.9.0 to 0.9.5) and frees the
-/// oldest unplaced one, silently, to take a new one: tiles peek still counts as ready show as blank bands.
+/// unplaced images first, then placed ones, the oldest first (`geom::TERMINAL_BUDGET`), silently, to take a new one:
+/// tiles peek still counts as ready show as blank bands.
 const HERDR_PANE_IMAGES: usize = 64 * 1024 * 1024;
 
 /// The tiles ready after the draw and the idle prefetch at view row `top` have run to the end, as the viewer runs
@@ -234,10 +235,30 @@ fn a_full_prefetch_takes_the_missing_tile_nearest_the_view() {
 }
 
 #[test]
+fn at_equal_distance_the_tile_above_is_freed_first() {
+    // The prefetch captures below the view first at equal distance, so freeing the tile below first would undo it:
+    // the tile above goes. The view sits inside tile 10 with as many rows above it in the tile as below, so tiles 9
+    // and 11 are the same distance from it; the budget holds two tiles, both of them held, and the draw needs tile 10.
+    let g = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
+    let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None };
+    let (t, rows) = (vp.tile_rows() as u64, 70u32);
+    assert!(t > rows as u64 && (t - rows as u64) % 2 == 0, "{t} rows a tile");
+    vp.view_top = 10 * t + (t - rows as u64) / 2;
+    let mut tiles = Tiles::default();
+    tiles.reserved = TERMINAL_BUDGET - vp.strip_bytes() - 2 * vp.tile_bytes();
+    assert_eq!(tiles.capacity(&vp), 2);
+    tiles.ready.extend([9, 11]);
+    let plan = tiles.plan(&vp, rows, FIRST_ROW);
+    assert_eq!((plan.capture, plan.evict), (Some(10), vec![9]));
+    assert_eq!(tiles.ready, HashSet::from([11]));
+}
+
+#[test]
 fn strips_coming_free_tiles_even_when_nothing_is_captured() {
     // 2x full width, 5-row tiles: the view at row 100 (tiles 20..=33) and the 19 tiles the budget holds are ready.
     // A selection of 7 rows comes into view: before its strips are sent, the draw (which captures nothing) frees the
-    // 2 tiles farthest from the view, so the tiles and the strips fit; the prefetch then frees nothing more.
+    // 2 tiles farthest from the view (17, and 18 or 35, the same distance: the one above), so the tiles and the strips
+    // fit; the prefetch then frees nothing more.
     let g = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
     let vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 3_220_093.0, view_top: 100, cell_h_pt: None };
     assert_eq!(vp.tile_rows(), 5);
@@ -249,7 +270,7 @@ fn strips_coming_free_tiles_even_when_nothing_is_captured() {
     assert_eq!(plan.capture, None);
     let mut freed = plan.evict.clone();
     freed.sort();
-    assert_eq!(freed, vec![17, 35]);
+    assert_eq!(freed, vec![17, 18]);
     assert!(tiles.ready.len() * vp.tile_bytes() + tiles.reserved + vp.strip_bytes() <= HERDR_PANE_IMAGES);
     assert!(tiles.prefetch(&vp, 70).evict.is_empty());
 }
