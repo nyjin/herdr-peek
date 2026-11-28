@@ -158,9 +158,10 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
 ## Showing it in the pane
 
 - Kitty graphics written to the viewer's own terminal; herdr renders them. Transmission through POSIX shared memory
-  (`t=s`). Tiles go as RGB (`f=24`, 3 bytes a pixel, since 2026-11-28): they are opaque, because the page's background is
-  filled in at alpha 255 before the snapshot is drawn, so the alpha byte is dropped as the tile is stashed (the web
-  view draws RGBA, the transport packs). The selection's strips stay RGBA (`f=32`): they are translucent. Temp files are accepted only from `$TMPDIR`; inline base64 is far too slow for whole screens.
+  (`t=s`). Tiles go as RGB (`f=24`, 3 bytes a pixel, since 2026-11-28): they are opaque, because the page's
+  background is filled in at alpha 255 before the snapshot is drawn, so the alpha byte is dropped as the tile is
+  stashed (the web view draws RGBA, the transport packs). The selection's strips stay RGBA (`f=32`): they are
+  translucent. Temp files are accepted only from `$TMPDIR`; inline base64 is far too slow for whole screens.
 - Native pixels (scale 1.0) always.
 - Byte budget per image, not a fixed size: one image costs about 91 ms on screen at 12 MB and 318 ms at 21.5 MB (two
   data points; 67 MB was refused). So the document is captured in tiles of at most 12 MB (tile height = budget / (pane
@@ -180,8 +181,8 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
   MiB, and small enough that the tiles a view spans, two spare tiles and 7 rows of strips fit (tiles count 3 bytes
   a pixel, strips 4). That leaves 1x full-width tiles at 96 rows (12 MB); at 2x full width they are 14 rows (7.3 MB, 6
   per view) where 12 MiB tiles (24 rows, 5 per view) left no room at all. At equal distance from the view the tile
-  above is freed before the one below, the prefetch having taken below first. Placements report errors (`q=1`): a tile the terminal answers `ENOENT` for is
-  captured again, once per tile and view position, so a terminal that cannot hold the view does not loop.
+  above is freed before the one below, the prefetch having taken below first. Placements report errors (`q=1`): a
+  tile the terminal answers `ENOENT` for is captured again, once per tile and view position, so a terminal that cannot hold the view does not loop.
 - Resize: re-measure (cells and pixels from `TIOCGWINSZ`), re-lay out, keep the reading position by the element at
   the top of the screen, drop and rebuild the tiles.
 - The device pixel ratio starts as the scale of the screen showing the terminal's window, then follows the pane's

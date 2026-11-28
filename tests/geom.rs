@@ -20,7 +20,7 @@ fn fit_tile_rows_counts_tiles_in_rgb_and_strips_in_rgba() {
     let at2x = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
     assert_eq!(fit_tile_rows(&at2x), 14);
     // the same cells at 1x (8 x 18 px): the 12 MiB cap binds, 12 MiB / (2408 x 18 x 3) = 96 rows, and
-    // (ceil(70 / 96) + 3) x 96 = 480 rows fit the 505 the room holds
+    // (ceil(70 / 96) + 3) x 96 = 384 rows fit the 505 the room holds
     let at1x = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
     assert_eq!(fit_tile_rows(&at1x), 96);
     // 150 x 71 cells of 16 x 36 px: a tile row is 2400 x 36 x 3 = 259,200 B, the reserve 8 x 345,600 = 2,764,800 B,

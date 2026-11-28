@@ -149,7 +149,7 @@ impl Viewer {
             Ok(p) => fx.push(Effect::Discard(p)),
             Err(e) => fx.push(log(json!({"ev": "error", "what": "capture", "error": e}))),
         }
-        let bytes = self.vp.width_px() as u64 * (self.vp.tile_rows() * self.vp.g.cell_h) as u64 * 3;
+        let bytes = self.vp.tile_bytes() as u64;
         fx.push(log_since(json!({"ev": "capture", "tile": tile, "bytes": bytes}), "ms", t0));
         fx.extend(self.release(now_ms));
         match then {

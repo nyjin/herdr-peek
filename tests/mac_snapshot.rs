@@ -93,16 +93,25 @@ mod mac {
         let images = Rc::new(ShmTransport::new());
         let web = MacWebView::with_scale(mtm, images.clone(), scale);
         load_page(&web, &format!("file://{}", page.display()));
-        // a snapshot taken the moment the load completes can come back blank: the viewer probes the page first
-        let waited = Instant::now();
-        spin("a painted page", || waited.elapsed() > Duration::from_millis(500));
-        let result = Rc::new(RefCell::new(None));
-        let r = result.clone();
+        // a snapshot taken the moment the load completes can come back blank (the viewer probes the page first): take
+        // it again until it has a pixel that is not the background, within a bound
         let (w, h) = (TARGET, 150);
-        web.snapshot(RECT, (w, h), [255, 255, 255], Sink::Tile, Box::new(move |p| *r.borrow_mut() = Some(p)));
-        spin("the tile's snapshot", || result.borrow().is_some());
-        let taken = result.borrow_mut().take().unwrap();
-        let Ok(Payload::Shm { name, w, h }) = taken else { panic!("a tile in shared memory: {taken:?}") };
+        let start = Instant::now();
+        let taken = loop {
+            let result = Rc::new(RefCell::new(None));
+            let r = result.clone();
+            web.snapshot(RECT, (w, h), [255, 255, 255], Sink::Tile, Box::new(move |p| *r.borrow_mut() = Some(p)));
+            spin("the tile's snapshot", || result.borrow().is_some());
+            let taken = result.borrow_mut().take().unwrap().expect("a tile");
+            let Payload::Shm { name, .. } = &taken else { panic!("a tile in shared memory: {taken:?}") };
+            let painted = read_shm(name, w as usize * h as usize * 3).chunks_exact(3).any(|px| px != [255, 255, 255]);
+            if painted {
+                break taken;
+            }
+            images.discard(&taken);
+            assert!(start.elapsed() < Duration::from_secs(30), "the page stayed blank for 30 s");
+        };
+        let Payload::Shm { name, w, h } = taken else { panic!("a tile in shared memory: {taken:?}") };
         let rgb = read_shm(&name, w as usize * h as usize * 3);
         let at = |x: usize, y: usize| rgb[(y * w as usize + x) * 3..][..3].to_vec();
         // the block is 100 x 50 pt at 1.5 px a point: 150 x 75 px
