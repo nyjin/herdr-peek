@@ -28,6 +28,7 @@ fn main() {
             ("cdp_tile_fills_below_the_band_with_bg", cdp_tile_fills_below_the_band_with_bg),
             ("cdp_zoom_lays_the_page_out_again", cdp_zoom_lays_the_page_out_again),
             ("cdp_find_marks_matches", cdp_find_marks_matches),
+            ("cdp_scripts_stay_off_in_a_cross_origin_frame", cdp_scripts_stay_off_in_a_cross_origin_frame),
             ("cdp_loads_a_page_under_a_korean_folder", cdp_loads_a_page_under_a_korean_folder),
             ("cdp_selection_rects_over_three_lines", cdp_selection_rects_over_three_lines),
         ],
@@ -242,6 +243,58 @@ fn cdp_find_marks_matches() {
         })
         .collect();
     assert_eq!(counts, [[1, 0], [2, 1], [1, 0], [0, 0], [0, 0]]);
+    // and its scripts did not run either: page scripts stay off on a later load
+    assert_eq!(v.eval("typeof y + ' ' + typeof z").as_deref(), Some("undefined undefined"));
+}
+
+/// A server on 127.0.0.1 answering every GET with `page(path)`, recording the paths asked for.
+fn serve(page: fn(&str) -> String) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            seen.lock().unwrap().push(path.clone());
+            let body = page(&path);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    });
+    (port, asked)
+}
+
+fn cdp_scripts_stay_off_in_a_cross_origin_frame() {
+    // an HTML file embedding a remote frame (a video, a widget): WebKit runs none of the frame's scripts, nor may
+    // Chrome. The frame's script would ask for `/ran` at once; the image after it, `/after`, shows the frame loaded.
+    let frame = |path: &str| match path {
+        "/frame" => "<html><body><script>new Image().src = '/ran';</script><img src='/after'></body></html>".into(),
+        _ => String::new(),
+    };
+    let (port, asked) = serve(frame);
+    let v = start();
+    let dir = tempfile::tempdir().unwrap();
+    v.web.set_frame(600.0, 400.0);
+    let page = format!("<html><body><iframe src='http://127.0.0.1:{port}/frame'></iframe></body></html>");
+    v.open(dir.path(), "framed.html", &page);
+    let start = Instant::now();
+    while !asked.lock().unwrap().iter().any(|p| p == "/after") {
+        assert!(start.elapsed() < Duration::from_secs(20), "the frame did not load: {:?}", asked.lock().unwrap());
+        v.wait(20);
+    }
+    // a script that ran asked for `/ran` before the image after it: give a late request time to arrive
+    v.wait(500);
+    let asked = asked.lock().unwrap().clone();
+    assert!(!asked.iter().any(|p| p == "/ran"), "the frame's script ran: {asked:?}");
 }
 
 /// The trailing-skips page of `mac_selection`: a script ending a `div` (text after it) and one ending the body.

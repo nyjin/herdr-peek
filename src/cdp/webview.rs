@@ -24,10 +24,12 @@ enum Session {
     Failed(String),
 }
 
+/// The fields drop in order: the connection first, which closes Chrome's input, then the child, which waits for it.
 pub struct CdpWebView {
     conn: Rc<Connection>,
     session: Rc<RefCell<Session>>,
-    child: RefCell<Child>,
+    /// Held for its drop, after the connection's.
+    _browser: Browser,
     images: Rc<dyn ImageTransport>,
     /// The view's size in points, the slack included.
     frame: Cell<(f64, f64)>,
@@ -45,7 +47,7 @@ impl CdpWebView {
         let web = CdpWebView {
             conn,
             session,
-            child: RefCell::new(child),
+            _browser: Browser(child),
             images,
             frame: Cell::new((800.0, 600.0)),
             zoom: Cell::new(1.0),
@@ -119,8 +121,9 @@ fn open_session(conn: &Rc<Connection>, session: &Rc<RefCell<Session>>) {
                     });
                     match id {
                         Ok(id) => {
-                            // what waits (the first load among it) goes only once Chrome has turned page scripts
-                            // off: sent together, a navigation can overtake the setting, and the page's scripts run
+                            // the second layer under `launch`'s `--blink-settings=scriptEnabled=false` (which covers
+                            // every frame): what waits (the first load among it) goes only once Chrome has turned
+                            // page scripts off here, since a navigation sent with the setting can overtake it
                             let off = json!({"value": true});
                             let (s3, sid) = (s2.clone(), id.clone());
                             let then = Box::new(move |r: Result<Value, String>| match r {
@@ -153,20 +156,28 @@ fn settle(session: &Rc<RefCell<Session>>, result: Result<String, String>) {
 }
 
 impl Drop for CdpWebView {
-    /// Chrome closes itself and its helper processes (a killed browser leaves its renderers behind on macOS); one
-    /// that has not exited within 2 s is killed.
+    /// Chrome is asked to close itself and its helper processes (a killed browser leaves its renderers behind on
+    /// macOS); then the connection's drop closes its input, and `Browser`'s drop waits for it.
     fn drop(&mut self) {
         self.conn.call("Browser.close", json!({}), Box::new(|_| {}));
-        let mut child = self.child.borrow_mut();
+    }
+}
+
+/// The Chrome process: on drop, waited for 2 s to exit (it does once asked to close and its pipe closes), then
+/// killed.
+struct Browser(Child);
+
+impl Drop for Browser {
+    fn drop(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
-            match child.try_wait() {
+            match self.0.try_wait() {
                 Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
                 _ => return,
             }
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 

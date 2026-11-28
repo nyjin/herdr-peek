@@ -58,6 +58,10 @@ fn flags(profile: &Path, sandbox: bool) -> Vec<String> {
     // never ask the user's keychain (macOS) or keyring (a Linux desktop): a profile's encryption key lives there
     flags.push("--use-mock-keychain".into());
     flags.push("--password-store=basic".into());
+    // page scripts off in every renderer from its start, frames from other origins included, as WKWebView's
+    // `allowsContentJavaScript = false`; the view's `Emulation.setScriptExecutionDisabled` is a second layer, which
+    // covers only the page's own document. peek's own scripts still run (`Runtime.evaluate`).
+    flags.push("--blink-settings=scriptEnabled=false".into());
     if !sandbox {
         flags.push("--no-sandbox".into());
     }
