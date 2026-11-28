@@ -3,6 +3,9 @@
 //! carry a private mark next to a copy as macOS's pasteboard does, and the viewer (which copies) and the watcher
 //! (which watches) are separate processes, so peek's own copy is recognised through a mark file: the SHA-256 of the
 //! text peek last copied, never the text. The composition root injects the mark file's path and the backend.
+//!
+//! A watcher's look reads the clipboard once: `change_id` reads the text, and `text` and `is_peek_copy` answer from
+//! that read, so no change of owner falls between the three calls of one tick.
 use crate::base::fsutil::write_atomic;
 use crate::base::platform::{ClipboardWatcher, CopyHandler, Png};
 use sha2::{Digest, Sha256};
@@ -20,10 +23,11 @@ pub trait ClipBackend {
     fn set_png(&self, png: &[u8]) -> Result<(), String>;
 }
 
-/// The last text read and the change id it was given.
+/// What `change_id` read last, the last text it counted, and the change id.
 #[derive(Default)]
 struct Seen {
-    text: Option<String>,
+    read: Option<String>,
+    counted: Option<String>,
     id: u64,
 }
 
@@ -52,22 +56,24 @@ impl ClipboardWatcher for DesktopClipboard {
     /// amid an unchanged text would count twice and open that text again. So the same text copied again after an
     /// image is no change.
     fn change_id(&self) -> u64 {
-        let text = self.backend.get_text();
+        let read = self.backend.get_text();
         let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(text) = text.filter(|t| seen.text.as_ref() != Some(t)) {
-            seen.text = Some(text);
+        if read.is_some() && read != seen.counted {
+            seen.counted = read.clone();
             seen.id += 1;
         }
+        seen.read = read;
         seen.id
     }
 
+    /// The text `change_id` read last.
     fn text(&self) -> Option<String> {
-        self.backend.get_text()
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).read.clone()
     }
 
-    /// The clipboard holds exactly the text peek last copied, in this process or another.
+    /// The text `change_id` read last is exactly the text peek last copied, in this process or another.
     fn is_peek_copy(&self) -> bool {
-        let Some(text) = self.backend.get_text() else { return false };
+        let Some(text) = self.text() else { return false };
         std::fs::read_to_string(&self.mark_file).is_ok_and(|mark| mark.trim() == mark_of(&text))
     }
 }

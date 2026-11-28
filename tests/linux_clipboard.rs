@@ -16,8 +16,9 @@ enum Held {
     Png(Vec<u8>),
 }
 
+/// The shared clipboard, and how many times its text was read.
 #[derive(Clone, Default)]
-struct Fake(Arc<Mutex<Held>>);
+struct Fake(Arc<Mutex<Held>>, Arc<Mutex<usize>>);
 
 impl Fake {
     fn put(&self, held: Held) {
@@ -27,10 +28,15 @@ impl Fake {
     fn held(&self) -> Held {
         self.0.lock().unwrap().clone()
     }
+
+    fn reads(&self) -> usize {
+        *self.1.lock().unwrap()
+    }
 }
 
 impl ClipBackend for Fake {
     fn get_text(&self) -> Option<String> {
+        *self.1.lock().unwrap() += 1;
         match &*self.0.lock().unwrap() {
             Held::Text(t) => Some(t.clone()),
             _ => None,
@@ -98,20 +104,52 @@ fn own_copy_is_recognised_across_instances() {
     let viewer = clipboard(&fake, &mark);
     let watcher = clipboard(&fake, &mark);
 
+    // Each look starts with `change_id`, as the watcher's tick does (`cli::watch::selected_text`).
+    watcher.change_id();
     assert!(!watcher.is_peek_copy(), "no mark file yet");
     fake.put(Held::Text("notes/plan.md".into()));
+    watcher.change_id();
     assert!(!watcher.is_peek_copy(), "a text peek never copied, and no mark file");
 
     CopyHandler::<str>::copy(&viewer, "selected words").unwrap();
     assert_eq!(fake.held(), Held::Text("selected words".into()));
+    watcher.change_id();
     assert_eq!(watcher.text().as_deref(), Some("selected words"));
     assert!(watcher.is_peek_copy(), "the viewer's copy, seen by the watcher");
 
     fake.put(Held::Text("selected words, edited".into()));
+    watcher.change_id();
     assert!(!watcher.is_peek_copy(), "another program's text");
 
     fake.put(Held::Empty);
+    watcher.change_id();
     assert!(!watcher.is_peek_copy(), "an empty clipboard");
+}
+
+#[test]
+fn a_look_reads_the_clipboard_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mark = mark_in(&dir);
+    let fake = Fake::default();
+    let viewer = clipboard(&fake, &mark);
+    let watcher = clipboard(&fake, &mark);
+
+    CopyHandler::<str>::copy(&viewer, "peek's words").unwrap();
+    watcher.change_id();
+    let reads = fake.reads();
+    // Another program copies between the tick's calls: the tick still answers from the one read `change_id` made,
+    // so `is_peek_copy` and `text` agree about which text they judge.
+    fake.put(Held::Text("their words".into()));
+    assert!(watcher.is_peek_copy());
+    assert_eq!(watcher.text().as_deref(), Some("peek's words"));
+    assert_eq!(fake.reads(), reads, "text and is_peek_copy read nothing");
+
+    let before = watcher.change_id();
+    assert_eq!(watcher.text().as_deref(), Some("their words"), "the next look sees the change");
+    assert!(!watcher.is_peek_copy());
+    fake.put(Held::Png(vec![1]));
+    assert_eq!(watcher.change_id(), before);
+    assert_eq!(watcher.text(), None, "an image has no text, though it is no change");
 }
 
 #[test]

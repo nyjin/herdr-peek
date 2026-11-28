@@ -11,11 +11,13 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// An `Xvfb` this test started, ended when dropped.
+/// An `Xvfb` this test started, ended when dropped, with any `xclip` still serving the text it put (`xclip_in`): it
+/// would otherwise outlive the test when an assertion fails before peek's next copy takes the clipboard from it.
 struct Server(Child);
 
 impl Drop for Server {
     fn drop(&mut self) {
+        let _ = Command::new("pkill").args(["-f", "xclip -selection clipboard -i"]).status();
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -104,16 +106,21 @@ fn x11_round_trip_text_and_png() {
 
     // peek's text, read by another program; non-ASCII so the UTF-8 target is the one served.
     let text = "peek: x11 round trip \u{2713}";
+    // Each look starts with `change_id`, as the watcher's tick does: `text` and `is_peek_copy` answer from its read.
     CopyHandler::<str>::copy(&clip, text).unwrap();
     assert_eq!(String::from_utf8(xclip_out("UTF8_STRING")).unwrap(), text);
-    assert!(clip.is_peek_copy());
     let after_copy = clip.change_id();
+    assert!(clip.is_peek_copy());
 
     // Another program's text, read by peek.
     let theirs = dir.path().join("theirs.txt");
     std::fs::write(&theirs, "src/main.rs").unwrap();
     xclip_in(&theirs);
-    assert!(until(|| clip.text().as_deref() == Some("src/main.rs")), "xclip's text: {:?}", clip.text());
+    let read = || {
+        clip.change_id();
+        clip.text().as_deref() == Some("src/main.rs")
+    };
+    assert!(until(read), "xclip's text: {:?}", clip.text());
     assert!(clip.change_id() > after_copy);
     assert!(!clip.is_peek_copy());
 
