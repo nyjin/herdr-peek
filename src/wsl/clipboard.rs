@@ -3,8 +3,11 @@
 //! recognised through the mark file, as on desktop Linux (`base::copy_mark`), with line ends made LF first: Windows
 //! may hand back CR LF where peek wrote LF.
 //!
-//! A watcher's look reads the text at most once: `text` and `is_peek_copy` answer from one `GET` per sequence
-//! number, so the two agree about which text they judge.
+//! A watcher's look reads the text at most once, and only when the watcher wants it: `change_id` asks for the
+//! sequence number alone (`SEQ`), and `text` and `is_peek_copy` answer from one `LOOK` per change, which gives the
+//! sequence number and the text together. When another program copied between the two, `LOOK`'s number is newer
+//! than the one `change_id` gave; the text read is that newer copy's, so the next `change_id` gives no change for
+//! that number (the id it gave before), and the copy is not seen twice.
 use super::host::{decode_text, encode_text, Host};
 use super::{windows_path, wslpath};
 use crate::base::copy_mark;
@@ -12,9 +15,11 @@ use crate::base::platform::{ClipboardWatcher, CopyHandler, Png};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// The last sequence number `change_id` saw, and the text read for it, once read.
+/// The change id `change_id` last gave, the sequence number the look stands at, and the text read for it, once
+/// read. `seq` runs ahead of `id` when `LOOK` found a newer copy than `SEQ` had.
 #[derive(Default)]
 struct Look {
+    id: u64,
     seq: u64,
     text: Option<Option<String>>,
 }
@@ -67,17 +72,24 @@ impl ClipboardWatcher for WinClipboard {
         };
         let mut look = self.look();
         if let Some(seq) = seq.filter(|s| *s != look.seq) {
-            *look = Look { seq, text: None };
+            *look = Look { id: seq, seq, text: None };
         }
-        Ok(look.seq)
+        Ok(look.id)
     }
 
-    /// The text for the sequence number `change_id` saw, read once.
+    /// The text at this change, read once (`LOOK`).
     fn text(&self) -> Option<String> {
         let mut look = self.look();
         if look.text.is_none() {
-            let read = self.call("GET").ok().filter(|v| !v.is_empty()).and_then(|v| decode_text(&v));
-            look.text = Some(read);
+            let answer = self.call("LOOK").ok();
+            let (seq, b64) = match answer.as_deref().map(str::trim).map(|a| a.split_once(' ').unwrap_or((a, ""))) {
+                Some((seq, b64)) => (seq.parse::<u64>().ok(), b64),
+                None => (None, ""),
+            };
+            if let Some(seq) = seq {
+                look.seq = seq;
+            }
+            look.text = Some(Some(b64).filter(|v| !v.is_empty()).and_then(decode_text));
         }
         look.text.clone().flatten()
     }
@@ -98,9 +110,9 @@ impl CopyHandler<str> for WinClipboard {
 }
 
 impl CopyHandler<Png> for WinClipboard {
-    /// The PNG file's image, by its Windows path; or why not.
+    /// The PNG file's image, by its Windows path (in base64, so no console code page touches it); or why not.
     fn copy(&self, png: &Png) -> Result<(), String> {
         let path = windows_path(&self.wslpath, &png.0)?;
-        self.call(&format!("SETPNG {path}")).map(drop)
+        self.call(&format!("SETPNG {}", encode_text(&path))).map(drop)
     }
 }

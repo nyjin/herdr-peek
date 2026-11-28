@@ -2,21 +2,27 @@
 # Windows clipboard and settings. It reads one request per line on stdin and writes exactly one reply line on stdout:
 #
 #   SEQ              -> OK <the clipboard's sequence number>
-#   GET              -> OK <the clipboard's text, UTF-8 in base64>   (just "OK" when it holds no text)
-#   SET <base64>     -> OK                                           (puts the UTF-8 text on the clipboard)
-#   SETPNG <path>    -> OK                                           (puts the PNG at a Windows path as an image)
-#   DARK             -> OK 1 | OK 0                                  (apps use the dark theme)
+#   LOOK             -> OK <sequence number> <text>       (both at one moment; just "OK <number>" with no text)
+#   GET              -> OK <text>                         (just "OK" when the clipboard holds no text; for use by hand)
+#   SET <text>       -> OK                                (puts the text on the clipboard)
+#   SETPNG <path>    -> OK                                (puts the PNG at that Windows path on it as an image)
+#   DARK             -> OK 1 | OK 0                       (apps use the dark theme)
 #   DBLCLICK         -> OK <the double-click interval in ms>
 #
-# Anything that fails answers ERR <the error message, UTF-8 in base64>. Nothing else may reach stdout: a stray line
-# would shift every later reply by one, so every value not sent as a reply is discarded ($null = ...).
+# Text and paths are UTF-8 in base64, so every line is ASCII and no console code page can garble one. Anything that
+# fails answers ERR <the error message, UTF-8 in base64>. Nothing else should reach stdout: every value not sent as
+# a reply is discarded ($null = ...), and the warning, progress and information streams are silenced. (peek skips a
+# line that is not a reply, so one that slips out cannot shift the replies after it.)
 #
 # By hand: powershell.exe -NoProfile -STA -File host.ps1, then type SEQ and press Enter.
 
 $ErrorActionPreference = 'Stop'
+$WarningPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+$InformationPreference = 'SilentlyContinue'
 $utf8 = New-Object System.Text.UTF8Encoding $false
-# SETPNG's path arrives as UTF-8 (a Korean folder name, say); the replies are ASCII. Either setter may throw where
-# the process has no console (the watcher runs detached), which must not end the host.
+# Every line is ASCII, so the console's encodings only matter for safety. Either setter may throw where the process
+# has no console (the watcher runs detached), which must not end the host.
 try { [Console]::InputEncoding = $utf8 } catch { }
 try { [Console]::OutputEncoding = $utf8 } catch { }
 
@@ -40,6 +46,17 @@ function Invoke-Request([string] $verb, [string] $arg) {
         'SEQ' {
             return [Peek.User32]::GetClipboardSequenceNumber()
         }
+        'LOOK' {
+            # The number before and after the read must agree, or another program copied in between: read again.
+            for ($try = 0; $try -lt 3; $try++) {
+                $before = [Peek.User32]::GetClipboardSequenceNumber()
+                $text = Get-Clipboard -Raw
+                $after = [Peek.User32]::GetClipboardSequenceNumber()
+                if ($before -eq $after) { break }
+            }
+            if ($null -eq $text) { return "$after" }
+            return "$after " + (ConvertTo-Base64 $text)
+        }
         'GET' {
             $text = Get-Clipboard -Raw
             if ($null -eq $text) { return '' }
@@ -52,7 +69,7 @@ function Invoke-Request([string] $verb, [string] $arg) {
             return ''
         }
         'SETPNG' {
-            $image = [System.Drawing.Image]::FromFile($arg)
+            $image = [System.Drawing.Image]::FromFile((ConvertFrom-Base64 $arg))
             try { [System.Windows.Forms.Clipboard]::SetImage($image) } finally { $image.Dispose() }
             return ''
         }

@@ -3,12 +3,15 @@
 //! each, so one process serves them all.
 //!
 //! The protocol (`host.ps1` has the verbs): one request line goes out, one reply line comes back, `OK [value]` or
-//! `ERR <message in base64>`; text is UTF-8 in base64 both ways.
+//! `ERR <message in base64>`; text and paths are UTF-8 in base64, so every line is ASCII. A line that is neither
+//! (a warning PowerShell wrote to stdout after all) is skipped, so it cannot shift the replies after it.
 //!
-//! The host exiting (killed, Windows asleep) is met by starting it again, once: a request that fails restarts it and
-//! is sent again. The restart is earned back by a reply from a host that was not just started for it, so a host that
-//! dies at every request stops (every later request is an error), while one that served a while is restarted after
-//! each later exit.
+//! The host exiting (killed, Windows asleep) is met by starting it again, once: a request that finds it exited
+//! restarts it and is sent again. A host that does not answer in time is ended, but the request is not sent again:
+//! a hung clipboard call (another program holding the clipboard) would hang a fresh host the same way, and a second
+//! wait would double the stall; the next request starts a fresh host instead. Either restart is earned back by a
+//! reply from a host that was not just started for it, so a host that dies at every request stops (`stopped`: every
+//! later request is an error), while one that served a while is restarted after each later exit.
 use base64::Engine;
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Write};
@@ -54,10 +57,14 @@ impl Running {
             let mut reader = BufReader::new(stdout);
             let mut line = Vec::new();
             while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-                if tx.send(String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']).to_string()).is_err() {
+                let reply = String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']).to_string();
+                line.clear();
+                if !is_reply(&reply) {
+                    continue;
+                }
+                if tx.send(reply).is_err() {
                     break;
                 }
-                line.clear();
             }
         });
         Ok(Running { child, stdin, replies })
@@ -107,12 +114,13 @@ impl Host {
         self.timeout = timeout;
     }
 
-    /// Send one request line; its reply line, without the line end. A host that exited or stopped answering is ended
-    /// and started again once (see the module), and the request sent again.
+    /// Send one request line; its reply line, without the line end. A host found exited is started again once and
+    /// the request sent again; one that did not answer in time is ended, and the next request starts it (see the
+    /// module).
     pub fn request(&mut self, line: &str) -> io::Result<String> {
         let first = match self.running.as_mut() {
             Some(running) => running.exchange(line, self.timeout),
-            None => Err(io::Error::new(io::ErrorKind::NotConnected, "the PowerShell host has stopped")),
+            None => Err(io::Error::new(io::ErrorKind::NotConnected, "the PowerShell host is not running")),
         };
         let failed = match first {
             Ok(reply) => {
@@ -124,7 +132,7 @@ impl Host {
         if let Some(running) = self.running.take() {
             running.end();
         }
-        if !self.may_restart {
+        if failed.kind() == io::ErrorKind::TimedOut || !self.may_restart {
             return Err(failed);
         }
         self.may_restart = false;
@@ -164,6 +172,11 @@ impl Drop for Host {
             running.end();
         }
     }
+}
+
+/// A reply line: `OK`, `OK <value>` or `ERR <message>`.
+fn is_reply(line: &str) -> bool {
+    line == "OK" || line.starts_with("OK ") || line.starts_with("ERR ")
 }
 
 /// `text` as the protocol carries it: UTF-8 in base64.

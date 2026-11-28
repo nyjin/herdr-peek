@@ -3,6 +3,7 @@
 //! checklist), the Windows clipboard and settings over it, and the opener with a fake `wslpath`.
 use base64::Engine;
 use peek::base::platform::{ClipboardWatcher, CopyHandler, Opener, Png, System, SystemValues};
+use peek::cli::watch::{selected_text, Poll};
 use peek::wsl::clipboard::WinClipboard;
 use peek::wsl::host::{powershell, Host, SCRIPT};
 use peek::wsl::opener::WslOpener;
@@ -94,10 +95,26 @@ fn a_host_that_does_not_answer_gives_err() {
     host.set_timeout(Duration::from_millis(200));
     let err = host.request("SEQ").unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
-    // The silent host was ended and started once more, as silent: that restart is spent, so the host has stopped.
-    // (Whether the second fake wrote its start line before it was ended depends on the machine's speed.)
+    // A hung host is ended, and the request is not sent again (a fresh host would wait on the same clipboard): one
+    // wait, not two. Nothing is sent to it again, so `asked` holds the one line.
+    assert_eq!(lines(dir.path(), "asked"), ["SEQ"]);
+    assert!(!host.stopped(), "the next request may start a fresh host");
+    // The next request starts it, silent again: that restart is spent, so the host has stopped.
+    let again = host.request("SEQ").unwrap_err();
+    assert_eq!(again.kind(), std::io::ErrorKind::TimedOut, "{again}");
+    assert!(host.stopped());
     let stopped = host.request("SEQ").unwrap_err();
     assert_eq!(stopped.kind(), std::io::ErrorKind::NotConnected, "{stopped}");
+}
+
+#[test]
+fn a_stray_line_does_not_shift_the_replies() {
+    // The fake writes a line that is no reply (a PowerShell warning) before each reply.
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::start(fake(dir.path(), &[("FAKE_STRAY", "1")])).unwrap();
+    assert_eq!(host.request("SEQ").unwrap(), "OK 0");
+    assert_eq!(host.request(&format!("SET {}", b64("a.md"))).unwrap(), "OK");
+    assert_eq!(host.request("SEQ").unwrap(), "OK 1");
 }
 
 #[test]
@@ -109,7 +126,7 @@ fn seq_is_the_change_id() {
     host.lock().unwrap().request(&format!("SET {}", b64("x"))).unwrap();
     host.lock().unwrap().request(&format!("SET {}", b64("x"))).unwrap();
     assert_eq!(clip.change_id().unwrap(), 2, "Windows counts every write, the same text too");
-    assert!(lines(dir.path(), "asked").iter().all(|l| l != "GET"), "the change id reads no text");
+    assert!(lines(dir.path(), "asked").iter().all(|l| l != "GET" && l != "LOOK"), "the change id reads no text");
 }
 
 #[test]
@@ -136,10 +153,29 @@ fn a_look_reads_the_text_once() {
     clip.change_id().unwrap();
     assert!(!clip.is_peek_copy());
     assert_eq!(clip.text().as_deref(), Some("notes.md"));
-    assert_eq!(lines(dir.path(), "asked").iter().filter(|l| *l == "GET").count(), 1, "one GET for one SEQ");
+    assert_eq!(lines(dir.path(), "asked").iter().filter(|l| *l == "LOOK").count(), 1, "one LOOK for one SEQ");
+    assert!(lines(dir.path(), "asked").iter().all(|l| l != "GET"));
     host.lock().unwrap().request(&format!("SET {}", b64("other.md"))).unwrap();
     clip.change_id().unwrap();
     assert_eq!(clip.text().as_deref(), Some("other.md"), "a new sequence number reads the text again");
+}
+
+#[test]
+fn a_copy_between_the_change_and_the_read_is_seen_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), &[]);
+    let clip = WinClipboard::new(host.clone(), dir.path().join("copy-mark"));
+    let mut poll = Poll::new(&clip).unwrap();
+    host.lock().unwrap().request(&format!("SET {}", b64("a.md"))).unwrap();
+    // The tick's SEQ sees 1; another program copies before the text is read, so LOOK answers 2 and b.md.
+    assert!(poll.changed(&clip).unwrap());
+    std::fs::write(dir.path().join("text"), b64("b.md")).unwrap();
+    std::fs::write(dir.path().join("seq"), "2\n").unwrap();
+    assert_eq!(clip.text().as_deref(), Some("b.md"));
+    // The next tick's SEQ is that 2, already read: no change, so b.md is not opened twice.
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
+    host.lock().unwrap().request(&format!("SET {}", b64("c.md"))).unwrap();
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(Some("c.md".to_string())), "a later copy is a change");
 }
 
 #[test]
@@ -186,8 +222,12 @@ fn fake_wslpath() -> Vec<String> {
 fn png_copy_sends_the_windows_path() {
     let dir = tempfile::tempdir().unwrap();
     let clip = WinClipboard::new(host(dir.path(), &[]), dir.path().join("copy-mark")).with_wslpath(fake_wslpath());
-    CopyHandler::<Png>::copy(&clip, &Png(PathBuf::from("/tmp/peek/shot.png"))).unwrap();
-    assert_eq!(std::fs::read_to_string(dir.path().join("png")).unwrap(), r"C:\fake/tmp/peek/shot.png");
+    // Korean on purpose: the path goes as base64, so no console code page can garble a Korean folder name.
+    CopyHandler::<Png>::copy(&clip, &Png(PathBuf::from("/tmp/스크린샷/shot.png"))).unwrap();
+    let sent = std::fs::read_to_string(dir.path().join("png")).unwrap();
+    assert!(sent.is_ascii(), "{sent:?}");
+    let decoded = base64::engine::general_purpose::STANDARD.decode(sent).unwrap();
+    assert_eq!(String::from_utf8(decoded).unwrap(), r"C:\fake/tmp/스크린샷/shot.png");
 
     let failing = WinClipboard::new(host(dir.path(), &[]), dir.path().join("copy-mark"))
         .with_wslpath(vec!["sh".into(), "-c".into(), "exit 1".into()]);
@@ -219,24 +259,29 @@ fn recorder(record: &Path, code: u8) -> Vec<String> {
 fn wsl_opener_translates_file_targets() {
     let dir = tempfile::tempdir().unwrap();
     let record = dir.path().join("opened");
-    let opener = WslOpener::wslview(recorder(&record, 0), fake_wslpath());
+    let opener = WslOpener::explorer(recorder(&record, 0), fake_wslpath());
 
     opener.open("/home/me/notes/page.html").unwrap();
-    assert_eq!(std::fs::read_to_string(&record).unwrap(), r"C:\fake/home/me/notes/page.html");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), r"C:\fake/home/me/notes/page.html", "for explorer.exe");
     opener.open("https://example.com/a?b=c").unwrap();
     assert_eq!(std::fs::read_to_string(&record).unwrap(), "https://example.com/a?b=c", "a web address as it is");
     opener.open("mailto:someone@example.com").unwrap();
     assert_eq!(std::fs::read_to_string(&record).unwrap(), "mailto:someone@example.com");
 
-    let no_wslpath = WslOpener::wslview(recorder(&record, 0), vec!["sh".into(), "-c".into(), "exit 1".into()]);
+    let no_wslpath = WslOpener::explorer(recorder(&record, 0), vec!["sh".into(), "-c".into(), "exit 1".into()]);
     assert!(no_wslpath.open("/home/me/a.pdf").is_err(), "a path wslpath cannot translate");
+
+    // wslview translates a Linux path itself: it gets the path as it is.
+    let wslview = WslOpener::wslview(recorder(&record, 0));
+    wslview.open("/home/me/notes/page.html").unwrap();
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "/home/me/notes/page.html", "for wslview");
 }
 
 #[test]
 fn wsl_opener_reports_failures_by_each_commands_rule() {
     let dir = tempfile::tempdir().unwrap();
     let record = dir.path().join("opened");
-    assert!(WslOpener::wslview(recorder(&record, 1), fake_wslpath()).open("https://example.com").is_err());
+    assert!(WslOpener::wslview(recorder(&record, 1)).open("https://example.com").is_err());
     // explorer.exe exits 1 when it has handed the target over.
     assert!(WslOpener::explorer(recorder(&record, 1), fake_wslpath()).open("https://example.com").is_ok());
     assert!(WslOpener::explorer(recorder(&record, 0), fake_wslpath()).open("https://example.com").is_ok());
@@ -268,7 +313,7 @@ fn the_powershell_command_carries_the_script() {
     assert_eq!(String::from_utf16(&units).unwrap(), SCRIPT, "the script as UTF-16LE base64");
     assert!(args.iter().any(|a| a == "-STA"), "the Windows clipboard needs a single-threaded apartment");
     assert!(args[at + 1].len() < 30_000, "under Windows' command-line limit");
-    for verb in ["'SEQ'", "'GET'", "'SET'", "'SETPNG'", "'DARK'", "'DBLCLICK'"] {
+    for verb in ["'SEQ'", "'LOOK'", "'GET'", "'SET'", "'SETPNG'", "'DARK'", "'DBLCLICK'"] {
         assert!(SCRIPT.contains(verb), "the script answers {verb}");
     }
 }

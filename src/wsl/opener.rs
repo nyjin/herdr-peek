@@ -1,6 +1,6 @@
 //! The Windows browser or default app from WSL: `wslview` (wslu) when it is installed, else `explorer.exe`. A file
-//! target, an absolute WSL path, is named for Windows first (`wslpath -w`); web and `mailto:` addresses go as they
-//! are.
+//! target is an absolute WSL path: `wslview` takes it as it is and translates it itself, and for `explorer.exe` it
+//! is named for Windows first (`wslpath -w`). Web and `mailto:` addresses go as they are.
 use super::{windows_path, wslpath};
 use crate::base::platform::Opener;
 use std::io;
@@ -21,16 +21,17 @@ pub struct WslOpener {
     /// The command and its arguments before the target.
     command: Vec<String>,
     exit: Exit,
+    /// The `wslpath` command, for `explorer.exe`'s file targets.
     wslpath: Vec<String>,
 }
 
 impl WslOpener {
     /// Opens with `command` (`wslview`), whose status says whether it opened.
-    pub fn wslview(command: Vec<String>, wslpath: Vec<String>) -> WslOpener {
-        WslOpener { command, exit: Exit::Plain, wslpath }
+    pub fn wslview(command: Vec<String>) -> WslOpener {
+        WslOpener { command, exit: Exit::Plain, wslpath: Vec::new() }
     }
 
-    /// Opens with `command` (`explorer.exe`), which exits 1 on success.
+    /// Opens with `command` (`explorer.exe`), which exits 1 on success, naming file targets with `wslpath`.
     pub fn explorer(command: Vec<String>, wslpath: Vec<String>) -> WslOpener {
         WslOpener { command, exit: Exit::Explorer, wslpath }
     }
@@ -38,7 +39,7 @@ impl WslOpener {
     /// `wslview` when a folder of `path` (the `PATH` the composition root read) has it, else `explorer.exe`.
     pub fn choose(path: &[PathBuf]) -> WslOpener {
         match path.iter().map(|dir| dir.join("wslview")).find(|p| p.is_file()) {
-            Some(wslview) => WslOpener::wslview(vec![wslview.display().to_string()], wslpath()),
+            Some(wslview) => WslOpener::wslview(vec![wslview.display().to_string()]),
             None => WslOpener::explorer(vec!["explorer.exe".to_string()], wslpath()),
         }
     }
@@ -55,7 +56,7 @@ impl Opener for WslOpener {
         let Some((program, words)) = self.command.split_first() else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the opener has no command"));
         };
-        let target = match target.starts_with('/') {
+        let target = match self.exit == Exit::Explorer && target.starts_with('/') {
             true => windows_path(&self.wslpath, target.as_ref()).map_err(io::Error::other)?,
             false => target.to_string(),
         };
