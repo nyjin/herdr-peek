@@ -140,8 +140,8 @@ impl Opener for NotifyOpener {
 }
 
 /// The folder holding Claude Code's per-project temp folders for user `uid`: `claude-<uid>` under
-/// `claude_tmpdir` (`$CLAUDE_CODE_TMPDIR`, by its real path when it exists) when it is set and not empty, else under
-/// `/tmp`, on macOS by its real path `/private/tmp`.
+/// `claude_tmpdir` (`$CLAUDE_CODE_TMPDIR`, as `claude_tmpdir` gives it) when it is set and not empty, else under
+/// `/tmp`, on macOS by its real path `/private/tmp`. Pure: it reads nothing.
 ///
 /// That is Claude Code's own rule, read from its build (2.1.332, its bundled JavaScript): the per-uid root is
 /// `path.join(Dp(), "claude-" + process.getuid())`, where `Dp()` returns `$CLAUDE_CODE_TMPDIR` when it is truthy
@@ -149,18 +149,24 @@ impl Opener for NotifyOpener {
 pub fn claude_tmp_root(os: Os, uid: u32, claude_tmpdir: Option<&Path>) -> PathBuf {
     let folder = format!("claude-{uid}");
     match (claude_tmpdir.filter(|d| !d.as_os_str().is_empty()), os) {
-        // by its real path, as the default's is, when it exists; as given otherwise
-        (Some(dir), _) => std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).join(folder),
+        (Some(dir), _) => dir.join(folder),
         (None, Os::Mac) => Path::new("/private/tmp").join(folder),
         (None, Os::Linux) => Path::new("/tmp").join(folder),
     }
+}
+
+/// A `$CLAUDE_CODE_TMPDIR` value as the folder to use: by its real path, as the default's is, when it exists; as
+/// given otherwise; `None` when unset or empty.
+pub fn claude_tmpdir(value: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let dir = Path::new(value.filter(|v| !v.is_empty())?);
+    Some(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
 }
 
 /// This process's `claude_tmp_root`, with its `$CLAUDE_CODE_TMPDIR`.
 pub fn tmp_root() -> PathBuf {
     // SAFETY: getuid(2) cannot fail and touches no memory.
     let uid = unsafe { libc::getuid() };
-    let dir = std::env::var_os("CLAUDE_CODE_TMPDIR").map(PathBuf::from);
+    let dir = claude_tmpdir(std::env::var_os("CLAUDE_CODE_TMPDIR").as_deref());
     claude_tmp_root(current().0, uid, dir.as_deref())
 }
 

@@ -14,7 +14,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// How long a start may take to answer its first call before it is given up.
+/// How long a start may take to answer its first call before it is given up (`launch`).
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 
 /// A started Chrome, its connection, and whether it runs with its sandbox.
@@ -24,12 +24,23 @@ pub struct Launched {
     pub sandboxed: bool,
 }
 
-/// Start `chrome` with the profile folder `profile`; the connection posts to the main loop through `poster`. Call it
-/// on the main thread: on Linux the child dies with the thread that started it.
+/// Start `chrome` with the profile folder `profile`; the connection posts to the main loop through `poster`. On
+/// Linux only from the main thread: the child dies with the thread that started it, and an error says so otherwise.
 pub fn launch(chrome: &Path, profile: &Path, poster: Poster) -> io::Result<Launched> {
-    let (child, to_chrome, from_chrome, sandboxed) = match start(chrome, profile, true)? {
+    launch_within(chrome, profile, poster, ANSWER_WITHIN)
+}
+
+/// `launch`, with each start given `answer_within` to answer its first call (tests shorten it).
+pub fn launch_within(chrome: &Path, profile: &Path, poster: Poster, answer_within: Duration) -> io::Result<Launched> {
+    #[cfg(target_os = "linux")]
+    // SAFETY: gettid(2) and getpid(2) take no arguments and cannot fail.
+    if unsafe { libc::syscall(libc::SYS_gettid) != libc::getpid() as libc::c_long } {
+        let msg = "start Chrome from the main thread: it dies with the thread that started it";
+        return Err(io::Error::other(msg));
+    }
+    let (child, to_chrome, from_chrome, sandboxed) = match start(chrome, profile, true, answer_within)? {
         Start::Answered(child, to, from) => (child, to, from, true),
-        Start::Exited(_) => match start(chrome, profile, false)? {
+        Start::Exited(_) => match start(chrome, profile, false, answer_within)? {
             Start::Answered(child, to, from) => (child, to, from, false),
             Start::Exited(how) => return Err(io::Error::other(format!("{} did not start: {how}", chrome.display()))),
         },
@@ -44,8 +55,9 @@ fn flags(profile: &Path, sandbox: bool) -> Vec<String> {
         .map(String::from)
         .collect();
     flags.push(format!("--user-data-dir={}", profile.display()));
-    // macOS: never ask the user's keychain (a Chrome profile's encryption key lives there)
+    // never ask the user's keychain (macOS) or keyring (a Linux desktop): a profile's encryption key lives there
     flags.push("--use-mock-keychain".into());
+    flags.push("--password-store=basic".into());
     if !sandbox {
         flags.push("--no-sandbox".into());
     }
@@ -60,18 +72,22 @@ enum Start {
     Exited(String),
 }
 
-/// One start: Chrome with or without its sandbox, then one call (`Browser.getVersion`) it must answer.
-fn start(chrome: &Path, profile: &Path, sandbox: bool) -> io::Result<Start> {
+/// One start: Chrome with or without its sandbox, then one call (`Browser.getVersion`) it must answer within
+/// `answer_within`. Every wait is bounded by it; a start given up is killed.
+fn start(chrome: &Path, profile: &Path, sandbox: bool, answer_within: Duration) -> io::Result<Start> {
+    let deadline = Instant::now() + answer_within;
     // Chrome reads its fd 3 and writes its fd 4; std's pipes are close-on-exec, so only the copies made below pass
     let (chrome_reads, to_chrome) = io::pipe()?;
     let (from_chrome, chrome_writes) = io::pipe()?;
     let (r, w) = (chrome_reads.as_raw_fd(), chrome_writes.as_raw_fd());
+    // SAFETY: getpid(2) cannot fail.
+    let parent = unsafe { libc::getpid() };
     let mut cmd = Command::new(chrome);
     cmd.args(flags(profile, sandbox)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // SAFETY: between fork and exec the closure calls only async-signal-safe functions (fcntl, dup2, close, prctl)
-    // on fds it was given, and allocates nothing.
+    // SAFETY: between fork and exec the closure calls only async-signal-safe functions (fcntl, dup2, close, prctl,
+    // getppid, _exit) on values it was given, and allocates nothing.
     unsafe {
-        cmd.pre_exec(move || wire_fds(r, w));
+        cmd.pre_exec(move || wire_fds(r, w, parent));
     }
     let mut child = cmd.spawn()?;
     // the parent's copies of Chrome's ends go, so a Chrome that exits closes the pipe
@@ -79,7 +95,8 @@ fn start(chrome: &Path, profile: &Path, sandbox: bool) -> io::Result<Start> {
     let mut to_chrome = File::from(OwnedFd::from(to_chrome));
     let from_chrome = File::from(OwnedFd::from(from_chrome));
     if to_chrome.write_all(b"{\"id\":0,\"method\":\"Browser.getVersion\"}\0").is_err() {
-        return Ok(Start::Exited(exit_status(&mut child)));
+        // it took no call: it has exited, or is about to
+        return wait_exit(child, deadline);
     }
     // the first reply, read on a thread so a Chrome that neither answers nor exits cannot hold the caller forever
     let (tx, rx) = mpsc::channel();
@@ -89,26 +106,48 @@ fn start(chrome: &Path, profile: &Path, sandbox: bool) -> io::Result<Start> {
         let _ = tx.send((from_chrome, answered));
     });
     // the main process exiting counts too: a helper it started may hold the pipe open after it
-    let deadline = Instant::now() + ANSWER_WITHIN;
     while Instant::now() < deadline {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok((from_chrome, true)) => return Ok(Start::Answered(child, to_chrome, from_chrome)),
-            Ok((_, false)) => return Ok(Start::Exited(exit_status(&mut child))),
-            Err(_) => {
-                if let Some(status) = child.try_wait()? {
-                    return Ok(Start::Exited(status.to_string()));
-                }
-            }
+            // the pipe closed without an answer
+            Ok((_, false)) => return wait_exit(child, deadline),
+            Err(_) => match child.try_wait() {
+                Ok(Some(status)) => return Ok(Start::Exited(status.to_string())),
+                Ok(None) => {}
+                Err(e) => return Err(give_up(child, e)),
+            },
         }
     }
+    Err(give_up(child, timed_out(answer_within)))
+}
+
+/// A start that took no call or closed its pipe: how it exited, waited for until `deadline`, then given up.
+fn wait_exit(mut child: Child, deadline: Instant) -> io::Result<Start> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Start::Exited(status.to_string())),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => return Err(give_up(child, io::Error::new(io::ErrorKind::TimedOut, "Chrome did not exit"))),
+            Err(e) => return Err(give_up(child, e)),
+        }
+    }
+}
+
+/// Kill and reap a start given up (a killed child is reaped at once), and return `why`.
+fn give_up(mut child: Child, why: io::Error) -> io::Error {
     let _ = child.kill();
     let _ = child.wait();
-    Err(io::Error::new(io::ErrorKind::TimedOut, format!("Chrome did not answer within {ANSWER_WITHIN:?}")))
+    why
+}
+
+fn timed_out(after: Duration) -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, format!("Chrome did not answer within {after:?}"))
 }
 
 /// In the child, before exec: Chrome's ends of the pipe as fds 3 and 4, and on Linux death with the parent thread.
-fn wire_fds(r: i32, w: i32) -> io::Result<()> {
-    // SAFETY: plain fd calls; see `start`.
+/// `parent` is the starting process: when it is gone before `prctl` took effect, the child exits at once.
+fn wire_fds(r: i32, w: i32, parent: libc::pid_t) -> io::Result<()> {
+    // SAFETY: plain fd and process calls; see `start`.
     unsafe {
         // copies above 4 first, so `r` or `w` being 3 or 4 cannot be overwritten before it is copied
         let (a, b) = (libc::fcntl(r, libc::F_DUPFD, 10), libc::fcntl(w, libc::F_DUPFD, 10));
@@ -118,9 +157,17 @@ fn wire_fds(r: i32, w: i32) -> io::Result<()> {
         libc::close(a);
         libc::close(b);
         #[cfg(target_os = "linux")]
-        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
-            return Err(io::Error::last_os_error());
+        {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // the parent may have ended between the fork and the `prctl`: then no signal comes
+            if libc::getppid() != parent {
+                libc::_exit(1);
+            }
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = parent;
     }
     Ok(())
 }
@@ -139,11 +186,6 @@ fn first_message(from_chrome: &mut File) -> bool {
             Err(_) => return false,
         }
     }
-}
-
-/// How the child ended, once it has.
-fn exit_status(child: &mut Child) -> String {
-    child.wait().map_or_else(|e| e.to_string(), |status| status.to_string())
 }
 
 /// A Chrome for tests: `$PEEK_CHROME`, then the usual names on `PATH`, then the macOS apps (Chrome, Brave). The

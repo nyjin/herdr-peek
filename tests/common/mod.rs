@@ -138,7 +138,51 @@ pub fn within<T: Send + 'static>(bound: std::time::Duration, body: impl FnOnce()
     });
     match rx.recv_timeout(bound) {
         Ok(value) => value,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the loop did not finish within {bound:?}"),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the test body did not finish within {bound:?}"),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the test body panicked (its message is above)"),
     }
+}
+
+/// The cases of a test file that runs without the harness (`harness = false`), on the main thread, in order: on
+/// Linux Chrome may only be started from there (`cdp::launch`). A case that panics fails the run; one that has not
+/// finished within `bound` ends it with a failure. An argument that is no flag runs only the cases whose names hold
+/// it. Prints a summary in the harness's form, which `scripts/test-linux.sh` counts.
+pub fn main_thread_tests(cases: &[(&str, fn())], bound: std::time::Duration) {
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--list") {
+        for (name, _) in cases {
+            println!("{name}: test");
+        }
+        return;
+    }
+    let filter = args.iter().find(|a| !a.starts_with('-')).cloned();
+    let running: Arc<Mutex<Option<(String, Instant)>>> = Arc::default();
+    let watched = running.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Some((name, since)) = watched.lock().unwrap().as_ref() {
+            if since.elapsed() > bound {
+                eprintln!("test {name} ... FAILED: did not finish within {bound:?}");
+                std::process::exit(1);
+            }
+        }
+    });
+    let start = Instant::now();
+    let (mut passed, mut filtered) = (0, 0);
+    for (name, case) in cases {
+        if filter.as_ref().is_some_and(|f| !name.contains(f.as_str())) {
+            filtered += 1;
+            continue;
+        }
+        *running.lock().unwrap() = Some((name.to_string(), Instant::now()));
+        case();
+        *running.lock().unwrap() = None;
+        println!("test {name} ... ok");
+        passed += 1;
+    }
+    let secs = start.elapsed().as_secs_f64();
+    let counts = format!("{passed} passed; 0 failed; 0 ignored; 0 measured; {filtered} filtered out");
+    println!("\ntest result: ok. {counts}; finished in {secs:.2}s");
 }

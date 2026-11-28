@@ -39,6 +39,16 @@ harness = false
 name = "mac_selection"
 harness = false
 
+# On Linux Chrome may only be started from the main thread (`cdp::launch`), which the test harness does not give a
+# test either
+[[test]]
+name = "cdp_launch"
+harness = false
+
+[[test]]
+name = "cdp_chrome"
+harness = false
+
 [profile.release]
 lto = true
 strip = true

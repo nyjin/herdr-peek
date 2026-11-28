@@ -1,7 +1,7 @@
 //! The composition module's table (spec "The mapping"): for each `(Os, Access)` pair, which implementation each
 //! trait gets and which are absent.
 use peek::base::access::{Access, Os};
-use peek::compose::{choose, claude_tmp_root, Choice, ClipKind, Engine, OpenerKind, SystemKind};
+use peek::compose::{choose, claude_tmp_root, claude_tmpdir, Choice, ClipKind, Engine, OpenerKind, SystemKind};
 use std::path::{Path, PathBuf};
 
 const PAIRS: [(Os, Access); 8] = [
@@ -95,12 +95,17 @@ fn claude_code_tmpdir_moves_the_root() {
 
 #[test]
 fn claude_code_tmpdir_is_taken_by_its_real_path() {
-    // a linked `$CLAUDE_CODE_TMPDIR` gives the folder it links to, as the default `/tmp` gives `/private/tmp` on macOS
+    // a linked `$CLAUDE_CODE_TMPDIR` gives the folder it links to, as the default `/tmp` gives `/private/tmp` on macOS;
+    // one that does not exist is taken as given, and an empty one is unset
     let tmp = tempfile::tempdir().unwrap();
     let real = tmp.path().join("real");
     std::fs::create_dir(&real).unwrap();
     let link = tmp.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let expected = std::fs::canonicalize(&real).unwrap().join("claude-1000");
-    assert_eq!(claude_tmp_root(Os::Linux, 1000, Some(&link)), expected);
+    assert_eq!(claude_tmpdir(Some(link.as_os_str())), Some(std::fs::canonicalize(&real).unwrap()));
+    assert_eq!(claude_tmpdir(Some("/var/scratch/me".as_ref())), Some(PathBuf::from("/var/scratch/me")));
+    assert_eq!(claude_tmpdir(Some("".as_ref())), None);
+    assert_eq!(claude_tmpdir(None), None);
+    // and `claude_tmp_root` stays pure: the path it is given, as it is
+    assert_eq!(claude_tmp_root(Os::Linux, 7, Some(&link)), link.join("claude-7"));
 }
