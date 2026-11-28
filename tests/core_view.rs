@@ -7,6 +7,7 @@ use peek::base::ansi;
 use peek::base::geom::{Geometry, Viewport};
 use peek::base::input::{Input, Key};
 use peek::base::model::{Action, FindQuery, Item, Mode, SelOp};
+use peek::base::platform::Payload;
 use peek::core::ext::jobs::NUDGE_JS;
 use peek::core::history::Place;
 use common::{drew, fold_draws};
@@ -305,9 +306,24 @@ fn a_tile_the_terminal_lost_is_captured_again_once_per_view() {
     assert!(!v.tiles.ready.contains(&0));
     assert_eq!(probes(&fx), vec![0]);
     assert!(fx.iter().any(|e| matches!(e, Effect::Log(line, _) if line["ev"] == "kitty-reply")));
-    // the capture came back, and the terminal lost it again at the same view: no capture loop
-    v.gate.release();
-    v.tiles.ready.insert(0);
+    // the capture runs its course (the probe's answer, the snapshot, the pixels to the terminal), and the terminal
+    // loses the tile again at the same view: no capture loop
+    let probe = fx.iter().find_map(|e| match e {
+        Effect::Eval(_, r @ Reply::TileProbe { .. }) => Some(r.clone()),
+        _ => None,
+    });
+    let fx = v.replied(probe.unwrap(), Some("0".into()), 11.0);
+    let snap = fx.iter().find_map(|e| match e {
+        Effect::Snapshot { reply, out, .. } => Some((reply.clone(), *out)),
+        _ => None,
+    });
+    let (reply, out) = snap.expect("the capture's snapshot");
+    let payload = Payload::Shm { name: "peek-shm".into(), w: out.0, h: out.1 };
+    let fx = v.snapshotted(reply, Ok(payload), 12.0);
+    let id = peek::base::geom::image_id(v.tiles.generation, 0);
+    assert!(fx.iter().any(|e| matches!(e, Effect::Transmit(i, _) if *i == id)), "{fx:?}");
+    assert!(v.tiles.ready.contains(&0));
+    assert_eq!(v.gate.lock, Lock::Free);
     let fx = v.handle(lost(&v, 0), 20.0);
     assert!(probes(&fx).is_empty(), "{fx:?}");
     // a new layout at the same view top may take it again

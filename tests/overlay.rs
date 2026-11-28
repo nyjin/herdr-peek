@@ -166,3 +166,20 @@ fn every_sent_strip_is_deleted_when_the_rects_go() {
     let out = s.update(&[], view, C);
     assert_eq!(count(&out, "a=d,d=I"), 3);
 }
+
+#[test]
+fn strip_rows_counts_the_rows_strip_draws() {
+    // a selection from the middle of row 3 to row 6 (rows 3 to 6), a sliver on row 9's edge (no pixel centre inside), a rect left of
+    // the view's width (none), and the view rows 2..10
+    let rects = vec![
+        Rect { x: 40.0, y: 70.0, w: 160.0, h: 20.0 },
+        Rect { x: 0.0, y: 90.0, w: 200.0, h: 40.0 },
+        Rect { x: 0.0, y: 200.0, w: 200.0, h: 0.3 },
+        Rect { x: -50.0, y: 160.0, w: 40.0, h: 20.0 },
+    ];
+    let view = StripView { top: 2, rows: 8, first_screen_row: 2, width: 200, cell_h: 20 };
+    let drawn = (2..10).filter(|row| strip(&rects, *row, 200, 20, [1, 2, 3, 4]).is_some()).count();
+    assert_eq!(strip_rows(&rects, view), drawn);
+    assert_eq!(drawn, 4);
+    assert_eq!(strip_rows(&[], view), 0);
+}

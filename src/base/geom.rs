@@ -1,5 +1,6 @@
 //! The viewer's geometry. The document is measured in terminal rows (device pixels / cell height) and captured in
-//! tiles of whole rows, each image at most `TILE_BUDGET` bytes of RGBA. The screen is one placement per visible tile,
+//! tiles of whole rows, each image at most `TILE_BUDGET` bytes of RGBA and small enough for the terminal's budget
+//! (`fit_tile_rows`). The screen is one placement per visible tile,
 //! with a source rect inside that tile: a rect past an image's end would stretch the picture. Whole rows everywhere
 //! mean placements need no pixel offsets. Also the `Viewport`'s conversions, the points behind terminal cells and
 //! pixels, and the snapshot band: the view's scroll slack and the part of the view a capture or a screenshot takes
@@ -18,14 +19,39 @@ pub struct Geometry {
 pub const TILE_BUDGET: usize = 12 * 1024 * 1024;
 
 /// The bytes of images peek keeps in the terminal at once. Herdr's pane holds 64 MiB of Kitty images (0.9.0 to 0.9.5)
-/// and frees the oldest unplaced one to take a new one, without a word: a tile placed after that shows nothing (Ghostty
-/// 1.4.0 holds 320 MB per screen).
+/// and, to take a new one, frees old ones without a word: the unplaced ones first, then placed ones, the oldest first. A
+/// tile placed after that shows nothing (Ghostty 1.4.0 holds 320 MB per screen).
 pub const TERMINAL_BUDGET: usize = 64 * 1024 * 1024;
+
+/// Tiles held beyond the ones the view spans, room for the prefetch.
+pub const SPARE_TILES: u64 = 2;
+
+/// Rows of selection strips the tile size leaves room for. More strips leave the prefetch less room
+/// (`Tiles::capacity`).
+pub const STRIP_RESERVE_ROWS: u64 = 7;
+
+/// A row's bytes of RGBA, the pane's width: a tile row, or a selection strip.
+fn row_bytes(g: &Geometry) -> usize {
+    (g.cols as usize * g.cell_w as usize * 4).max(1) * (g.cell_h as usize).max(1)
+}
 
 /// Whole cell rows per tile within `budget` bytes of RGBA, at least 1.
 pub fn tile_rows(g: &Geometry, budget: usize) -> u32 {
-    let row_bytes = (g.cols as usize * g.cell_w as usize * 4).max(1) * (g.cell_h as usize).max(1);
-    ((budget / row_bytes) as u32).max(1)
+    ((budget / row_bytes(g)) as u32).max(1)
+}
+
+/// The tile rows the viewer uses: at most `TILE_BUDGET`, and few enough that the tiles a view of the pane can span
+/// (`ceil(view rows / tile rows) + 1`), `SPARE_TILES` more, `STRIP_RESERVE_ROWS` of strips and one strip of headroom
+/// fit in `TERMINAL_BUDGET`. The headroom is for a strip sent again under its id: the terminal counts the new image
+/// before it lets go of the old one. At least 1.
+pub fn fit_tile_rows(g: &Geometry) -> u32 {
+    let view = (g.rows as u64).saturating_sub(1).max(1);
+    let room = ((TERMINAL_BUDGET / row_bytes(g)) as u64).saturating_sub(STRIP_RESERVE_ROWS + 1);
+    let mut t = tile_rows(g, TILE_BUDGET) as u64;
+    while t > 1 && (view.div_ceil(t) + 1 + SPARE_TILES) * t > room {
+        t -= 1;
+    }
+    t as u32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,9 +116,14 @@ impl Viewport {
         (self.doc_h * self.css_scale() / self.g.cell_h as f64).ceil() as u64
     }
 
-    /// Rows per tile (`TILE_BUDGET`).
+    /// Rows per tile (`fit_tile_rows`).
     pub fn tile_rows(&self) -> u32 {
-        tile_rows(&self.g, TILE_BUDGET)
+        fit_tile_rows(&self.g)
+    }
+
+    /// A selection strip's bytes of RGBA in the terminal: one row, the pane's width.
+    pub fn strip_bytes(&self) -> usize {
+        self.width_px() as usize * self.g.cell_h as usize * 4
     }
 
     /// A tile's bytes of RGBA in the terminal.

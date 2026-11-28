@@ -72,9 +72,9 @@ impl Tiles {
     }
 
     /// The idle work around a view of `view_rows` rows: tiles from a screen above to three below are kept, those
-    /// more than two tiles beyond are freed (and no longer ready), and the first missing tile from the view's down to
-    /// the last kept one is captured, else the nearest missing one above. With the budget full, a ready tile farther
-    /// from the view than that one is freed for it; when none is, nothing is captured.
+    /// more than two tiles beyond are freed (and no longer ready), and the missing tile nearest the view among the
+    /// kept ones is captured (below first, at the same distance). With the budget full, a ready tile farther from the
+    /// view than that one is freed for it; when none is, nothing is captured.
     pub fn prefetch(&mut self, vp: &Viewport, view_rows: u32) -> PrefetchPlan {
         let rows = view_rows as u64;
         let t = vp.tile_rows() as u64;
@@ -85,8 +85,10 @@ impl Tiles {
         for x in &evict {
             self.ready.remove(x);
         }
-        let below = (vp.view_top / t..=last).find(|x| !self.ready.contains(x));
-        let mut capture = below.or_else(|| (first..vp.view_top / t).rev().find(|x| !self.ready.contains(x)));
+        let above = |x: u64| x < vp.view_top / t;
+        let mut capture = (first..=last)
+            .filter(|x| !self.ready.contains(x))
+            .min_by_key(|x| (distance(vp, view_rows, *x), above(*x)));
         if let Some(tile) = capture {
             let near = distance(vp, view_rows, tile);
             evict.extend(self.make_room(vp, view_rows, Some(near)));
@@ -97,10 +99,11 @@ impl Tiles {
         PrefetchPlan { evict, capture }
     }
 
-    /// How many tiles the terminal can hold for peek: the budget, less the other images, over a tile's bytes; at
-    /// least one.
+    /// How many tiles the terminal can hold for peek: the budget, less the other images and a strip of headroom (a
+    /// strip sent again counts twice for a moment), over a tile's bytes; at least one.
     pub fn capacity(&self, vp: &Viewport) -> usize {
-        (TERMINAL_BUDGET.saturating_sub(self.reserved) / vp.tile_bytes().max(1)).max(1)
+        let room = TERMINAL_BUDGET.saturating_sub(self.reserved + vp.strip_bytes());
+        (room / vp.tile_bytes().max(1)).max(1)
     }
 
     /// Free ready tiles, farthest from the view first, until one more fits in the budget. Tiles the view shows are

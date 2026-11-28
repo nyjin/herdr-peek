@@ -153,18 +153,46 @@ const HERDR_PANE_IMAGES: usize = 64 * 1024 * 1024;
 
 /// The tiles ready after the draw and the idle prefetch at view row `top` have run to the end, as the viewer runs
 /// them: every capture they ask for is taken, and what they free is no longer ready. Fails when, at any capture, the
-/// tiles held would not fit in herdr's pane.
-fn settle(tiles: &mut Tiles, vp: &Viewport, rows: u32, tile_bytes: usize) {
+/// tiles held and the other images (`reserved`) would not fit in herdr's pane. Returns the most tiles held.
+fn settle(tiles: &mut Tiles, vp: &Viewport, rows: u32, tile_bytes: usize) -> usize {
+    let fits = |tiles: &Tiles| tiles.ready.len() * tile_bytes + tiles.reserved <= HERDR_PANE_IMAGES;
     loop {
         let plan = tiles.plan(vp, rows, FIRST_ROW);
         let Some(tile) = plan.capture else { break };
         tiles.ready.insert(tile);
-        assert!(tiles.ready.len() * tile_bytes <= HERDR_PANE_IMAGES, "draw at {}: {:?}", vp.view_top, tiles.ready);
+        assert!(fits(tiles), "draw at {}: {:?}", vp.view_top, tiles.ready);
     }
+    let mut most = tiles.ready.len();
     while let Some(tile) = tiles.prefetch(vp, rows).capture {
         tiles.ready.insert(tile);
-        assert!(tiles.ready.len() * tile_bytes <= HERDR_PANE_IMAGES, "prefetch at {}: {:?}", vp.view_top, tiles.ready);
+        assert!(fits(tiles), "prefetch at {}: {:?}", vp.view_top, tiles.ready);
+        most = most.max(tiles.ready.len());
     }
+    most
+}
+
+/// Scroll `vp` over `tops`, settling at each, with `reserved` bytes of strips held: the view's tiles are always all
+/// held, within the budget. Returns the most tiles held beyond the view's own at any top.
+fn scroll_over(vp: &mut Viewport, tops: impl Iterator<Item = u64>, reserved: usize) -> usize {
+    let t = vp.tile_rows() as u64;
+    let tile_bytes = vp.tile_bytes();
+    let rows = vp.g.rows as u32 - 1;
+    let mut tiles = Tiles::default();
+    tiles.reserved = reserved;
+    let mut spare = 0;
+    for top in tops {
+        vp.view_top = top;
+        let most = settle(&mut tiles, vp, rows, tile_bytes);
+        let shown = geom::layout(top, rows, t as u32, FIRST_ROW, tiles.generation);
+        assert!(shown.iter().all(|(tile, _)| tiles.ready.contains(tile)), "view at {top}: {:?}", tiles.ready);
+        spare = spare.max(most - shown.len());
+    }
+    spare
+}
+
+/// Down 15 tiles, up 8, down again, 3 rows a wheel notch.
+fn wheel_path(t: u64) -> impl Iterator<Item = u64> {
+    (0..=15 * t).step_by(3).chain((7 * t..15 * t).rev().step_by(3)).chain((7 * t..=19 * t).step_by(3))
 }
 
 #[test]
@@ -175,18 +203,50 @@ fn tiles_held_in_the_terminal_fit_in_herdrs_pane() {
     let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None };
     let t = vp.tile_rows() as u64;
     assert_eq!(t, 72);
-    let tile_bytes = vp.width_px() as usize * t as usize * g.cell_h as usize * 4;
-    assert_eq!(tile_bytes, 12_483_072);
-    let rows = g.rows as u32 - 1;
+    assert_eq!(vp.tile_bytes(), 12_483_072);
+    assert!(scroll_over(&mut vp, wheel_path(t), 0) > 0, "prefetch has room");
+}
+
+#[test]
+fn strips_held_take_room_from_the_tiles() {
+    // the same pane with 30 rows of selection strips held (5.2 MB): one tile fewer fits, and the view stays whole
+    let g = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
+    let mut vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None };
+    let strips = 30 * vp.strip_bytes();
     let mut tiles = Tiles::default();
-    let tops = (0..=15 * t).step_by(3).chain((7 * t..15 * t).rev().step_by(3)).chain((7 * t..=19 * t).step_by(3));
-    for top in tops {
-        vp.view_top = top;
-        settle(&mut tiles, &vp, rows, tile_bytes);
-        // the view's tiles are all held
-        let shown = geom::layout(top, rows, t as u32, FIRST_ROW, tiles.generation);
-        assert!(shown.iter().all(|(tile, _)| tiles.ready.contains(tile)), "view at {top}: {:?}", tiles.ready);
-    }
+    tiles.reserved = strips;
+    assert_eq!(Tiles::default().capacity(&vp), 5);
+    assert_eq!(tiles.capacity(&vp), 4);
+    let t = vp.tile_rows() as u64;
+    scroll_over(&mut vp, wheel_path(t), strips);
+}
+
+#[test]
+fn a_full_prefetch_takes_the_missing_tile_nearest_the_view() {
+    // 72-row tiles, 5 fit; the view's 70 rows from row 720 are tile 10. Tiles 8, 10, 11, 13 and 14 are held; 9 (just
+    // above) and 12 (75 rows below) are missing: 9 is taken, for 14, the farthest.
+    let g = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
+    let vp = Viewport { g, dpr: 1.0, zoom: 100, doc_h: 3_220_093.0, view_top: 720, cell_h_pt: None };
+    let mut tiles = Tiles::default();
+    tiles.ready.extend([8, 10, 11, 13, 14]);
+    let plan = tiles.prefetch(&vp, 70);
+    assert_eq!((plan.capture, plan.evict), (Some(9), vec![14]));
+}
+
+#[test]
+fn a_2x_full_width_pane_holds_its_view_two_spare_tiles_and_a_short_selection() {
+    // The built-in screen: 301 x 71 cells of 16 x 36 device px. With 12 MiB tiles (18 rows) a view spans 5 of them,
+    // 62.4 MB, and 7 rows of strips would overflow herdr's 64 MiB. Tiles are cut so that the view's tiles, two
+    // spare ones and 7 rows of strips fit; prefetch still has room with those strips held.
+    let g = Geometry { cols: 301, rows: 71, cell_w: 16, cell_h: 36 };
+    let mut vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 3_220_093.0, view_top: 0, cell_h_pt: None };
+    let t = vp.tile_rows() as u64;
+    assert_eq!(t, 5);
+    let rows = g.rows as u64 - 1;
+    let spans = rows.div_ceil(t) + 1;
+    let strips = 7 * vp.strip_bytes();
+    assert!((spans + 2) as usize * vp.tile_bytes() + strips <= HERDR_PANE_IMAGES, "{t} rows a tile");
+    assert!(scroll_over(&mut vp, wheel_path(t), strips) >= 2, "prefetch has room");
 }
 
 #[test]

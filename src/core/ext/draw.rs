@@ -24,7 +24,7 @@ impl Viewer {
         }
         self.vp.view_top = self.vp.view_top.min(self.vp.max_top(self.last.scroll_rows(&self.vp.g)));
         let (vp, rows) = (self.vp, self.view_rows());
-        self.tiles.reserved = self.sel.strips.bytes();
+        self.tiles.reserved = self.strip_reserve();
         let plan = self.tiles.plan(&vp, rows, FIRST_ROW);
         if let Some(tile) = plan.capture {
             // the room for it goes first, whether or not it is captured now
@@ -167,13 +167,27 @@ impl Viewer {
             return Vec::new();
         }
         let (vp, rows) = (self.vp, self.view_rows());
-        self.tiles.reserved = self.sel.strips.bytes();
+        self.tiles.reserved = self.strip_reserve();
         let plan = self.tiles.prefetch(&vp, rows);
         let mut fx = self.free_tiles(&plan.evict);
         if let Some(tile) = plan.capture.filter(|tile| self.gate.try_take(Lock::Capture(*tile))) {
             fx.extend(self.capture(tile, AfterTile::Prefetch, now_ms));
         }
         fx
+    }
+
+    /// The bytes the selection's strips take in the terminal: those sent, or those the view's selection is about to
+    /// send, whichever is more.
+    fn strip_reserve(&self) -> usize {
+        let view = StripView {
+            top: self.vp.view_top,
+            rows: self.view_rows(),
+            first_screen_row: FIRST_ROW,
+            width: self.vp.width_px(),
+            cell_h: self.vp.g.cell_h,
+        };
+        let coming = overlay::strip_rows(&self.sel.rects, view) * self.vp.strip_bytes();
+        self.sel.strips.bytes().max(coming)
     }
 
     /// The terminal frees `tiles` of this layout (no longer ready).

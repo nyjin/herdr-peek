@@ -57,6 +57,15 @@ pub fn strip(rects: &[Rect], row: u64, width: u32, cell_h: u32, color: [u8; 4]) 
     any.then_some(px)
 }
 
+/// How many of `view`'s rows `rects` give a strip (the rows `strip` returns pixels for), without drawing them.
+pub fn strip_rows(rects: &[Rect], view: StripView) -> usize {
+    let covers = |r: &Rect, row: u64| {
+        let top = (row * view.cell_h as u64) as f64;
+        !covered(r.x, r.w, view.width).is_empty() && !covered(r.y - top, r.h, view.cell_h).is_empty()
+    };
+    (view.top..view.top + view.rows as u64).filter(|row| rects.iter().any(|r| covers(r, *row))).count()
+}
+
 /// The image id of a document row's strip: in `1..1 << 15`, below every tile id (`geom::image_id`).
 pub fn strip_id(row: u64) -> u32 {
     (row % 32_767) as u32 + 1
