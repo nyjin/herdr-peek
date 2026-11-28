@@ -53,6 +53,8 @@ fn locate_prefers_peek_chrome_then_path_then_cache() {
         (chrome.clone(), Source::Path),
         (chromium, Source::Path),
         (new.clone(), Source::Cache),
+        // every cached version, newest first: a newest one that does not run falls back to an older one
+        (old.clone(), Source::Cache),
     ]);
     let env = LocateEnv { peek_chrome: None, ..env };
     assert_eq!(locate(&env), Some(chrome));
@@ -171,13 +173,16 @@ fn the_download_must_be_https() {
 
 #[test]
 fn peek_chrome_probes_what_it_names() {
-    // `peek chrome`: the first browser on PATH hangs and is skipped with its reason; the next answers and is named;
-    // a second run skips the first at once, as remembered
+    // `peek chrome`: the first browser on PATH hangs and is skipped with its reason; the next answers and is named.
+    // Its probe is shorter than a viewer's wait, so it never records a skip, and it tries a remembered browser
+    // again, clearing the record when the browser answers now
+    use peek::cdp::chrome::{remember_skip, remembered_skip, skipped};
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
     let answer = "head -c 1 <&3 >/dev/null\nprintf '{\"id\":0,\"result\":{}}\\000' >&4\nexec sleep 60\n";
     let silent = exe(&bin, "google-chrome", "exec sleep 60\n");
     let working = exe(&bin, "chromium", answer);
+    let cache = tmp.path().join("peek/chrome");
     let run = || {
         let mut cmd = common::peek_command();
         cmd.arg("chrome").env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("XDG_CACHE_HOME", tmp.path());
@@ -188,8 +193,36 @@ fn peek_chrome_probes_what_it_names() {
     let first = run();
     assert!(first.contains(&format!("skipped {}", silent.display())) && first.contains("did not answer"), "{first}");
     assert!(first.contains(&format!("{} (from PATH)", working.display())), "{first}");
+    assert!(skipped(&cache).is_empty(), "a probe records nothing: {:?}", skipped(&cache));
+    // a viewer remembered both; the probe tries them again, and clears the one that answers now
+    remember_skip(&cache, &silent, "did not answer within 30s");
+    remember_skip(&cache, &working, "did not answer within 30s (a loaded machine)");
     let second = run();
-    assert!(second.contains(&format!("skipped {}", silent.display())) && second.contains("remembered"), "{second}");
+    // tried, not skipped as remembered
+    assert!(!second.contains(": remembered:"), "{second}");
+    assert!(second.contains(&format!("{} answers now", working.display())), "{second}");
+    assert!(remembered_skip(&cache, &working).is_none(), "cleared");
+    assert!(remembered_skip(&cache, &silent).is_some(), "kept: it still does not answer");
+}
+
+#[test]
+fn a_remembered_skip_expires() {
+    // a browser slow once (a cold start on a loaded machine) is not skipped for ever: a record ends after a week
+    use peek::cdp::chrome::{remember_skip, remembered_skip, skipped};
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("chrome");
+    let browser = exe(&tmp.path().join("bin"), "chromium", "");
+    remember_skip(&cache, &browser, "did not answer within 30s");
+    assert!(remembered_skip(&cache, &browser).is_some());
+    // the record made eight days ago
+    let file = cache.join("skip.json");
+    let mut records: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let eight_days = 8 * 24 * 3600;
+    let at = records[0]["at"].as_u64().expect("a record says when it was made");
+    records[0]["at"] = serde_json::json!(at - eight_days);
+    std::fs::write(&file, records.to_string()).unwrap();
+    assert!(remembered_skip(&cache, &browser).is_none(), "expired");
+    assert!(skipped(&cache).is_empty(), "and dropped");
 }
 
 #[test]

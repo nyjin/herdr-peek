@@ -57,25 +57,38 @@ fn chrome_candidates(env: &LocateEnv) -> Vec<(PathBuf, Source)> {
     found
 }
 
+/// What `launch_first` does with remembered skips (`chrome::remember_skip`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skips {
+    /// A viewer's start, with the full wait: a remembered browser is skipped at once, and a found one that fails is
+    /// remembered.
+    Remember,
+    /// `peek chrome`'s probe, with a shorter wait: every browser is tried, nothing is recorded, and a remembered one
+    /// that answers now is forgotten.
+    Probe,
+}
+
 /// The first of `candidates` that starts and answers within `answer_within`, and which it was. One that fails or
 /// does not answer is skipped, with its reason logged, and the next is tried; what a failed attempt left in
 /// `profile` (a folder for Chrome's profile alone) is emptied first.
 ///
-/// A found browser (on `PATH`, or an app) that failed is remembered in `cache` (`chrome::remember_skip`), so later
-/// starts skip it at once until it changes. One named by `$PEEK_CHROME` is always tried, and peek's own shell is
-/// checked again at each start (it may lack libraries since installed).
+/// With `Skips::Remember`, a found browser (on `PATH`, or an app) that failed is remembered in `cache`, so later
+/// starts skip it at once until it changes or the record expires. One named by `$PEEK_CHROME` is always tried, and
+/// peek's own shell is checked again at each start (it may lack libraries since installed).
 pub fn launch_first(
     candidates: &[(PathBuf, Source)],
     cache: &Path,
     profile: &Path,
     poster: Poster,
     answer_within: Duration,
+    skips: Skips,
     log: &mut dyn FnMut(String),
 ) -> Option<(Launched, PathBuf)> {
     let mut tried = false;
     for (chrome, source) in candidates {
         let found = matches!(source, Source::Path | Source::App);
-        if let Some(skip) = chrome::remembered_skip(cache, chrome).filter(|_| found) {
+        let remembered = if found { chrome::remembered_skip(cache, chrome) } else { None };
+        if let (Some(skip), Skips::Remember) = (&remembered, skips) {
             log(format!("chrome: skipped {}: remembered: {}", chrome.display(), skip.reason));
             continue;
         }
@@ -84,10 +97,16 @@ pub fn launch_first(
         }
         tried = true;
         match launch_within(chrome, profile, poster.clone(), answer_within) {
-            Ok(started) => return Some((started, chrome.clone())),
+            Ok(started) => {
+                if remembered.is_some() {
+                    chrome::forget_skip(cache, chrome);
+                    log(format!("chrome: {} answers now; its remembered skip is cleared", chrome.display()));
+                }
+                return Some((started, chrome.clone()));
+            }
             Err(e) => {
                 log(format!("chrome: skipped {}: {e}", chrome.display()));
-                if found {
+                if found && skips == Skips::Remember {
                     chrome::remember_skip(cache, chrome, &e.to_string());
                 }
             }
@@ -135,7 +154,8 @@ pub fn start_chrome_from(
         let hold = chrome::hold(cache, &chrome);
         StartedChrome { launched, chrome, source, hold }
     };
-    if let Some((launched, chrome)) = launch_first(candidates, cache, profile, poster.clone(), answer_within, log) {
+    let first = launch_first(candidates, cache, profile, poster.clone(), answer_within, Skips::Remember, log);
+    if let Some((launched, chrome)) = first {
         let source = candidates.iter().find(|(p, _)| *p == chrome).map_or(Source::Path, |(_, s)| *s);
         return Ok(started(launched, chrome, source));
     }
@@ -387,7 +407,8 @@ pub fn update_chrome_in_background(log: impl Fn(String) + Send + 'static) {
 const PROBE_WITHIN: Duration = Duration::from_secs(5);
 
 /// `peek chrome`: which Chrome peek would use and where it came from, each candidate started to see it answer (one
-/// that does not is skipped, with why, and remembered as a viewer would); with none, the download, as a viewer
+/// that does not is skipped, with why). Its wait is shorter than a viewer's, so it records no skip; it tries a
+/// remembered browser again, and forgets the record when it answers now. With none, the download, as a viewer
 /// would, and the downloaded shell started too. One that could not be checked is marked so.
 pub fn chrome_command() -> io::Result<()> {
     let env = locate_env();
@@ -397,7 +418,8 @@ pub fn chrome_command() -> io::Result<()> {
     let main = crate::portable::main_loop::ChannelLoop::new();
     let poster = crate::base::platform::MainLoop::poster(&main);
     let mut log = |line: String| println!("  {}", line.trim_start_matches("chrome: "));
-    let result = match launch_first(&candidates, &env.cache, &profile, poster.clone(), PROBE_WITHIN, &mut log) {
+    let probe = launch_first(&candidates, &env.cache, &profile, poster.clone(), PROBE_WITHIN, Skips::Probe, &mut log);
+    let result = match probe {
         Some((mut started, chrome)) => {
             crate::cdp::launch::stop(&mut started.child);
             let source = candidates.iter().find(|(p, _)| *p == chrome).map_or(Source::Path, |(_, s)| *s);

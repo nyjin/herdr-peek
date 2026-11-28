@@ -12,6 +12,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// `compose::launch_first` as a viewer starts (remembered skips honoured, failures recorded), its log in `log`.
+fn first(
+    candidates: &[(PathBuf, peek::cdp::chrome::Source)],
+    cache: &Path,
+    profile: &Path,
+    main: &ChannelLoop,
+    within: Duration,
+    log: &mut Vec<String>,
+) -> Option<(peek::cdp::launch::Launched, PathBuf)> {
+    let skips = peek::compose::Skips::Remember;
+    peek::compose::launch_first(candidates, cache, profile, main.poster(), within, skips, &mut |l| log.push(l))
+}
+
 /// The variable that makes this binary the child of `chrome_dies_with_peek`, naming the fake browser it starts.
 const CHILD: &str = "PEEK_TEST_LAUNCH_CHILD";
 
@@ -28,6 +41,7 @@ fn main() {
         ("a_browser_that_does_not_answer_is_skipped", a_browser_that_does_not_answer_is_skipped),
         ("a_silent_browser_is_remembered", a_silent_browser_is_remembered),
         ("when_no_browser_answers_the_shell_is_downloaded", when_no_browser_answers_the_shell_is_downloaded),
+        ("a_broken_newest_cached_shell_falls_back", a_broken_newest_cached_shell_falls_back),
     ];
     if cfg!(target_os = "linux") {
         cases.push(("launch_refuses_another_thread", launch_refuses_another_thread));
@@ -38,6 +52,12 @@ fn main() {
 
 /// The fake browser's answer: read the first call from fd 3, answer it on fd 4, then stay (as the same process).
 const ANSWER: &str = "head -c 1 <&3 >/dev/null || exit 2\nprintf '{\"id\":0,\"result\":{}}\\000' >&4\nexec sleep 60\n";
+
+/// A fake browser at `dir/name`, the folder made: `sh` running `body`.
+fn fake_in(dir: &Path, name: &str, body: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    fake(dir, name, body)
+}
 
 /// A fake browser in a temporary folder: `sh` running `body`.
 fn fake(dir: &Path, name: &str, body: &str) -> PathBuf {
@@ -148,8 +168,7 @@ fn a_browser_that_does_not_answer_is_skipped() {
     let within = Duration::from_secs(1);
     let (cache, profile) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (cache, profile) = (cache.path(), profile.path());
-    let first = peek::compose::launch_first(&candidates, cache, profile, main.poster(), within, &mut |l| log.push(l));
-    let (mut started, chosen) = first.expect("the working one starts");
+    let (mut started, chosen) = first(&candidates, cache, profile, &main, within, &mut log).expect("the working one");
     common::kill_on_timeout(started.child.id());
     assert_eq!(chosen, working);
     assert_eq!(log.len(), 2, "{log:?}");
@@ -160,7 +179,7 @@ fn a_browser_that_does_not_answer_is_skipped() {
     // none starts: none is chosen, each logged
     let mut log = Vec::new();
     let silent_only = [(silent, Source::Path)];
-    let none = peek::compose::launch_first(&silent_only, cache, profile, main.poster(), within, &mut |l| log.push(l));
+    let none = first(&silent_only, cache, profile, &main, within, &mut log);
     assert!(none.is_none());
     assert_eq!(log.len(), 1);
 }
@@ -179,9 +198,7 @@ fn a_silent_browser_is_remembered() {
     let candidates = [(silent.clone(), Source::Path), (working.clone(), Source::Path)];
     let start = |log: &mut Vec<String>| {
         let t0 = std::time::Instant::now();
-        let mut record = |l| log.push(l);
-        let first = peek::compose::launch_first(&candidates, &cache, &profile, main.poster(), within, &mut record);
-        let (mut started, chosen) = first.expect("the working one starts");
+        let (mut started, chosen) = first(&candidates, &cache, &profile, &main, within, log).expect("the working one");
         let _ = started.child.kill();
         let _ = started.child.wait();
         assert_eq!(chosen, working);
@@ -203,8 +220,7 @@ fn a_silent_browser_is_remembered() {
     let named = fake(dir.path(), "named", "exec sleep 60\n");
     let mut log = Vec::new();
     let candidates = [(named.clone(), Source::PeekChrome), (working.clone(), Source::Path)];
-    let first = peek::compose::launch_first(&candidates, &cache, &profile, main.poster(), within, &mut |l| log.push(l));
-    let (mut started, _) = first.expect("the working one starts");
+    let (mut started, _) = first(&candidates, &cache, &profile, &main, within, &mut log).expect("the working one");
     let _ = started.child.kill();
     let _ = started.child.wait();
     assert!(!skipped(&cache).iter().any(|s| s.path == named));
@@ -243,6 +259,35 @@ fn when_no_browser_answers_the_shell_is_downloaded() {
         panic!("a failing cached shell started")
     };
     assert!(e.to_string().contains("did not start"), "{e}");
+}
+
+fn a_broken_newest_cached_shell_falls_back() {
+    // the newest cached version does not start (it exits): the older one that runs is used, and nothing downloads
+    use peek::cdp::chrome::{candidates, LocateEnv, Source};
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    let shell = |version: &str, body: &str| {
+        let folder = cache.join(version).join(format!("chrome-headless-shell-{}", peek::cdp::chrome::platform()));
+        fake_in(&folder, "chrome-headless-shell", body)
+    };
+    shell("2.0.0.2", "exit 1\n");
+    let older = shell("2.0.0.1", ANSWER);
+    let env = LocateEnv { peek_chrome: None, path: vec![], cache: cache.clone() };
+    let found = candidates(&env);
+    assert_eq!(found.iter().filter(|(_, s)| *s == Source::Cache).count(), 2, "{found:?}");
+    let profile = dir.path().join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let main = ChannelLoop::new();
+    let (unused_feed, within) = ("http://127.0.0.1:9/feed.json", Duration::from_secs(3));
+    let mut log = Vec::new();
+    let mut record = |l| log.push(l);
+    let poster = main.poster();
+    let got = peek::compose::start_chrome_from(&found, &cache, unused_feed, &profile, poster, within, &mut record);
+    let mut started = got.expect("the older shell starts");
+    common::kill_on_timeout(started.launched.child.id());
+    assert_eq!(started.chrome, older);
+    let _ = started.launched.child.kill();
+    let _ = started.launched.child.wait();
 }
 
 fn launch_refuses_another_thread() {

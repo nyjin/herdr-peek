@@ -114,7 +114,8 @@ pub enum Progress {
 }
 
 /// Every Chrome the locator finds, in the spec's order: `$PEEK_CHROME` (when set, whether or not it is there: a
-/// launch that fails says so), the `NAMES` on `PATH` (by name, then by folder), the newest cached version.
+/// launch that fails says so), the `NAMES` on `PATH` (by name, then by folder), then the cached versions, newest
+/// first.
 pub fn candidates(env: &LocateEnv) -> Vec<(PathBuf, Source)> {
     let mut out: Vec<(PathBuf, Source)> = Vec::new();
     if let Some(p) = env.peek_chrome.as_ref().filter(|p| !p.as_os_str().is_empty()) {
@@ -128,9 +129,8 @@ pub fn candidates(env: &LocateEnv) -> Vec<(PathBuf, Source)> {
             }
         }
     }
-    if let Some((_, exe)) = newest(&env.cache) {
-        out.push((exe, Source::Cache));
-    }
+    // every cached version, newest first: one that does not run falls back to an older one
+    out.extend(versions(&env.cache).into_iter().map(|(_, exe)| (exe, Source::Cache)));
     out
 }
 
@@ -219,7 +219,8 @@ pub fn ensure(cache: &Path, feed_url: &str, on_progress: &mut dyn FnMut(Progress
         return Ok(exe);
     }
     let (version, url) = stable(feed_url)?;
-    install(cache, &version, &url, on_progress)
+    // the first shell is kept even when it lacks libraries: installing them is then enough
+    install(cache, &version, &url, on_progress, true)
 }
 
 /// The background check: when the feed's Stable is newer than the newest cached version, download it beside the old
@@ -237,7 +238,8 @@ pub fn check_for_update(cache: &Path, feed_url: &str) -> io::Result<Option<Strin
     if newest(cache).is_some_and(|(have, _)| !newer(&version, &have)) {
         return Ok(None);
     }
-    install(cache, &version, &url, &mut |_| {})?;
+    // an update that cannot start is not kept: it would be the newest, ahead of the version that runs
+    install(cache, &version, &url, &mut |_| {}, false)?;
     prune(cache);
     Ok(Some(version))
 }
@@ -327,7 +329,15 @@ fn http(e: ureq::Error) -> io::Error {
 
 /// Download `url` as `version`, unpack it, check it runs, and move it into place; the temporary folder goes whatever
 /// happens. The caller holds the lock.
-fn install(cache: &Path, version: &str, url: &str, on_progress: &mut dyn FnMut(Progress)) -> io::Result<PathBuf> {
+/// `keep_missing`: keep a shell that does not run for want of libraries in place (the error still says so), as the
+/// first download does.
+fn install(
+    cache: &Path,
+    version: &str,
+    url: &str,
+    on_progress: &mut dyn FnMut(Progress),
+    keep_missing: bool,
+) -> io::Result<PathBuf> {
     // what an interrupted download left (a viewer closed meanwhile): nobody else downloads while the lock is held
     for entry in fs::read_dir(cache)?.filter_map(|e| e.ok()) {
         if entry.file_name().to_string_lossy().starts_with(".download-") {
@@ -336,7 +346,7 @@ fn install(cache: &Path, version: &str, url: &str, on_progress: &mut dyn FnMut(P
     }
     let tmp = cache.join(format!(".download-{version}-{}", std::process::id()));
     fs::create_dir_all(&tmp)?;
-    let result = install_in(&tmp, cache, version, url, on_progress);
+    let result = install_in(&tmp, cache, version, url, on_progress, keep_missing);
     let _ = fs::remove_dir_all(&tmp);
     let exe = result?;
     on_progress(Progress::Done(exe.clone()));
@@ -349,6 +359,7 @@ fn install_in(
     version: &str,
     url: &str,
     on_progress: &mut dyn FnMut(Progress),
+    keep_missing: bool,
 ) -> io::Result<PathBuf> {
     let response = agent(url).get(url).call().map_err(http)?;
     let bytes = response.header("Content-Length").and_then(|n| n.parse::<u64>().ok());
@@ -387,6 +398,9 @@ fn install_in(
     if !out.status.success() && missing.is_empty() {
         return Err(io::Error::other(format!("the downloaded {SHELL} --version failed: {}", out.status)));
     }
+    if !missing.is_empty() && !keep_missing {
+        return Err(io::Error::other(MissingLibraries(missing)));
+    }
     let target = cache.join(version);
     let _ = fs::remove_dir_all(&target);
     fs::rename(&unpacked, &target)?;
@@ -407,13 +421,23 @@ pub fn missing_libraries(ldd_output: &str) -> Vec<String> {
 }
 
 /// A browser that did not start or answer, remembered (`<cache>/skip.json`) so later starts skip it at once: with its
-/// modification time then, so an update (a new time) clears it, and why.
+/// modification time then, so an update (a new time) clears it, when it was recorded, so it ends after
+/// `SKIP_FOR` (a browser slow once, on a loaded machine, is tried again), and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skip {
     pub path: PathBuf,
     /// Nanoseconds since the epoch.
     pub modified: u64,
+    /// Seconds since the epoch.
+    pub at: u64,
     pub reason: String,
+}
+
+/// How long a remembered skip lasts.
+pub const SKIP_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn skip_file(cache: &Path) -> PathBuf {
@@ -428,7 +452,8 @@ pub fn skipped(cache: &Path) -> Vec<Skip> {
         .iter()
         .filter_map(|v| {
             let path = PathBuf::from(v["path"].as_str()?);
-            Some(Skip { path, modified: v["modified"].as_u64()?, reason: v["reason"].as_str()?.to_string() })
+            let (modified, at) = (v["modified"].as_u64()?, v["at"].as_u64()?);
+            Some(Skip { path, modified, at, reason: v["reason"].as_str()?.to_string() })
         })
         .collect()
 }
@@ -436,9 +461,15 @@ pub fn skipped(cache: &Path) -> Vec<Skip> {
 fn save_skips(cache: &Path, skips: &[Skip]) {
     let items: Vec<Value> = skips
         .iter()
-        .map(|s| serde_json::json!({"path": s.path.to_string_lossy(), "modified": s.modified, "reason": s.reason}))
+        .map(|s| {
+            let path = s.path.to_string_lossy();
+            serde_json::json!({"path": path, "modified": s.modified, "at": s.at, "reason": s.reason})
+        })
         .collect();
-    let tmp = cache.join(format!(".skip-{}.json", std::process::id()));
+    // a name of its own per write: two threads of one process may write at once
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = cache.join(format!(".skip-{}-{n}.json", std::process::id()));
     let written = fs::create_dir_all(cache).and_then(|()| fs::write(&tmp, Value::Array(items).to_string()));
     if written.is_ok() {
         let _ = fs::rename(&tmp, skip_file(cache));
@@ -451,22 +482,32 @@ fn modified(path: &Path) -> Option<u64> {
     time.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos() as u64)
 }
 
-/// The remembered skip of `path` while it is unchanged; a record of a browser changed (or gone) since is dropped.
+/// The remembered skip of `path` while it is unchanged and not older than `SKIP_FOR`; a record of a browser changed
+/// (or gone) since, or an expired one, is dropped.
 pub fn remembered_skip(cache: &Path, path: &Path) -> Option<Skip> {
     let mut skips = skipped(cache);
-    let at = skips.iter().position(|s| s.path == path)?;
-    if modified(path) == Some(skips[at].modified) {
-        return Some(skips[at].clone());
+    let i = skips.iter().position(|s| s.path == path)?;
+    let fresh = now_secs().saturating_sub(skips[i].at) < SKIP_FOR.as_secs();
+    if fresh && modified(path) == Some(skips[i].modified) {
+        return Some(skips[i].clone());
     }
-    skips.remove(at);
+    skips.remove(i);
     save_skips(cache, &skips);
     None
+}
+
+/// Forget the skip of `path` (it answered).
+pub fn forget_skip(cache: &Path, path: &Path) {
+    let skips = skipped(cache);
+    if skips.iter().any(|s| s.path == path) {
+        save_skips(cache, &skips.into_iter().filter(|s| s.path != path).collect::<Vec<_>>());
+    }
 }
 
 /// Remember that `path` did not start or answer, and why.
 pub fn remember_skip(cache: &Path, path: &Path, reason: &str) {
     let Some(modified) = modified(path) else { return };
     let mut skips: Vec<Skip> = skipped(cache).into_iter().filter(|s| s.path != path).collect();
-    skips.push(Skip { path: path.to_path_buf(), modified, reason: reason.to_string() });
+    skips.push(Skip { path: path.to_path_buf(), modified, at: now_secs(), reason: reason.to_string() });
     save_skips(cache, &skips);
 }
