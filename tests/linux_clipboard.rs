@@ -68,32 +68,32 @@ fn change_id_grows_only_on_a_different_text() {
     let fake = Fake::default();
     let clip = clipboard(&fake, &mark_in(&dir));
 
-    let start = clip.change_id();
-    assert_eq!(clip.change_id(), start, "nothing written, nothing changed");
+    let start = clip.change_id().unwrap();
+    assert_eq!(clip.change_id().unwrap(), start, "nothing written, nothing changed");
 
     fake.put(Held::Text("a.md".into()));
-    let first = clip.change_id();
+    let first = clip.change_id().unwrap();
     assert!(first > start, "a new text is a change");
-    assert_eq!(clip.change_id(), first, "the same text read again is no change");
+    assert_eq!(clip.change_id().unwrap(), first, "the same text read again is no change");
 
     fake.put(Held::Text("a.md".into()));
-    assert_eq!(clip.change_id(), first, "the same text written again is no change");
+    assert_eq!(clip.change_id().unwrap(), first, "the same text written again is no change");
 
     fake.put(Held::Text("b.md".into()));
-    let second = clip.change_id();
+    let second = clip.change_id().unwrap();
     assert!(second > first, "a different text is a change");
 
     // A read with no text may be one that failed while the clipboard changed hands: it changes nothing, or an
     // unchanged text around it would count twice.
     fake.put(Held::Png(vec![1, 2, 3]));
-    assert_eq!(clip.change_id(), second, "no text read is no change");
+    assert_eq!(clip.change_id().unwrap(), second, "no text read is no change");
     fake.put(Held::Empty);
-    assert_eq!(clip.change_id(), second, "no text read is no change");
+    assert_eq!(clip.change_id().unwrap(), second, "no text read is no change");
 
     fake.put(Held::Text("b.md".into()));
-    assert_eq!(clip.change_id(), second, "the text read before the textless reads is no change");
+    assert_eq!(clip.change_id().unwrap(), second, "the text read before the textless reads is no change");
     fake.put(Held::Text("c.md".into()));
-    assert!(clip.change_id() > second, "a different text after textless reads is a change");
+    assert!(clip.change_id().unwrap() > second, "a different text after textless reads is a change");
 }
 
 #[test]
@@ -105,24 +105,24 @@ fn own_copy_is_recognised_across_instances() {
     let watcher = clipboard(&fake, &mark);
 
     // Each look starts with `change_id`, as the watcher's tick does (`cli::watch::selected_text`).
-    watcher.change_id();
+    watcher.change_id().unwrap();
     assert!(!watcher.is_peek_copy(), "no mark file yet");
     fake.put(Held::Text("notes/plan.md".into()));
-    watcher.change_id();
+    watcher.change_id().unwrap();
     assert!(!watcher.is_peek_copy(), "a text peek never copied, and no mark file");
 
     CopyHandler::<str>::copy(&viewer, "selected words").unwrap();
     assert_eq!(fake.held(), Held::Text("selected words".into()));
-    watcher.change_id();
+    watcher.change_id().unwrap();
     assert_eq!(watcher.text().as_deref(), Some("selected words"));
     assert!(watcher.is_peek_copy(), "the viewer's copy, seen by the watcher");
 
     fake.put(Held::Text("selected words, edited".into()));
-    watcher.change_id();
+    watcher.change_id().unwrap();
     assert!(!watcher.is_peek_copy(), "another program's text");
 
     fake.put(Held::Empty);
-    watcher.change_id();
+    watcher.change_id().unwrap();
     assert!(!watcher.is_peek_copy(), "an empty clipboard");
 }
 
@@ -135,7 +135,7 @@ fn a_look_reads_the_clipboard_once() {
     let watcher = clipboard(&fake, &mark);
 
     CopyHandler::<str>::copy(&viewer, "peek's words").unwrap();
-    watcher.change_id();
+    watcher.change_id().unwrap();
     let reads = fake.reads();
     // Another program copies between the tick's calls: the tick still answers from the one read `change_id` made,
     // so `is_peek_copy` and `text` agree about which text they judge.
@@ -144,11 +144,11 @@ fn a_look_reads_the_clipboard_once() {
     assert_eq!(watcher.text().as_deref(), Some("peek's words"));
     assert_eq!(fake.reads(), reads, "text and is_peek_copy read nothing");
 
-    let before = watcher.change_id();
+    let before = watcher.change_id().unwrap();
     assert_eq!(watcher.text().as_deref(), Some("their words"), "the next look sees the change");
     assert!(!watcher.is_peek_copy());
     fake.put(Held::Png(vec![1]));
-    assert_eq!(watcher.change_id(), before);
+    assert_eq!(watcher.change_id().unwrap(), before);
     assert_eq!(watcher.text(), None, "an image has no text, though it is no change");
 }
 

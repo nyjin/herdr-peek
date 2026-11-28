@@ -6,6 +6,7 @@
 # - $FAKE_DIR/seq: the sequence number, raised by SET and SETPNG. $FAKE_DIR/text: the text, as base64.
 #   $FAKE_DIR/png: the last SETPNG path.
 # - $FAKE_EXIT_AFTER=n: an instance exits after its n-th reply. $FAKE_SILENT=1: it reads one request and never answers.
+#   $FAKE_DIE=1: it exits at every request without answering.
 # - $FAKE_DARK and $FAKE_DBLCLICK: the answers to DARK and DBLCLICK; unset, they answer ERR.
 #
 # Replies end in CR LF, as `powershell.exe`'s do.
@@ -24,6 +25,9 @@ bump() {
 
 while IFS= read -r line; do
     echo "$line" >>"$dir/asked"
+    if [ -n "$FAKE_DIE" ]; then
+        exit 1
+    fi
     if [ -n "$FAKE_SILENT" ]; then
         exec sleep 1000
     fi

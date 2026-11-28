@@ -52,14 +52,24 @@ fn lf(text: &str) -> String {
 }
 
 impl ClipboardWatcher for WinClipboard {
-    /// Windows' clipboard sequence number; the last one seen when the host cannot be asked.
-    fn change_id(&self) -> u64 {
-        let seq = self.call("SEQ").ok().and_then(|v| v.parse::<u64>().ok());
+    /// Windows' clipboard sequence number; the last one seen when a request failed but the host will start again,
+    /// and `Err` once it has stopped (`Host::stopped`).
+    fn change_id(&self) -> Result<u64, String> {
+        let (seq, stopped) = {
+            let mut host = self.host.lock().unwrap_or_else(|e| e.into_inner());
+            let seq = host.call("SEQ");
+            (seq, host.stopped())
+        };
+        let seq = match seq {
+            Ok(v) => v.trim().parse::<u64>().ok(),
+            Err(why) if stopped => return Err(format!("the PowerShell host has stopped: {why}")),
+            Err(_) => None,
+        };
         let mut look = self.look();
         if let Some(seq) = seq.filter(|s| *s != look.seq) {
             *look = Look { seq, text: None };
         }
-        look.seq
+        Ok(look.seq)
     }
 
     /// The text for the sequence number `change_id` saw, read once.

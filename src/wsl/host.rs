@@ -137,6 +137,11 @@ impl Host {
         reply
     }
 
+    /// The host has ended and will not start again: every request is an error (see the module).
+    pub fn stopped(&self) -> bool {
+        self.running.is_none() && !self.may_restart
+    }
+
     /// `request`, with the reply read: `OK value` gives the value (empty for a bare `OK`), `ERR` its message.
     pub fn call(&mut self, line: &str) -> Result<String, String> {
         let reply = self.request(line).map_err(|e| e.to_string())?;

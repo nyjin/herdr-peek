@@ -27,36 +27,38 @@ const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// Failed socket checks in a row before the watcher decides the server is gone.
 const MISSES: u32 = 2;
 
-/// Tells a clipboard change from the previous look; what was there when it started does not count.
+/// Tells a clipboard change from the previous look; what was there when it started does not count. `Err`: the
+/// clipboard can no longer be seen (`ClipboardWatcher::change_id`).
 pub struct Poll {
     last: u64,
 }
 
 impl Poll {
-    pub fn new(clip: &dyn ClipboardWatcher) -> Self {
-        Poll { last: clip.change_id() }
+    pub fn new(clip: &dyn ClipboardWatcher) -> Result<Self, String> {
+        Ok(Poll { last: clip.change_id()? })
     }
 
-    pub fn changed(&mut self, clip: &dyn ClipboardWatcher) -> bool {
-        let now = clip.change_id();
+    pub fn changed(&mut self, clip: &dyn ClipboardWatcher) -> Result<bool, String> {
+        let now = clip.change_id()?;
         let changed = now != self.last;
         self.last = now;
-        changed
+        Ok(changed)
     }
 }
 
 /// The text to look for a path in, once per clipboard change: always looks at the change id (so a change is used up
 /// even when nothing reads it), then reads the text only when something changed, `enabled` is on and the change is
-/// not peek's own copy.
-pub fn selected_text(poll: &mut Poll, clip: &dyn ClipboardWatcher, enabled: bool) -> Option<String> {
-    if !poll.changed(clip) || !enabled || clip.is_peek_copy() {
-        return None;
+/// not peek's own copy. `Err`: the clipboard can no longer be seen.
+pub fn selected_text(poll: &mut Poll, clip: &dyn ClipboardWatcher, enabled: bool) -> Result<Option<String>, String> {
+    if !poll.changed(clip)? || !enabled || clip.is_peek_copy() {
+        return Ok(None);
     }
-    clip.text()
+    Ok(clip.text())
 }
 
 /// Runs until the herdr server behind `$HERDR_SOCKET_PATH` goes away, handing each selection to `on_select`, which
-/// returns what it opened. Returns at once when another watcher holds this server's lock.
+/// returns what it opened. Returns at once when another watcher holds this server's lock, and, saying why in the log,
+/// when the clipboard can no longer be seen.
 pub fn run(
     clip: &dyn ClipboardWatcher,
     mut on_select: impl FnMut(&str) -> io::Result<Option<String>>,
@@ -74,12 +76,25 @@ pub fn run(
         .ok()
         .and_then(|ms| ms.parse().ok())
         .map_or(CHECK_EVERY, Duration::from_millis);
-    let mut poll = Poll::new(clip);
+    let mut poll = match Poll::new(clip) {
+        Ok(poll) => poll,
+        Err(why) => {
+            log.unseen(&why);
+            return Ok(());
+        }
+    };
     let mut misses = 0;
     let mut next_check = Instant::now() + every;
     loop {
         thread::sleep(TICK);
-        if let Some(text) = selected_text(&mut poll, clip, state::select_enabled()) {
+        let selected = match selected_text(&mut poll, clip, state::select_enabled()) {
+            Ok(selected) => selected,
+            Err(why) => {
+                log.unseen(&why);
+                return Ok(());
+            }
+        };
+        if let Some(text) = selected {
             let seen = Instant::now();
             match on_select(&text) {
                 Ok(Some(opened)) => log.line(&format!("opened {opened} ({} ms)", seen.elapsed().as_millis())),
@@ -152,6 +167,11 @@ struct Log(Option<File>);
 impl Log {
     fn open() -> Self {
         Log(File::create(state::state_dir().join("watch.log")).ok())
+    }
+
+    /// The clipboard can no longer be seen, and the watcher leaves.
+    fn unseen(&mut self, why: &str) {
+        self.line(&format!("clipboard unavailable: {why}; exiting"));
     }
 
     fn line(&mut self, text: &str) {

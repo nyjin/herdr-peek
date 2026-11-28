@@ -59,7 +59,7 @@ fn text_with_newlines_and_korean_survives_base64() {
     CopyHandler::<str>::copy(&clip, text).unwrap();
     let sent = lines(dir.path(), "asked").pop().unwrap();
     assert!(sent.starts_with("SET ") && !sent[4..].contains(' '), "one line, base64: {sent:?}");
-    clip.change_id();
+    clip.change_id().unwrap();
     assert_eq!(clip.text().as_deref(), Some(text));
 }
 
@@ -105,11 +105,26 @@ fn seq_is_the_change_id() {
     let dir = tempfile::tempdir().unwrap();
     let host = host(dir.path(), &[]);
     let clip = WinClipboard::new(host.clone(), dir.path().join("copy-mark"));
-    assert_eq!(clip.change_id(), 0);
+    assert_eq!(clip.change_id().unwrap(), 0);
     host.lock().unwrap().request(&format!("SET {}", b64("x"))).unwrap();
     host.lock().unwrap().request(&format!("SET {}", b64("x"))).unwrap();
-    assert_eq!(clip.change_id(), 2, "Windows counts every write, the same text too");
+    assert_eq!(clip.change_id().unwrap(), 2, "Windows counts every write, the same text too");
     assert!(lines(dir.path(), "asked").iter().all(|l| l != "GET"), "the change id reads no text");
+}
+
+#[test]
+fn a_stopped_host_is_an_error_from_change_id() {
+    let dir = tempfile::tempdir().unwrap();
+    // A host that dies at every request: its exit is restarted once, the new one dies too, so it has stopped.
+    let clip = WinClipboard::new(host(dir.path(), &[("FAKE_DIE", "1")]), dir.path().join("copy-mark"));
+    let err = clip.change_id().unwrap_err();
+    assert!(err.contains("PowerShell host"), "{err}");
+    assert!(clip.change_id().is_err(), "and stays an error");
+
+    // One exit is restarted, so the watcher sees no error: the host still answers.
+    let restarted = WinClipboard::new(host(dir.path(), &[("FAKE_EXIT_AFTER", "1")]), dir.path().join("copy-mark"));
+    assert_eq!(restarted.change_id(), Ok(0));
+    assert_eq!(restarted.change_id(), Ok(0), "answered by the restarted host");
 }
 
 #[test]
@@ -118,12 +133,12 @@ fn a_look_reads_the_text_once() {
     let host = host(dir.path(), &[]);
     let clip = WinClipboard::new(host.clone(), dir.path().join("copy-mark"));
     host.lock().unwrap().request(&format!("SET {}", b64("notes.md"))).unwrap();
-    clip.change_id();
+    clip.change_id().unwrap();
     assert!(!clip.is_peek_copy());
     assert_eq!(clip.text().as_deref(), Some("notes.md"));
     assert_eq!(lines(dir.path(), "asked").iter().filter(|l| *l == "GET").count(), 1, "one GET for one SEQ");
     host.lock().unwrap().request(&format!("SET {}", b64("other.md"))).unwrap();
-    clip.change_id();
+    clip.change_id().unwrap();
     assert_eq!(clip.text().as_deref(), Some("other.md"), "a new sequence number reads the text again");
 }
 
@@ -134,21 +149,21 @@ fn own_copy_is_recognised_across_instances_with_windows_line_ends() {
     let viewer = WinClipboard::new(host(dir.path(), &[]), mark.clone());
     let watcher = WinClipboard::new(host(dir.path(), &[]), mark);
 
-    watcher.change_id();
+    watcher.change_id().unwrap();
     assert!(!watcher.is_peek_copy(), "no mark yet");
     CopyHandler::<str>::copy(&viewer, "line one\nline two").unwrap();
-    watcher.change_id();
+    watcher.change_id().unwrap();
     assert!(watcher.is_peek_copy(), "the viewer's copy, seen by the watcher");
 
     // Windows hands the same text back with CR LF line ends.
     std::fs::write(dir.path().join("text"), b64("line one\r\nline two")).unwrap();
     std::fs::write(dir.path().join("seq"), "7\n").unwrap();
-    watcher.change_id();
+    watcher.change_id().unwrap();
     assert!(watcher.is_peek_copy(), "the same copy with Windows line ends");
 
     std::fs::write(dir.path().join("text"), b64("line one\r\nline 2")).unwrap();
     std::fs::write(dir.path().join("seq"), "8\n").unwrap();
-    watcher.change_id();
+    watcher.change_id().unwrap();
     assert!(!watcher.is_peek_copy(), "another program's text");
 }
 

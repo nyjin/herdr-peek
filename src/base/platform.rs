@@ -146,8 +146,10 @@ pub trait ImageTransport {
 /// The system clipboard as the select-to-open watcher sees it.
 pub trait ClipboardWatcher {
     /// A number that changes with every write to the clipboard. Cheap, and reads no contents where the system has a
-    /// counter (macOS, Windows); an adapter without one derives it by comparing the text.
-    fn change_id(&self) -> u64;
+    /// counter (macOS, Windows); an adapter without one derives it by comparing the text. `Err` says why the
+    /// clipboard can no longer be seen at all (WSL's PowerShell host has stopped), and the watcher stops on it; a
+    /// look that merely failed is no error.
+    fn change_id(&self) -> Result<u64, String>;
     /// The clipboard's text, read only when the feature wants it. An adapter that reads the text for `change_id`
     /// answers with that read, as it does `is_peek_copy`, so one look sees one clipboard.
     fn text(&self) -> Option<String>;

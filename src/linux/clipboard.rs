@@ -49,8 +49,8 @@ impl ClipboardWatcher for DesktopClipboard {
     /// Grows by one each time the text read differs from the last text read. A read with no text (an image, an empty
     /// clipboard, or a read that failed while the clipboard changed hands) changes nothing: counted, a failed read
     /// amid an unchanged text would count twice and open that text again. So the same text copied again after an
-    /// image is no change.
-    fn change_id(&self) -> u64 {
+    /// image is no change. Never `Err`: a read that failed is a look with no text.
+    fn change_id(&self) -> Result<u64, String> {
         let read = self.backend.get_text();
         let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
         if read.is_some() && read != seen.counted {
@@ -58,7 +58,7 @@ impl ClipboardWatcher for DesktopClipboard {
             seen.id += 1;
         }
         seen.read = read;
-        seen.id
+        Ok(seen.id)
     }
 
     /// The text `change_id` read last.

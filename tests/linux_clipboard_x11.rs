@@ -109,7 +109,7 @@ fn x11_round_trip_text_and_png() {
     // Each look starts with `change_id`, as the watcher's tick does: `text` and `is_peek_copy` answer from its read.
     CopyHandler::<str>::copy(&clip, text).unwrap();
     assert_eq!(String::from_utf8(xclip_out("UTF8_STRING")).unwrap(), text);
-    let after_copy = clip.change_id();
+    let after_copy = clip.change_id().unwrap();
     assert!(clip.is_peek_copy());
 
     // Another program's text, read by peek.
@@ -117,11 +117,11 @@ fn x11_round_trip_text_and_png() {
     std::fs::write(&theirs, "src/main.rs").unwrap();
     xclip_in(&theirs);
     let read = || {
-        clip.change_id();
+        clip.change_id().unwrap();
         clip.text().as_deref() == Some("src/main.rs")
     };
     assert!(until(read), "xclip's text: {:?}", clip.text());
-    assert!(clip.change_id() > after_copy);
+    assert!(clip.change_id().unwrap() > after_copy);
     assert!(!clip.is_peek_copy());
 
     // peek's image, read back as a PNG with the same pixels.

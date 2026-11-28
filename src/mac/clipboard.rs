@@ -10,8 +10,8 @@ pub struct Pasteboard;
 
 impl ClipboardWatcher for Pasteboard {
     /// The pasteboard's change count.
-    fn change_id(&self) -> u64 {
-        autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount()) as u64
+    fn change_id(&self) -> Result<u64, String> {
+        Ok(autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount()) as u64)
     }
 
     fn text(&self) -> Option<String> {

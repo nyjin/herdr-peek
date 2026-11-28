@@ -181,12 +181,14 @@ struct FakeClipboard {
     text: RefCell<Option<String>>,
     reads: Cell<usize>,
     peek: Cell<bool>,
+    /// Why the clipboard can no longer be seen, once it cannot.
+    broken: RefCell<Option<String>>,
 }
 
 impl FakeClipboard {
     fn new(id: u64, text: &str) -> Self {
         let text = RefCell::new(Some(text.into()));
-        FakeClipboard { id: Cell::new(id), text, reads: Cell::new(0), peek: Cell::new(false) }
+        FakeClipboard { id: Cell::new(id), text, reads: Cell::new(0), peek: Cell::new(false), broken: RefCell::new(None) }
     }
 
     fn copy(&self, text: &str) {
@@ -203,8 +205,11 @@ impl FakeClipboard {
 }
 
 impl ClipboardWatcher for FakeClipboard {
-    fn change_id(&self) -> u64 {
-        self.id.get()
+    fn change_id(&self) -> Result<u64, String> {
+        match self.broken.borrow().clone() {
+            Some(why) => Err(why),
+            None => Ok(self.id.get()),
+        }
     }
 
     fn text(&self) -> Option<String> {
@@ -221,32 +226,32 @@ impl ClipboardWatcher for FakeClipboard {
 fn watch_poll_uses_change_id() {
     // the first id does not count
     let clip = FakeClipboard::new(u64::MAX, "copied before peek started");
-    let mut poll = Poll::new(&clip);
-    assert_eq!(selected_text(&mut poll, &clip, true), None);
+    let mut poll = Poll::new(&clip).unwrap();
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
     // a change of id is a change, whichever way it goes
     clip.id.set(3);
     *clip.text.borrow_mut() = Some("docs/a.md".into());
-    assert_eq!(selected_text(&mut poll, &clip, true), Some("docs/a.md".to_string()));
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(Some("docs/a.md".to_string())));
     assert_eq!(clip.reads.get(), 1);
     // peek's own copy yields no text, and reads none
     clip.copy_from_peek("docs/b.md");
-    assert_eq!(selected_text(&mut poll, &clip, true), None);
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
     assert_eq!(clip.reads.get(), 1);
     // a change while select to open is disabled reads no text
     clip.copy("docs/c.md");
-    assert_eq!(selected_text(&mut poll, &clip, false), None);
+    assert_eq!(selected_text(&mut poll, &clip, false), Ok(None));
     assert_eq!(clip.reads.get(), 1);
 }
 
 #[test]
 fn poll_ignores_what_was_there_and_reads_only_after_a_change() {
     let clip = FakeClipboard::new(7, "copied before peek started");
-    let mut poll = Poll::new(&clip);
-    assert!(!poll.changed(&clip));
-    assert!(!poll.changed(&clip));
+    let mut poll = Poll::new(&clip).unwrap();
+    assert!(!poll.changed(&clip).unwrap());
+    assert!(!poll.changed(&clip).unwrap());
     clip.copy("docs/a.md");
-    assert!(poll.changed(&clip));
-    assert!(!poll.changed(&clip));
+    assert!(poll.changed(&clip).unwrap());
+    assert!(!poll.changed(&clip).unwrap());
     // Polling looks at the count only; the text is read by the caller, once per change.
     assert_eq!(clip.reads.get(), 0);
 }
@@ -254,24 +259,38 @@ fn poll_ignores_what_was_there_and_reads_only_after_a_change() {
 #[test]
 fn peek_copies_do_not_open_files() {
     let clip = FakeClipboard::new(1, "before");
-    let mut poll = Poll::new(&clip);
+    let mut poll = Poll::new(&clip).unwrap();
     clip.copy_from_peek("docs/a.md");
-    assert_eq!(selected_text(&mut poll, &clip, true), None);
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
     assert_eq!(clip.reads.get(), 0);
     clip.copy("docs/a.md");
-    assert_eq!(selected_text(&mut poll, &clip, true), Some("docs/a.md".to_string()));
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(Some("docs/a.md".to_string())));
     // nothing changed since
-    assert_eq!(selected_text(&mut poll, &clip, true), None);
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
 }
 
 #[test]
 fn select_to_open_off_reads_nothing() {
     let clip = FakeClipboard::new(1, "before");
-    let mut poll = Poll::new(&clip);
+    let mut poll = Poll::new(&clip).unwrap();
     clip.copy("docs/a.md");
-    assert_eq!(selected_text(&mut poll, &clip, false), None);
+    assert_eq!(selected_text(&mut poll, &clip, false), Ok(None));
     assert_eq!(clip.reads.get(), 0);
     // the change was used up: turning select to open on does not bring it back
-    assert_eq!(selected_text(&mut poll, &clip, true), None);
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
     assert_eq!(clip.reads.get(), 0);
+}
+
+#[test]
+fn a_clipboard_that_cannot_be_seen_ends_the_poll() {
+    let clip = FakeClipboard::new(1, "before");
+    *clip.broken.borrow_mut() = Some("the host has stopped".into());
+    assert_eq!(Poll::new(&clip).err(), Some("the host has stopped".to_string()), "at the start");
+
+    *clip.broken.borrow_mut() = None;
+    let mut poll = Poll::new(&clip).unwrap();
+    clip.copy("docs/a.md");
+    *clip.broken.borrow_mut() = Some("the host has stopped".into());
+    assert_eq!(selected_text(&mut poll, &clip, true), Err("the host has stopped".to_string()), "on a tick");
+    assert_eq!(clip.reads.get(), 0, "nothing read from a broken clipboard");
 }
