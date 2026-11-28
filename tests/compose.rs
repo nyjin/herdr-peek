@@ -2,8 +2,8 @@
 //! trait gets and which are absent.
 use peek::base::access::{Access, Os};
 use peek::compose::{
-    choose, chrome_cache, claude_tmp_root, claude_tmpdir, missing_libraries_help_for, t64_names, Choice, ClipKind,
-    Engine, OpenerKind, SystemKind,
+    choose, chrome_cache, claude_tmp_root, claude_tmpdir, failure_text, missing_libraries_help_for, t64_names, Choice,
+    ClipKind, Engine, OpenerKind, SystemKind,
 };
 use std::path::{Path, PathBuf};
 
@@ -145,4 +145,19 @@ fn chrome_cache_follows_xdg_cache_home() {
     assert_eq!(chrome_cache(None, Path::new("/home/me")), PathBuf::from("/home/me/.cache/peek/chrome"));
     // empty is unset, as XDG says of every variable
     assert_eq!(chrome_cache(Some("".as_ref()), Path::new("/home/me")), PathBuf::from("/home/me/.cache/peek/chrome"));
+}
+
+#[test]
+fn the_failure_text_follows_where_the_error_came_from() {
+    use peek::cdp::chrome::{DidNotStart, MissingLibraries};
+    let libs = std::io::Error::other(MissingLibraries(vec!["libnss3.so".into()]));
+    assert!(failure_text(&libs).contains("libraries it needs are missing"), "{}", failure_text(&libs));
+    let start = std::io::Error::other(DidNotStart("/usr/bin/chromium: did not answer within 30s".into()));
+    let text = failure_text(&start);
+    assert!(text.starts_with("peek: Chrome did not start: /usr/bin/chromium"), "{text}");
+    let download = std::io::Error::other("status code 404");
+    assert!(failure_text(&download).starts_with("peek: the download failed: status code 404"));
+    for e in [&libs, &start, &download] {
+        assert!(failure_text(e).ends_with("Press any key to close.\n"), "{}", failure_text(e));
+    }
 }

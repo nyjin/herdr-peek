@@ -11,6 +11,7 @@ use peek::cdp::chrome::{
 };
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// A file of `tests/fixtures`.
 fn fixture(name: &str) -> String {
@@ -133,6 +134,62 @@ fn two_ensures_download_once() {
     let downloads = asked.lock().unwrap().iter().filter(|p| p.ends_with("shell.zip")).count();
     assert_eq!(downloads, 1, "{:?}", asked.lock().unwrap());
     assert_eq!(names(&cache), [".lock", "2.0.0.1"]);
+}
+
+#[test]
+fn a_viewer_waiting_on_another_download_says_so() {
+    // the cache's lock is held (another viewer downloading): `ensure` says it waits, then goes on once it is free
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("chrome");
+    std::fs::create_dir_all(&cache).unwrap();
+    let other = std::fs::File::create(cache.join(".lock")).unwrap();
+    other.lock().unwrap();
+    let (feed_url, _) = server("2.0.0.2", answering_zip("2.0.0.2"), false);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let c = cache.clone();
+    let waiter = std::thread::spawn(move || ensure(&c, &feed_url, &mut |p| tx.send(p).unwrap()).unwrap());
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Progress::Waiting);
+    drop(other);
+    waiter.join().unwrap();
+    assert!(matches!(rx.recv().unwrap(), Progress::Found { .. }));
+}
+
+#[test]
+fn the_download_must_be_https() {
+    // a feed naming a plain-HTTP download elsewhere than this machine is refused before any connection
+    let feed = serde_json::json!({"channels": {"Stable": {"version": "6.0.0.1", "downloads": {
+        "chrome-headless-shell": [{"platform": platform(), "url": "http://downloads.example/shell.zip"}]
+    }}}});
+    let body = feed.to_string().into_bytes();
+    let (bound, asked) = common::serve(move |_| Reply::Body(body.clone()));
+    let tmp = tempfile::tempdir().unwrap();
+    let feed_url = format!("http://127.0.0.1:{bound}/feed.json");
+    let e = ensure(&tmp.path().join("chrome"), &feed_url, &mut |_| {}).unwrap_err();
+    assert!(e.to_string().contains("https"), "{e}");
+    assert_eq!(asked.lock().unwrap().len(), 1, "only the feed");
+}
+
+#[test]
+fn peek_chrome_probes_what_it_names() {
+    // `peek chrome`: the first browser on PATH hangs and is skipped with its reason; the next answers and is named;
+    // a second run skips the first at once, as remembered
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    let answer = "head -c 1 <&3 >/dev/null\nprintf '{\"id\":0,\"result\":{}}\\000' >&4\nexec sleep 60\n";
+    let silent = exe(&bin, "google-chrome", "exec sleep 60\n");
+    let working = exe(&bin, "chromium", answer);
+    let run = || {
+        let mut cmd = common::peek_command();
+        cmd.arg("chrome").env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("XDG_CACHE_HOME", tmp.path());
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    };
+    let first = run();
+    assert!(first.contains(&format!("skipped {}", silent.display())) && first.contains("did not answer"), "{first}");
+    assert!(first.contains(&format!("{} (from PATH)", working.display())), "{first}");
+    let second = run();
+    assert!(second.contains(&format!("skipped {}", silent.display())) && second.contains("remembered"), "{second}");
 }
 
 #[test]

@@ -26,6 +26,7 @@ fn main() {
         ("a_start_that_never_answers_times_out", a_start_that_never_answers_times_out),
         ("a_view_on_a_browser_that_went_fails_its_loads", a_view_on_a_browser_that_went_fails_its_loads),
         ("a_browser_that_does_not_answer_is_skipped", a_browser_that_does_not_answer_is_skipped),
+        ("a_silent_browser_is_remembered", a_silent_browser_is_remembered),
         ("when_no_browser_answers_the_shell_is_downloaded", when_no_browser_answers_the_shell_is_downloaded),
     ];
     if cfg!(target_os = "linux") {
@@ -136,17 +137,18 @@ fn a_view_on_a_browser_that_went_fails_its_loads() {
 fn a_browser_that_does_not_answer_is_skipped() {
     // a found browser that hangs (Brave 158 on a Mac did) must not stop the viewer: the next one is started, and
     // the skip is logged with its reason
+    use peek::cdp::chrome::Source;
     let dir = tempfile::tempdir().unwrap();
     let silent = fake(dir.path(), "silent", "exec sleep 60\n");
     let broken = dir.path().join("missing");
     let working = fake(dir.path(), "working", ANSWER);
     let main = ChannelLoop::new();
     let mut log = Vec::new();
-    let candidates = [silent.clone(), broken.clone(), working.clone()];
+    let candidates = [(silent.clone(), Source::Path), (broken.clone(), Source::Path), (working.clone(), Source::Path)];
     let within = Duration::from_secs(1);
-    let profile = tempfile::tempdir().unwrap();
-    let profile = profile.path();
-    let first = peek::compose::launch_first(&candidates, profile, main.poster(), within, &mut |l| log.push(l));
+    let (cache, profile) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (cache, profile) = (cache.path(), profile.path());
+    let first = peek::compose::launch_first(&candidates, cache, profile, main.poster(), within, &mut |l| log.push(l));
     let (mut started, chosen) = first.expect("the working one starts");
     common::kill_on_timeout(started.child.id());
     assert_eq!(chosen, working);
@@ -157,9 +159,55 @@ fn a_browser_that_does_not_answer_is_skipped() {
     let _ = started.child.wait();
     // none starts: none is chosen, each logged
     let mut log = Vec::new();
-    let none = peek::compose::launch_first(&[silent], profile, main.poster(), within, &mut |l| log.push(l));
+    let silent_only = [(silent, Source::Path)];
+    let none = peek::compose::launch_first(&silent_only, cache, profile, main.poster(), within, &mut |l| log.push(l));
     assert!(none.is_none());
     assert_eq!(log.len(), 1);
+}
+
+fn a_silent_browser_is_remembered() {
+    // a browser that did not answer is skipped at once on later starts, until it changes (an update); one named by
+    // PEEK_CHROME is always tried
+    use peek::cdp::chrome::{skipped, Source};
+    let dir = tempfile::tempdir().unwrap();
+    let silent = fake(dir.path(), "silent", "exec sleep 60\n");
+    let working = fake(dir.path(), "working", ANSWER);
+    let (cache, profile) = (dir.path().join("cache"), dir.path().join("profile"));
+    std::fs::create_dir_all(&profile).unwrap();
+    let main = ChannelLoop::new();
+    let within = Duration::from_secs(3);
+    let candidates = [(silent.clone(), Source::Path), (working.clone(), Source::Path)];
+    let start = |log: &mut Vec<String>| {
+        let t0 = std::time::Instant::now();
+        let mut record = |l| log.push(l);
+        let first = peek::compose::launch_first(&candidates, &cache, &profile, main.poster(), within, &mut record);
+        let (mut started, chosen) = first.expect("the working one starts");
+        let _ = started.child.kill();
+        let _ = started.child.wait();
+        assert_eq!(chosen, working);
+        t0.elapsed()
+    };
+    let mut log = Vec::new();
+    assert!(start(&mut log) >= within, "the first start waits for the silent one");
+    assert_eq!(skipped(&cache).iter().map(|s| s.path.clone()).collect::<Vec<_>>(), [silent.clone()]);
+    // remembered: no wait
+    let mut log = Vec::new();
+    assert!(start(&mut log) < within, "skipped at once: {log:?}");
+    assert!(log.iter().any(|l| l.contains("remembered")), "{log:?}");
+    // the browser changed: tried again
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&silent).unwrap().set_modified(later).unwrap();
+    let mut log = Vec::new();
+    assert!(start(&mut log) >= within, "tried again after its change: {log:?}");
+    // PEEK_CHROME's is never remembered
+    let named = fake(dir.path(), "named", "exec sleep 60\n");
+    let mut log = Vec::new();
+    let candidates = [(named.clone(), Source::PeekChrome), (working.clone(), Source::Path)];
+    let first = peek::compose::launch_first(&candidates, &cache, &profile, main.poster(), within, &mut |l| log.push(l));
+    let (mut started, _) = first.expect("the working one starts");
+    let _ = started.child.kill();
+    let _ = started.child.wait();
+    assert!(!skipped(&cache).iter().any(|s| s.path == named));
 }
 
 fn when_no_browser_answers_the_shell_is_downloaded() {

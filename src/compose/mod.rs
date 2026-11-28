@@ -5,7 +5,7 @@
 mod chrome;
 
 pub use chrome::{
-    chrome_cache, chrome_command, chrome_failure, ensure_chrome, launch_first, missing_libraries_help,
+    chrome_cache, chrome_command, chrome_failure, ensure_chrome, failure_text, launch_first, missing_libraries_help,
     missing_libraries_help_for, start_chrome, start_chrome_from, t64_names, update_chrome_in_background,
     StartedChrome, CHROME_FEED,
 };

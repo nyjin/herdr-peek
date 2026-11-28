@@ -170,27 +170,14 @@ impl Drop for CdpWebView {
     }
 }
 
-/// The Chrome process, the leader of its own process group (`launch`). On drop the group is sent SIGTERM, which
-/// Chrome answers by closing cleanly (neither `Browser.close` nor its pipe closing was seen to end it within 10 s);
-/// 2 s later the group is killed, so no helper process is left behind (a browser killed alone leaves its renderers
-/// on macOS).
+/// The Chrome process, the leader of its own process group (`launch`). On drop it is stopped with its helpers
+/// (`launch::stop`): neither `Browser.close` nor its pipe closing was seen to end it within 10 s, and a browser
+/// killed alone leaves its renderers on macOS.
 struct Browser(Child);
 
 impl Drop for Browser {
     fn drop(&mut self) {
-        let group = -(self.0.id() as libc::pid_t);
-        // SAFETY: kill(2) takes no pointers; the leader is not reaped yet, so its group is still its own.
-        unsafe { libc::kill(group, libc::SIGTERM) };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while std::time::Instant::now() < deadline {
-            if !matches!(self.0.try_wait(), Ok(None)) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        // the helpers too, whether or not the leader has gone
-        unsafe { libc::kill(group, libc::SIGKILL) };
-        let _ = self.0.wait();
+        super::launch::stop(&mut self.0);
     }
 }
 

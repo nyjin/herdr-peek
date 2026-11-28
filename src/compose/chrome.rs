@@ -60,20 +60,37 @@ fn chrome_candidates(env: &LocateEnv) -> Vec<(PathBuf, Source)> {
 /// The first of `candidates` that starts and answers within `answer_within`, and which it was. One that fails or
 /// does not answer is skipped, with its reason logged, and the next is tried; what a failed attempt left in
 /// `profile` (a folder for Chrome's profile alone) is emptied first.
+///
+/// A found browser (on `PATH`, or an app) that failed is remembered in `cache` (`chrome::remember_skip`), so later
+/// starts skip it at once until it changes. One named by `$PEEK_CHROME` is always tried, and peek's own shell is
+/// checked again at each start (it may lack libraries since installed).
 pub fn launch_first(
-    candidates: &[PathBuf],
+    candidates: &[(PathBuf, Source)],
+    cache: &Path,
     profile: &Path,
     poster: Poster,
     answer_within: Duration,
     log: &mut dyn FnMut(String),
 ) -> Option<(Launched, PathBuf)> {
-    for (n, chrome) in candidates.iter().enumerate() {
-        if n > 0 {
+    let mut tried = false;
+    for (chrome, source) in candidates {
+        let found = matches!(source, Source::Path | Source::App);
+        if let Some(skip) = chrome::remembered_skip(cache, chrome).filter(|_| found) {
+            log(format!("chrome: skipped {}: remembered: {}", chrome.display(), skip.reason));
+            continue;
+        }
+        if tried {
             empty(profile);
         }
+        tried = true;
         match launch_within(chrome, profile, poster.clone(), answer_within) {
             Ok(started) => return Some((started, chrome.clone())),
-            Err(e) => log(format!("chrome: skipped {}: {e}", chrome.display())),
+            Err(e) => {
+                log(format!("chrome: skipped {}: {e}", chrome.display()));
+                if found {
+                    chrome::remember_skip(cache, chrome, &e.to_string());
+                }
+            }
         }
     }
     None
@@ -114,12 +131,11 @@ pub fn start_chrome_from(
     answer_within: Duration,
     log: &mut dyn FnMut(String),
 ) -> io::Result<StartedChrome> {
-    let paths: Vec<PathBuf> = candidates.iter().map(|(p, _)| p.clone()).collect();
     let started = |launched, chrome: PathBuf, source| {
         let hold = chrome::hold(cache, &chrome);
         StartedChrome { launched, chrome, source, hold }
     };
-    if let Some((launched, chrome)) = launch_first(&paths, profile, poster.clone(), answer_within, log) {
+    if let Some((launched, chrome)) = launch_first(candidates, cache, profile, poster.clone(), answer_within, log) {
         let source = candidates.iter().find(|(p, _)| *p == chrome).map_or(Source::Path, |(_, s)| *s);
         return Ok(started(launched, chrome, source));
     }
@@ -138,29 +154,37 @@ pub fn start_chrome_from(
     }
 }
 
-/// Why `shell` cannot start: its missing libraries when `ldd` names some.
+/// Why `shell` cannot start: its missing libraries when `ldd` names some, else that it did not start.
 fn cannot_start(shell: &Path) -> io::Error {
     let missing = chrome::missing_for(shell);
     if missing.is_empty() {
-        io::Error::other(format!("{} did not start", shell.display()))
+        io::Error::other(chrome::DidNotStart(format!("{} did not start or answer", shell.display())))
     } else {
         io::Error::other(chrome::MissingLibraries(missing))
     }
 }
 
-/// The failure screen before the driver starts: why there is no Chrome, what to do, and a key to close.
-pub fn chrome_failure(e: &io::Error) {
-    match chrome::missing_in(e) {
+/// The failure screen's text, by where the error came from: missing libraries (with the `apt-get` line), a Chrome
+/// that did not start, or a download that failed.
+pub fn failure_text(e: &io::Error) -> String {
+    let hint = "install Chrome or Chromium, or set PEEK_CHROME.";
+    let mut out = match chrome::missing_in(e) {
         Some(missing) => {
-            eprintln!("peek: Chrome cannot start here: libraries it needs are missing");
-            eprint!("{}", missing_libraries_help(missing));
+            let help = missing_libraries_help(missing);
+            format!("peek: Chrome cannot start here: libraries it needs are missing\n{help}")
         }
-        None => {
-            eprintln!("peek: the download failed: {e}");
-            eprintln!("  To use a browser you have instead, install Chrome or Chromium, or set PEEK_CHROME.");
+        None if chrome::did_not_start(e) => {
+            format!("peek: Chrome did not start: {e}\n  To use another browser, {hint}\n")
         }
-    }
-    eprintln!("  Press any key to close.");
+        None => format!("peek: the download failed: {e}\n  To use a browser you have instead, {hint}\n"),
+    };
+    out.push_str("  Press any key to close.\n");
+    out
+}
+
+/// The failure screen before the driver starts: `failure_text`, and a key to close.
+pub fn chrome_failure(e: &io::Error) {
+    eprint!("{}", failure_text(e));
     wait_for_key();
 }
 
@@ -266,6 +290,7 @@ fn download_chrome(cache: &Path, feed: &str) -> io::Result<PathBuf> {
     // "Unpacking…" waits on its line for "done", or for an error to break it
     let mut unpacking = false;
     let result = chrome::ensure(cache, feed, &mut |p| match p {
+        Progress::Waiting => eprintln!("peek: another viewer is downloading Chrome; waiting\u{2026}"),
         Progress::Found { version, platform, bytes } => {
             // only once a download starts: a viewer that waited for another one's download says nothing
             eprintln!("peek: no Chrome found; downloading the latest chrome-headless-shell (Chrome for Testing)");
@@ -358,19 +383,51 @@ pub fn update_chrome_in_background(log: impl Fn(String) + Send + 'static) {
     });
 }
 
-/// `peek chrome`: which Chrome peek would use and where it came from; with none, the download, as a viewer would.
+/// How long `peek chrome` gives each browser to answer.
+const PROBE_WITHIN: Duration = Duration::from_secs(5);
+
+/// `peek chrome`: which Chrome peek would use and where it came from, each candidate started to see it answer (one
+/// that does not is skipped, with why, and remembered as a viewer would); with none, the download, as a viewer
+/// would, and the downloaded shell started too. One that could not be checked is marked so.
 pub fn chrome_command() -> io::Result<()> {
     let env = locate_env();
-    match chrome_candidates(&env).into_iter().next() {
-        Some((path, source)) => println!("{} (from {})", path.display(), source.describe()),
-        None => {
-            let path = download_chrome(&env.cache, &chrome_feed()).inspect_err(|e| {
-                if let Some(missing) = chrome::missing_in(e) {
+    let candidates = chrome_candidates(&env);
+    let profile = std::env::temp_dir().join(format!("peek-chrome-probe-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&profile);
+    let main = crate::portable::main_loop::ChannelLoop::new();
+    let poster = crate::base::platform::MainLoop::poster(&main);
+    let mut log = |line: String| println!("  {}", line.trim_start_matches("chrome: "));
+    let result = match launch_first(&candidates, &env.cache, &profile, poster.clone(), PROBE_WITHIN, &mut log) {
+        Some((mut started, chrome)) => {
+            crate::cdp::launch::stop(&mut started.child);
+            let source = candidates.iter().find(|(p, _)| *p == chrome).map_or(Source::Path, |(_, s)| *s);
+            println!("{} (from {})", chrome.display(), source.describe());
+            Ok(())
+        }
+        None if candidates.iter().any(|(_, s)| *s == Source::Cache) => {
+            let shell = candidates.iter().find(|(_, s)| *s == Source::Cache).map(|(p, _)| p.clone()).unwrap();
+            println!("{} (from {}; did not answer)", shell.display(), Source::Cache.describe());
+            Err(cannot_start(&shell))
+        }
+        None => match download_chrome(&env.cache, &chrome_feed()) {
+            Ok(shell) => {
+                match launch_within(&shell, &profile, poster, PROBE_WITHIN) {
+                    Ok(mut started) => {
+                        crate::cdp::launch::stop(&mut started.child);
+                        println!("{} (from {})", shell.display(), Source::Cache.describe());
+                    }
+                    Err(e) => println!("{} (from {}; not verified: {e})", shell.display(), Source::Cache.describe()),
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(missing) = chrome::missing_in(&e) {
                     eprint!("{}", missing_libraries_help(missing));
                 }
-            })?;
-            println!("{} (from {})", path.display(), Source::Cache.describe());
-        }
-    }
-    Ok(())
+                Err(e)
+            }
+        },
+    };
+    let _ = std::fs::remove_dir_all(&profile);
+    result
 }

@@ -212,3 +212,29 @@ pub fn find_for_tests() -> Option<PathBuf> {
     ];
     on_path.or_else(|| apps.iter().map(PathBuf::from).find(|p| p.is_file()))
 }
+
+/// Stop a started Chrome and its helpers: SIGTERM to its process group (`launch` makes it a group of its own), which
+/// Chrome answers by closing cleanly; then, after up to 2 s, SIGKILL to the group while any member remains. The
+/// leader reaped and no member left, the group id may be anyone's: then nothing more is sent.
+pub fn stop(child: &mut Child) {
+    let group = -(child.id() as libc::pid_t);
+    // SAFETY: kill(2) takes no pointers. The leader is not reaped yet, so the group is still its own.
+    unsafe { libc::kill(group, libc::SIGTERM) };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut reaped = false;
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            reaped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // SAFETY: as above. A group id is not reused while any member of the group lives, so with one left (signal 0
+    // tells) the group is still Chrome's.
+    unsafe {
+        if !reaped || libc::kill(group, 0) == 0 {
+            libc::kill(group, libc::SIGKILL);
+        }
+    }
+    let _ = child.wait();
+}

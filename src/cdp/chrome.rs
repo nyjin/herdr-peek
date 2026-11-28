@@ -69,6 +69,24 @@ impl std::fmt::Display for MissingLibraries {
 
 impl std::error::Error for MissingLibraries {}
 
+/// A Chrome that was found or downloaded but did not start or answer, with why. Carried in an `io::Error`, so the
+/// failure screen can tell it from a download that failed.
+#[derive(Debug)]
+pub struct DidNotStart(pub String);
+
+impl std::fmt::Display for DidNotStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DidNotStart {}
+
+/// Whether an error is a `DidNotStart`.
+pub fn did_not_start(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<DidNotStart>())
+}
+
 /// The missing libraries an error carries, if it is that.
 pub fn missing_in(e: &io::Error) -> Option<&[String]> {
     e.get_ref()?.downcast_ref::<MissingLibraries>().map(|m| m.0.as_slice())
@@ -84,6 +102,8 @@ pub fn missing_for(exe: &Path) -> Vec<String> {
 /// What a download reports, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Progress {
+    /// Another viewer holds the cache's lock (it is downloading): this one waits for it.
+    Waiting,
     /// The build to fetch, and its size when the server says.
     Found { version: String, platform: String, bytes: Option<u64> },
     /// The bytes downloaded so far.
@@ -194,7 +214,7 @@ fn shell_in(dir: &Path) -> Option<PathBuf> {
 /// A cached Chrome, `--version`-checked: downloaded when the cache has none. Under the cache's lock, so a second
 /// caller waits for the first one's download and gets the same path; it then reports nothing.
 pub fn ensure(cache: &Path, feed_url: &str, on_progress: &mut dyn FnMut(Progress)) -> io::Result<PathBuf> {
-    let _lock = lock(cache)?;
+    let _lock = lock_saying(cache, on_progress)?;
     if let Some((_, exe)) = newest(cache) {
         return Ok(exe);
     }
@@ -245,6 +265,19 @@ fn prune(cache: &Path) {
     }
 }
 
+/// The cache's lock, as `lock`; when another holds it, `Progress::Waiting` first.
+fn lock_saying(cache: &Path, on_progress: &mut dyn FnMut(Progress)) -> io::Result<File> {
+    fs::create_dir_all(cache)?;
+    let file = File::create(cache.join(".lock"))?;
+    match file.try_lock() {
+        Ok(()) => return Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => on_progress(Progress::Waiting),
+        Err(std::fs::TryLockError::Error(e)) => return Err(e),
+    }
+    file.lock()?;
+    Ok(file)
+}
+
 /// The cache's lock, held until the file is dropped.
 fn lock(cache: &Path) -> io::Result<File> {
     fs::create_dir_all(cache)?;
@@ -264,19 +297,28 @@ fn stable(feed_url: &str) -> io::Result<(String, String)> {
     if !is_version(&version) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the feed's version {version:?} is no version")));
     }
+    // a Chrome to run comes over https (a test's local server aside)
+    if !url.starts_with("https://") && !loopback(&url) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the download {url} is not https")));
+    }
     Ok((version, url))
 }
 
 /// HTTP for `url` with bounded waits, through `$HTTPS_PROXY` and the like when they are set; never for this machine
 /// itself (`127.0.0.1`, `localhost`, `[::1]`: a local server is reached directly).
 fn agent(url: &str) -> ureq::Agent {
-    let host = url.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("");
-    let local = matches!(host, "127.0.0.1" | "localhost" | "[");
+    let local = loopback(url);
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
         .try_proxy_from_env(!local)
         .build()
+}
+
+/// Whether `url` names this machine itself.
+fn loopback(url: &str) -> bool {
+    let host = url.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("");
+    matches!(host, "127.0.0.1" | "localhost" | "[")
 }
 
 fn http(e: ureq::Error) -> io::Error {
@@ -339,18 +381,20 @@ fn install_in(
     let exe = shell_in(&unpacked)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("no {SHELL} in the download")))?;
     let out = output_within(Command::new(&exe).arg("--version"), VERSION_WITHIN)?;
-    if !out.status.success() {
-        // asked before the temporary folder goes: most often it is the libraries
-        let missing = missing_for(&exe);
-        if !missing.is_empty() {
-            return Err(io::Error::other(MissingLibraries(missing)));
-        }
+    // most often a shell that does not run lacks libraries: then it is kept, so installing them is enough (the next
+    // start checks it again); any other failure is not installed
+    let missing = if out.status.success() { Vec::new() } else { missing_for(&exe) };
+    if !out.status.success() && missing.is_empty() {
         return Err(io::Error::other(format!("the downloaded {SHELL} --version failed: {}", out.status)));
     }
     let target = cache.join(version);
     let _ = fs::remove_dir_all(&target);
     fs::rename(&unpacked, &target)?;
-    Ok(target.join(exe.strip_prefix(&unpacked).map_err(io::Error::other)?))
+    let installed = target.join(exe.strip_prefix(&unpacked).map_err(io::Error::other)?);
+    if !missing.is_empty() {
+        return Err(io::Error::other(MissingLibraries(missing)));
+    }
+    Ok(installed)
 }
 
 /// The libraries `ldd` reports `=> not found`, by name.
@@ -360,4 +404,69 @@ pub fn missing_libraries(ldd_output: &str) -> Vec<String> {
         .filter(|l| l.contains("=> not found"))
         .filter_map(|l| l.split_whitespace().next().map(String::from))
         .collect()
+}
+
+/// A browser that did not start or answer, remembered (`<cache>/skip.json`) so later starts skip it at once: with its
+/// modification time then, so an update (a new time) clears it, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skip {
+    pub path: PathBuf,
+    /// Nanoseconds since the epoch.
+    pub modified: u64,
+    pub reason: String,
+}
+
+fn skip_file(cache: &Path) -> PathBuf {
+    cache.join("skip.json")
+}
+
+/// The remembered skips, as stored.
+pub fn skipped(cache: &Path) -> Vec<Skip> {
+    let Ok(text) = fs::read_to_string(skip_file(cache)) else { return Vec::new() };
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
+    items
+        .iter()
+        .filter_map(|v| {
+            let path = PathBuf::from(v["path"].as_str()?);
+            Some(Skip { path, modified: v["modified"].as_u64()?, reason: v["reason"].as_str()?.to_string() })
+        })
+        .collect()
+}
+
+fn save_skips(cache: &Path, skips: &[Skip]) {
+    let items: Vec<Value> = skips
+        .iter()
+        .map(|s| serde_json::json!({"path": s.path.to_string_lossy(), "modified": s.modified, "reason": s.reason}))
+        .collect();
+    let tmp = cache.join(format!(".skip-{}.json", std::process::id()));
+    let written = fs::create_dir_all(cache).and_then(|()| fs::write(&tmp, Value::Array(items).to_string()));
+    if written.is_ok() {
+        let _ = fs::rename(&tmp, skip_file(cache));
+    }
+}
+
+/// When `path` was last changed, in nanoseconds since the epoch.
+fn modified(path: &Path) -> Option<u64> {
+    let time = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    time.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos() as u64)
+}
+
+/// The remembered skip of `path` while it is unchanged; a record of a browser changed (or gone) since is dropped.
+pub fn remembered_skip(cache: &Path, path: &Path) -> Option<Skip> {
+    let mut skips = skipped(cache);
+    let at = skips.iter().position(|s| s.path == path)?;
+    if modified(path) == Some(skips[at].modified) {
+        return Some(skips[at].clone());
+    }
+    skips.remove(at);
+    save_skips(cache, &skips);
+    None
+}
+
+/// Remember that `path` did not start or answer, and why.
+pub fn remember_skip(cache: &Path, path: &Path, reason: &str) {
+    let Some(modified) = modified(path) else { return };
+    let mut skips: Vec<Skip> = skipped(cache).into_iter().filter(|s| s.path != path).collect();
+    skips.push(Skip { path: path.to_path_buf(), modified, reason: reason.to_string() });
+    save_skips(cache, &skips);
 }
