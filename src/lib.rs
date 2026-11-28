@@ -7,8 +7,9 @@
 //! picks the adapters by OS and access, `cli`, `driver`: the viewer's loop). The adapters implement
 //! `base::platform`'s traits and import only `base`: `unix` (terminal, shared memory, locks, socket check),
 //! `portable` (file events, opener, a main loop, plain system values), `cdp` (headless Chrome over a pipe), `linux`
-//! (the desktop's system values, the X11 and Wayland clipboard) and `mac` (WebKit, main loop, system values,
-//! clipboard; macOS only). Everything but `mac` builds and tests on Linux too.
+//! (the desktop's system values, the X11 and Wayland clipboard), `wsl` (the Windows clipboard, settings and browser
+//! through one PowerShell process) and `mac` (WebKit, main loop, system values, clipboard; macOS only). Everything
+//! but `mac` builds and tests on Linux too.
 pub mod base;
 #[cfg(unix)]
 pub mod cdp;
@@ -19,6 +20,7 @@ pub mod driver;
 pub mod linux;
 pub mod portable;
 pub mod services;
+pub mod wsl;
 
 #[cfg(unix)]
 pub mod unix;

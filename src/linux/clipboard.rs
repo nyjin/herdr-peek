@@ -1,14 +1,14 @@
 //! The desktop clipboard on X11 and Wayland: text and PNG copies for the viewer, and the select-to-open watcher's
 //! view of it. Neither system counts changes, so the change id is derived by comparing the text read. Neither can
 //! carry a private mark next to a copy as macOS's pasteboard does, and the viewer (which copies) and the watcher
-//! (which watches) are separate processes, so peek's own copy is recognised through a mark file: the SHA-256 of the
-//! text peek last copied, never the text. The composition root injects the mark file's path and the backend.
+//! (which watches) are separate processes, so peek's own copy is recognised through a mark file (`base::copy_mark`):
+//! the SHA-256 of the text peek last copied, never the text. The composition root injects the mark file's path and
+//! the backend.
 //!
 //! A watcher's look reads the clipboard once: `change_id` reads the text, and `text` and `is_peek_copy` answer from
 //! that read, so no change of owner falls between the three calls of one tick.
-use crate::base::fsutil::write_atomic;
+use crate::base::copy_mark;
 use crate::base::platform::{ClipboardWatcher, CopyHandler, Png};
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -45,11 +45,6 @@ impl DesktopClipboard {
     }
 }
 
-/// The mark for `text`: its SHA-256 in hex.
-fn mark_of(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
 impl ClipboardWatcher for DesktopClipboard {
     /// Grows by one each time the text read differs from the last text read. A read with no text (an image, an empty
     /// clipboard, or a read that failed while the clipboard changed hands) changes nothing: counted, a failed read
@@ -74,7 +69,7 @@ impl ClipboardWatcher for DesktopClipboard {
     /// The text `change_id` read last is exactly the text peek last copied, in this process or another.
     fn is_peek_copy(&self) -> bool {
         let Some(text) = self.text() else { return false };
-        std::fs::read_to_string(&self.mark_file).is_ok_and(|mark| mark.trim() == mark_of(&text))
+        copy_mark::holds(&self.mark_file, &text)
     }
 }
 
@@ -82,8 +77,7 @@ impl CopyHandler<str> for DesktopClipboard {
     /// Plain text. The mark is written first: a watcher reading the clipboard in between would otherwise take the
     /// copy for a selection to open. Without a mark nothing is copied.
     fn copy(&self, text: &str) -> Result<(), String> {
-        write_atomic(&self.mark_file, mark_of(text).as_bytes())
-            .map_err(|e| format!("could not write peek's copy mark {}: {e}", self.mark_file.display()))?;
+        copy_mark::write(&self.mark_file, text)?;
         self.backend.set_text(text)
     }
 }

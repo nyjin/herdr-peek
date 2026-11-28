@@ -266,7 +266,7 @@ fn layer_map_covers_every_source_file() {
 #[test]
 fn the_adapter_folders_are_scanned() {
     let (_, files) = src();
-    for dir in ["mac/", "unix/", "portable/", "cdp/", "linux/", "driver/"] {
+    for dir in ["mac/", "unix/", "portable/", "cdp/", "linux/", "wsl/", "driver/"] {
         assert!(files.iter().any(|f| f.starts_with(dir)), "no source file under src/{dir}");
     }
     // a portable adapter imports only `base` and its own folder
