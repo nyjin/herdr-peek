@@ -38,6 +38,10 @@ tempfile = "3"
 name = "mac_snapshot"
 harness = false
 
+[[test]]
+name = "mac_selection"
+harness = false
+
 [profile.release]
 lto = true
 strip = true

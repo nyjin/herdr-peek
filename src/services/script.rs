@@ -216,8 +216,22 @@ const SEL: &str = r#"  const st = window.peekSel || (window.peekSel = { anchor: 
     if (root.nodeType === 3) {
       nodes.push(root);
     } else {
+      // Only the text nodes from the range's start to its end: a selection across two blocks of a flat page has the
+      // body for its common ancestor, and the whole document's nodes are not the range's. No ordering of positions
+      // either (it costs the siblings' count): the walk starts at the start's node and stops at the end's.
+      const after = (n) => { for (; n && n !== root; n = n.parentNode) if (n.nextSibling) return n.nextSibling; return null; };
+      const sc = range.startContainer, so = range.startOffset, ec = range.endContainer, eo = range.endOffset;
+      // the first node at or after the start; the first node past the end (null: the text ends with the root's)
+      const first = sc.nodeType === 3 ? sc : so < sc.childNodes.length ? sc.childNodes[so] : after(sc);
+      const stop = ec.nodeType === 3 ? null : eo < ec.childNodes.length ? ec.childNodes[eo] : after(ec);
       const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (let n = walk.nextNode(); n; n = walk.nextNode()) if (range.intersectsNode(n)) nodes.push(n);
+      walk.currentNode = first || root;
+      let n = first && first.nodeType === 3 ? first : first ? walk.nextNode() : null;
+      for (; n; n = walk.nextNode()) {
+        if (stop && (n === stop || stop.contains(n))) break;
+        nodes.push(n);
+        if (n === ec) break;
+      }
     }
     for (const n of nodes) {
       if (n.parentElement && n.parentElement.closest(SKIP)) continue;
@@ -241,7 +255,9 @@ const SEL: &str = r#"  const st = window.peekSel || (window.peekSel = { anchor: 
       return tr && rows.indexOf(tr) >= 0 ? rows.indexOf(tr) : fallback;
     };
     const lines = [];
-    for (let i = rowOf(range.startContainer, 0); i <= rowOf(range.endContainer, rows.length - 1); i++) {
+    // the last row once, not on every pass: each lookup scans the rows
+    const last = rowOf(range.endContainer, rows.length - 1);
+    for (let i = rowOf(range.startContainer, 0); i <= last; i++) {
       const cell = rows[i].matches(DOM.note) ? null : rows[i].querySelector(DOM.code);
       if (!cell) continue;
       // the range ends before this cell, or starts after it

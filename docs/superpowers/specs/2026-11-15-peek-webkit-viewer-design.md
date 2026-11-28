@@ -269,6 +269,12 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
   zoom and a pane resize keep it. Its rectangles are asked for again after a resize, a zoom or late images; until the
   answer it is not drawn, but it is still there, and `Esc` or a click takes it away then too (changed 2026-11-21,
   behaviour decision 6 of the layered-core design: before, the emptied rectangle list read as no selection).
+- The rectangles are found by walking only the text nodes from the range's start to its end (the walk starts at the
+  start's node and stops at the end's, with no ordering of positions), so the work follows the selection, not the
+  document (changed 2026-11-28: a selection across two blocks of a long flat page has the body for its common
+  ancestor, and walking all of the body's text nodes with `intersectsNode` held WebKit at 100 % CPU for minutes).
+  `tests/mac_selection.rs` holds both: the same rectangles as the whole walk gave, and a count of node visits on a
+  document of 20,000 paragraphs.
 - Hovering a link shows where a click would go on the last row (the status row: a file's path, a web address, an
   `#anchor`), in an inverted pill like the toast's, at the row's left end; the page draws one row shorter meanwhile.
   A toast wins over it; while the button is held it gives way to the page; while the pointer is on that row it does
