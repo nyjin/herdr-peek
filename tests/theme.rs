@@ -224,3 +224,12 @@ fn attributes_without_colours_end_the_query() {
     a.attributes();
     assert_eq!(a.finish(None), None);
 }
+
+#[test]
+fn font_size_from_show_config() {
+    assert_eq!(ghostty_font_size("font-family = A\nfont-size = 14\n"), Some(14.0));
+    assert_eq!(ghostty_font_size("font-size = 13.5\nfont-size = 12\n"), Some(12.0));
+    assert_eq!(ghostty_font_size("font-size = \n"), None);
+    assert_eq!(ghostty_font_size("font-size = big\n"), None);
+    assert_eq!(ghostty_font_size("font-family = A\n"), None);
+}

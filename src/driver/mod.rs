@@ -68,7 +68,8 @@ pub fn run(p: Platform, source: &str, path: Option<&Path>) -> io::Result<()> {
         self::log(serde_json::json!({"ev": "error", "what": "PEEK_IMAGE_BUDGET_MIB", "error": bad}), None);
     }
     let vp = Viewport { g: p.tty.size(), dpr: sys.dpr, zoom: state::zoom(), doc_h: 0.0, view_top: 0, cell_h_pt: None, budget };
-    let core = Viewer::new(vp, base, sys.double_click_ms, sys.dark);
+    let mut core = Viewer::new(vp, base, sys.double_click_ms, sys.dark);
+    core.density.scales = sys.scales.clone();
     let (main, tty) = (p.main.clone(), p.tty.clone());
     VIEWER.with(|v| *v.borrow_mut() = Some((core, p)));
     terminal_on(tty.clone());
@@ -179,9 +180,9 @@ fn read_fonts(p: &Platform, id: u64, post: impl Fn(Event) + Send + 'static) {
     let poster = p.main.poster();
     std::thread::spawn(move || {
         let t0 = Instant::now();
-        let fonts = theme::read_code_fonts();
+        let (fonts, font_pt) = theme::read_code_config();
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        poster(Box::new(move || post(Event::FontsRead { id, fonts, ms })));
+        poster(Box::new(move || post(Event::FontsRead { id, fonts, font_pt, ms })));
     });
 }
 

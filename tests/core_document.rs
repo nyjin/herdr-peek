@@ -12,7 +12,7 @@ use peek::base::model::{Action, Fetched, Item, Mode, ViewState};
 use peek::base::platform::{LocalTime, Payload, Sink};
 use peek::core::ext::jobs::NUDGE_JS;
 use peek::core::lock::{Lock, RelayoutReq};
-use peek::core::{AfterTile, Effect, Fallback, Measure, OpenAsk, Reading, Relayout, Reply, Timer, Viewer};
+use peek::core::{AfterTile, Effect, Event, Fallback, Measure, OpenAsk, Reading, Relayout, Reply, Timer, Viewer};
 use peek::services::{page, script};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -658,7 +658,7 @@ fn reload_queries_the_theme_then_reopens_at_the_same_place() {
     assert_eq!(fx, vec![Effect::After(50, Timer::Open(OpenAsk { tries: 1, ..ask.clone() }))]);
     // the attributes say no colour comes; with the fonts read, the theme is built and the reload's open runs
     assert_eq!(v.on_attributes(), vec![]);
-    let fx = v.fonts_read(1, vec!["Mono".into()], 3.0);
+    let fx = v.fonts_read(1, vec!["Mono".into()], None, 3.0);
     assert_eq!(logged(&fx, "fonts").unwrap()["fonts"][0], "Mono");
     let theme = logged(&fx, "theme").unwrap();
     assert_eq!((theme["answered"].as_u64(), theme["fonts"][0].as_str()), (Some(0), Some("Mono")));
@@ -675,7 +675,7 @@ fn reload_queries_the_theme_then_reopens_at_the_same_place() {
     v.vp.view_top = 12;
     v.on_key(Key::Char('r'), 10.0, 10.0);
     v.on_attributes();
-    let fx = v.fonts_read(1, vec![], 3.0);
+    let fx = v.fonts_read(1, vec![], None, 3.0);
     let Some(Effect::Measure(m @ Measure::Open(ask))) = fx.last() else { panic!("{fx:?}") };
     assert_eq!(ask.keep_top, Some(12));
     let fx = v.measured(m.clone(), reading(G), 20.0);
@@ -1107,4 +1107,39 @@ fn a_width_poll_at_the_wrong_width_goes_on_after_5_s_with_its_last_height() {
     let fx = v.replied(width, Some("[600,4104]".into()), since + 5002.0);
     assert!(matches!(held(&v, &fx), Reply::Restore(_)));
     assert_eq!(v.vp.doc_h, 4104.0);
+}
+
+#[test]
+fn the_start_density_is_the_panes_screens_not_the_frontmost_windows() {
+    // 2026-11-28: peek started with another window in front on the 2x screen (dpr 2), while the pane's cells are the
+    // 1x screen's 8 x 18 px. The font size (Ghostty's 14) tells which screen: the first real measure corrects dpr
+    let e = env();
+    let g = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
+    let vp = Viewport { g, dpr: 2.0, zoom: 100, doc_h: 0.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
+    let mut v = Viewer::new(vp, e.base.clone(), 500.0, false);
+    v.density.scales = vec![1.0, 2.0];
+    v.handle(Event::Start(None), 1.0);
+    // the font size is still being read: the measure anchors nothing
+    v.measured(Measure::Start, reading(g), 2.0);
+    assert_eq!((v.vp.dpr, v.vp.cell_h_pt), (2.0, None));
+    v.handle(Event::FontsRead { id: 1, fonts: vec![], font_pt: Some(14.0), ms: 5.0 }, 3.0);
+    let fx = v.measured(Measure::Resize, reading(g), 4.0);
+    let scale = logged(&fx, "scale").expect("a scale line");
+    assert_eq!((scale["from"].as_f64(), scale["to"].as_f64()), (Some(2.0), Some(1.0)));
+    assert_eq!((v.vp.dpr, v.vp.cell_h_pt), (1.0, Some(18.0)));
+}
+
+#[test]
+fn a_first_2x_looking_measure_then_the_real_one_lands_on_1x() {
+    // the 17 x 37 px then 8 x 18 px case of selftest-native.log: 0.973 before, 1.0 now
+    let e = env();
+    let big = Geometry { cols: 183, rows: 51, cell_w: 17, cell_h: 37 };
+    let small = Geometry { cols: 301, rows: 71, cell_w: 8, cell_h: 18 };
+    let vp = Viewport { g: big, dpr: 2.0, zoom: 100, doc_h: 0.0, view_top: 0, cell_h_pt: None, budget: TERMINAL_BUDGET };
+    let mut v = Viewer::new(vp, e.base.clone(), 500.0, false);
+    v.density = peek::base::geom::Density { scales: vec![1.0, 2.0], font_pt: Some(14.0), font_pending: false };
+    v.measured(Measure::Resize, reading(big), 1.0);
+    assert_eq!(v.vp.dpr, 2.0);
+    v.measured(Measure::Resize, reading(small), 2.0);
+    assert_eq!(v.vp.dpr, 1.0);
 }

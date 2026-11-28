@@ -293,3 +293,70 @@ fn the_screen_holding_the_window_centre_gives_the_scale() {
     // from Quartz bounds, as the adapter takes them
     assert_eq!(scale_at(quartz_to_cocoa([2700.0, 340.0, 1000.0, 700.0], 1440.0), &SCREENS), Some(2.0));
 }
+
+// The starting density (2026-11-28): the scale is chosen among the screens' scales by the cell height against the
+// terminal's font size, not taken from whichever window is in front.
+
+fn density(scales: &[f64], font_pt: Option<f64>) -> Density {
+    Density { scales: scales.to_vec(), font_pt, font_pending: false }
+}
+
+#[test]
+fn the_scale_for_cells_is_the_screens_whose_points_match_the_font() {
+    // Ghostty at font-size 14: cells 8 x 18 px on a 1x screen, 17 x 37 px on a 2x one (measured 2026-11-28)
+    let d = density(&[1.0, 2.0], Some(14.0));
+    assert_eq!(d.scale_for(18), Some(1.0));
+    assert_eq!(d.scale_for(37), Some(2.0));
+    // another font size moves the cells but not the choice
+    assert_eq!(density(&[1.0, 2.0], Some(11.0)).scale_for(15), Some(1.0));
+    assert_eq!(density(&[1.0, 2.0], Some(18.0)).scale_for(47), Some(2.0));
+}
+
+#[test]
+fn nothing_to_choose_without_a_font_or_among_equal_scales() {
+    assert_eq!(density(&[1.0, 2.0], None).scale_for(18), None);
+    assert_eq!(density(&[2.0], Some(14.0)).scale_for(18), None);
+    assert_eq!(density(&[], Some(14.0)).scale_for(18), None);
+}
+
+#[test]
+fn a_wrong_start_is_corrected_at_the_first_real_measurement() {
+    // the frontmost window was on the 2x screen, the pane is on the 1x one
+    let d = density(&[1.0, 2.0], Some(14.0));
+    let mut vp = at(cells(8, 18), 2.0);
+    assert_eq!(vp.follow_cells_in(cells(8, 18), true, &d), Some((2.0, 1.0)));
+    assert_eq!((vp.dpr, vp.cell_h_pt), (1.0, Some(18.0)));
+}
+
+#[test]
+fn a_right_start_changes_nothing() {
+    let d = density(&[1.0, 2.0], Some(14.0));
+    let mut vp = at(cells(17, 37), 2.0);
+    assert_eq!(vp.follow_cells_in(cells(17, 37), true, &d), None);
+    assert_eq!((vp.dpr, vp.cell_h_pt), (2.0, Some(18.5)));
+}
+
+#[test]
+fn the_anchor_waits_for_the_font() {
+    let mut d = density(&[1.0, 2.0], None);
+    d.font_pending = true;
+    let mut vp = at(cells(8, 18), 2.0);
+    assert_eq!(vp.follow_cells_in(cells(8, 18), true, &d), None);
+    assert_eq!((vp.dpr, vp.cell_h_pt), (2.0, None));
+}
+
+#[test]
+fn a_first_measurement_from_another_screen_is_followed_to_a_whole_scale() {
+    // 17 x 37 px first (a tab never shown), then the real 8 x 18: the ratio lands on 1.0, not 0.973
+    let d = density(&[1.0, 2.0], Some(14.0));
+    let mut vp = at(cells(17, 37), 2.0);
+    vp.follow_cells_in(cells(17, 37), true, &d);
+    assert_eq!(vp.follow_cells_in(cells(8, 18), true, &d), Some((2.0, 1.0)));
+}
+
+#[test]
+fn without_screens_the_ratio_is_the_cells_own() {
+    let mut vp = at(cells(9, 18), 1.0);
+    vp.follow_cells_in(cells(9, 18), true, &Density::default());
+    assert_eq!(vp.follow_cells_in(cells(17, 37), true, &Density::default()), Some((1.0, 37.0 / 18.0)));
+}

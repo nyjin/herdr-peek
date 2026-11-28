@@ -2,7 +2,7 @@
 //! built and loaded (a link's page fetched first), the ready poll, late images, the shown file's changes, and a
 //! resize while no page is shown. What a measure was for is handed on from here (`measured`).
 use super::{log, log_since};
-use crate::base::geom::Geometry;
+use crate::base::geom::{Density, Geometry};
 use crate::base::model::{Fetched, Item, Mode};
 use crate::core::history::Place;
 use crate::core::lock::RelayoutReq;
@@ -68,12 +68,18 @@ impl Viewer {
         }
     }
 
+    /// The density with its font size marked as pending while the terminal query (which reads it) is in flight.
+    fn density_now(&self) -> Density {
+        Density { font_pending: self.density.font_pt.is_none() && self.theme.asker.query.in_flight(), ..self.density.clone() }
+    }
+
     /// The pane's size takes effect: the viewport's, and the web view's frame (as wide as the pane, a tile tall).
     /// With a real pixel size, `dpr` follows the cells first (`Viewport::follow_cells`: the window moved to a monitor
     /// with another scale, or the terminal's font size changed), logged as a `scale` line; a resize's relayout then
     /// lays the page out and captures it again at the new density, its font size as it was.
     pub(super) fn apply_geometry(&mut self, g: Geometry, pixels_known: bool) -> Vec<Effect> {
-        let scaled = self.vp.follow_cells(g, pixels_known);
+        let density = self.density_now();
+        let scaled = self.vp.follow_cells_in(g, pixels_known, &density);
         self.vp.g = g;
         let (w, h) = self.vp.frame_pt();
         let mut fx = vec![Effect::SetFrame(w, h)];
@@ -97,11 +103,12 @@ impl Viewer {
         // the size may have arrived since the pane was measured: it applies before the page is built. A real pixel size
         // equal to the one held still anchors the cell height (`follow_cells`): the 8 x 18 px fallback can be real
         let mut fx = Vec::new();
-        if self.vp.g != r.size || self.vp.dpr_for(r.size, r.pixels_known).is_some() {
+        if self.vp.g != r.size || self.vp.dpr_for_in(r.size, r.pixels_known, &self.density_now()).is_some() {
             fx.extend(self.apply_geometry(r.size, r.pixels_known));
             fx.extend(self.draw_bar());
         } else {
-            self.vp.follow_cells(r.size, r.pixels_known);
+            let density = self.density_now();
+            self.vp.follow_cells_in(r.size, r.pixels_known, &density);
         }
         fx.extend(self.open_now(ask.item, ask.mode, ask.keep_top, now_ms));
         fx

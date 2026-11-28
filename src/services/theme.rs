@@ -193,26 +193,45 @@ pub fn ghostty_fonts(show_config: &str) -> Vec<String> {
     fonts
 }
 
-/// Ghostty's font families when `bin_dir` (`GHOSTTY_BIN_DIR`, which only Ghostty sets) holds its binary and
-/// `term_program` names no other terminal: Ghostty, herdr (herdr 0.9.5 sets `TERM_PROGRAM=herdr` in its panes) or
-/// unset. Runs `ghostty +show-config`, given `limit` to answer; empty otherwise, or when it fails or takes too long.
-pub fn fonts_from(term_program: Option<&str>, bin_dir: Option<&std::path::Path>, limit: std::time::Duration) -> Vec<String> {
-    let Some(dir) = bin_dir else { return Vec::new() };
+/// The `font-size` of `ghostty +show-config` output in points: the last valid one.
+pub fn ghostty_font_size(show_config: &str) -> Option<f64> {
+    show_config
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| k.trim() == "font-size")
+        .filter_map(|(_, v)| v.trim().parse::<f64>().ok())
+        .filter(|v| *v > 0.0)
+        .last()
+}
+
+/// The output of `ghostty +show-config` when `bin_dir` (`GHOSTTY_BIN_DIR`, which only Ghostty sets) holds its binary
+/// and `term_program` names no other terminal: Ghostty, herdr (herdr 0.9.5 sets `TERM_PROGRAM=herdr` in its panes) or
+/// unset. Given `limit` to answer; `None` otherwise, or when it fails or takes too long.
+fn show_config(term_program: Option<&str>, bin_dir: Option<&std::path::Path>, limit: std::time::Duration) -> Option<String> {
+    let dir = bin_dir?;
     if term_program.is_some_and(|p| !p.eq_ignore_ascii_case("ghostty") && !p.eq_ignore_ascii_case("herdr")) {
-        return Vec::new();
+        return None;
     }
     match output_within(std::process::Command::new(dir.join("ghostty")).arg("+show-config"), limit) {
-        Ok(out) if out.status.success() => String::from_utf8(out.stdout).map(|t| ghostty_fonts(&t)).unwrap_or_default(),
-        _ => Vec::new(),
+        Ok(out) if out.status.success() => String::from_utf8(out.stdout).ok(),
+        _ => None,
     }
 }
 
-/// `fonts_from` for the terminal this process runs in: herdr panes carry the environment of the terminal the herdr
-/// server started in (`GHOSTTY_BIN_DIR`).
-pub fn read_code_fonts() -> Vec<String> {
+/// Ghostty's font families (`show_config`); empty when there is no answer.
+pub fn fonts_from(term_program: Option<&str>, bin_dir: Option<&std::path::Path>, limit: std::time::Duration) -> Vec<String> {
+    show_config(term_program, bin_dir, limit).map(|t| ghostty_fonts(&t)).unwrap_or_default()
+}
+
+/// Ghostty's font families and font size from one `ghostty +show-config` for the terminal this process runs in: herdr
+/// panes carry the environment of the terminal the herdr server started in (`GHOSTTY_BIN_DIR`).
+pub fn read_code_config() -> (Vec<String>, Option<f64>) {
     let program = std::env::var("TERM_PROGRAM").ok();
     let dir = std::env::var_os("GHOSTTY_BIN_DIR").map(std::path::PathBuf::from);
-    fonts_from(program.as_deref(), dir.as_deref(), std::time::Duration::from_secs(1))
+    match show_config(program.as_deref(), dir.as_deref(), std::time::Duration::from_secs(1)) {
+        Some(t) => (ghostty_fonts(&t), ghostty_font_size(&t)),
+        None => (Vec::new(), None),
+    }
 }
 
 /// The CSS font list for code and source text: `families` as CSS strings, then peek's own.

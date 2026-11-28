@@ -78,8 +78,10 @@ pub trait MainLoop {
 }
 
 /// What the system says at start.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SystemValues {
+    /// The backing scales of the connected screens (`Density`): what the starting `dpr` is chosen among.
+    pub scales: Vec<f64>,
     /// Device pixels per point of the screen showing the terminal's window at start (the viewer then follows the
     /// pane's cells: `Viewport::follow_cells`).
     pub dpr: f64,

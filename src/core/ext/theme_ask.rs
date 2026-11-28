@@ -39,8 +39,9 @@ impl Viewer {
 
     /// The fonts read for query `id`, in `ms`. Read after the deadline, the theme built without them takes them now,
     /// so later pages show them.
-    pub fn fonts_read(&mut self, id: u64, fonts: Vec<String>, ms: f64) -> Vec<Effect> {
-        let mut fx = vec![log(json!({"ev": "fonts", "id": id, "ms": ms, "fonts": fonts}))];
+    pub fn fonts_read(&mut self, id: u64, fonts: Vec<String>, font_pt: Option<f64>, ms: f64) -> Vec<Effect> {
+        let mut fx = vec![log(json!({"ev": "fonts", "id": id, "ms": ms, "fonts": fonts, "font_pt": font_pt}))];
+        self.density.font_pt = font_pt.or(self.density.font_pt);
         self.theme.fonts(id, fonts);
         fx.extend(self.finish_asking(None));
         fx

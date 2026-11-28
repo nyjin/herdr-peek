@@ -18,7 +18,7 @@ pub mod theme_state;
 pub mod tiles;
 
 use crate::base::ansi;
-use crate::base::geom::{Geometry, Raster, Viewport};
+use crate::base::geom::{Density, Geometry, Raster, Viewport};
 use crate::base::input::Input;
 use crate::base::model::{Fetched, Item, Mode, SelOp, ViewState};
 use crate::base::platform::{LocalTime, Payload, Sink};
@@ -64,6 +64,9 @@ pub struct Viewer {
     /// The raster the last layout had, and whether it was below the pane's own density at the cell height it was made
     /// for (`settle_raster`).
     pub raster: Option<(Raster, bool)>,
+    /// The screens' scales and the terminal's font size: what chooses `dpr` at the first real measurement
+    /// (`Viewport::follow_cells_in`). The scales are set at start.
+    pub density: Density,
 }
 
 impl Viewer {
@@ -82,6 +85,7 @@ impl Viewer {
             history: history::History::default(),
             choices: choices::Choices::default(),
             raster: None,
+            density: Density::default(),
         }
     }
 
@@ -127,7 +131,7 @@ impl Viewer {
             Event::Snapshotted(reply, result) => self.snapshotted(reply, result, now_ms),
             Event::PngCopied { path, result } => self.png_copied(path, result, now_ms),
             Event::Fetched { token, url, fetched } => self.fetched(token, url, fetched, now_ms),
-            Event::FontsRead { id, fonts, ms } => self.fonts_read(id, fonts, ms),
+            Event::FontsRead { id, fonts, font_pt, ms } => self.fonts_read(id, fonts, font_pt, ms),
             Event::Measured(m, reading) => self.measured(m, reading, now_ms),
         }
     }
@@ -221,7 +225,7 @@ pub enum Event {
     /// A link's page, fetched for open `token` (an error page when the fetch failed).
     Fetched { token: u64, url: String, fetched: Fetched },
     /// The code fonts read for colour query `id`, in `ms`.
-    FontsRead { id: u64, fonts: Vec<String>, ms: f64 },
+    FontsRead { id: u64, fonts: Vec<String>, font_pt: Option<f64>, ms: f64 },
     /// What a `Measure` effect read.
     Measured(Measure, Reading),
 }

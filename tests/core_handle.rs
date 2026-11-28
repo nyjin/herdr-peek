@@ -78,8 +78,8 @@ fn input_goes_to_its_method_with_when_it_was_read_and_when_it_is_handled() {
     let osc = "11;rgb:ffff/ffff/ffff";
     assert_eq!(a.handle(Event::Input(Input::Osc(osc.into()), 2.0), 2.0), b.on_osc(osc));
     assert_eq!(a.handle(Event::Input(Input::Attributes, 3.0), 3.0), b.on_attributes());
-    let fx = a.handle(Event::FontsRead { id: 1, fonts: vec!["Mono".into()], ms: 9.0 }, 4.0);
-    assert_eq!(fx, b.fonts_read(1, vec!["Mono".into()], 9.0));
+    let fx = a.handle(Event::FontsRead { id: 1, fonts: vec!["Mono".into()], font_pt: None, ms: 9.0 }, 4.0);
+    assert_eq!(fx, b.fonts_read(1, vec!["Mono".into()], None, 9.0));
     let fx = a.handle(Event::Timer(Timer::AskDeadline { id: 1 }), 301.0);
     let built = |e: &Effect| matches!(e, Effect::Log(line, None) if line["ev"] == "theme" && line["answered"] == 1);
     assert!(fx.iter().any(built), "{fx:?}");

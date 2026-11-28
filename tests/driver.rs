@@ -82,7 +82,7 @@ thread_local! { static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new(
 struct Unused;
 impl System for Unused {
     fn values(&self) -> SystemValues {
-        SystemValues { dpr: 2.0, dark: false, double_click_ms: 500.0 }
+        SystemValues { dpr: 2.0, scales: vec![2.0], dark: false, double_click_ms: 500.0 }
     }
     fn local_time(&self) -> LocalTime {
         LocalTime { year: 2026, month: 11, day: 22, hour: 0, minute: 0, second: 0 }

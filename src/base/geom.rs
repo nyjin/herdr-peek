@@ -127,6 +127,46 @@ pub fn image_id(generation: u32, tile: u64) -> u32 {
     (((generation % 65_535) + 1) << 15) | (tile % 32_768) as u32
 }
 
+/// A terminal cell's height over its font size, about (Ghostty at `font-size = 14`: 18 px on a 1x screen, 37 px on a
+/// 2x one, measured 2026-11-28; the screens' scales are a factor of 2 apart or more, so a crude ratio chooses).
+pub const CELL_H_PER_FONT: f64 = 1.3;
+
+/// How near a measured ratio is to a screen's scale to be taken for it.
+pub const SNAP: f64 = 0.04;
+
+/// What chooses the starting `dpr`: the connected screens' scales and the terminal's font size in points.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Density {
+    /// The distinct backing scales of the connected screens.
+    pub scales: Vec<f64>,
+    /// The terminal's font size (`font-size` of `ghostty +show-config`), once read.
+    pub font_pt: Option<f64>,
+    /// The font size is still being read: nothing is anchored yet.
+    pub font_pending: bool,
+}
+
+impl Density {
+    /// The screen scale for which cells `cell_h` px tall are closest, in ratio, to the font's expected height in
+    /// points. `None` with no font size, or fewer than two distinct scales (nothing to choose: today's rule).
+    pub fn scale_for(&self, cell_h: u32) -> Option<f64> {
+        let font = self.font_pt.filter(|f| *f > 0.0)?;
+        let mut scales = self.scales.clone();
+        scales.sort_by(f64::total_cmp);
+        scales.dedup();
+        if scales.len() < 2 || cell_h == 0 {
+            return None;
+        }
+        let want = font * CELL_H_PER_FONT;
+        let off = |s: &f64| (cell_h as f64 / s / want).ln().abs();
+        scales.into_iter().min_by(|a, b| off(a).total_cmp(&off(b)))
+    }
+
+    /// `ratio`, or the screen scale within `SNAP` of it.
+    pub fn snap(&self, ratio: f64) -> f64 {
+        self.scales.iter().copied().find(|s| (ratio / s - 1.0).abs() <= SNAP).unwrap_or(ratio)
+    }
+}
+
 /// What a page's picture on the pane is measured by: the pane (`g`), device px per point (`dpr`), the page zoom in
 /// percent, the document's height in CSS px (`doc_h`), and the document row at the view's top (`view_top`). Every
 /// conversion between terminal rows, device px and CSS px goes through it.
@@ -232,18 +272,37 @@ impl Viewport {
     /// measurement without a real pixel size (the 8 x 18 px fallback) changes nothing. The old and new `dpr` when it
     /// changed. It leaves `g` to the caller.
     pub fn follow_cells(&mut self, g: Geometry, pixels_known: bool) -> Option<(f64, f64)> {
+        self.follow_cells_in(g, pixels_known, &Density::default())
+    }
+
+    /// `follow_cells` knowing the screens' scales and the terminal's font size (`Density`). The first measurement
+    /// with a real pixel size chooses `dpr` among the screens' scales by the cell height against the font size, not
+    /// by the starting `dpr`, which is the scale of whichever window was in front when peek started; that is the
+    /// first change returned. It waits while the font size is still being read. A later measurement's ratio snaps to a
+    /// screen's scale within `SNAP`, so cells of 8 x 18 px after 17 x 37 px give 1.0 and not 0.973.
+    pub fn follow_cells_in(&mut self, g: Geometry, pixels_known: bool, d: &Density) -> Option<(f64, f64)> {
         if pixels_known && self.cell_h_pt.is_none() {
+            if d.font_pending {
+                return None;
+            }
+            let old = self.dpr;
+            self.dpr = d.scale_for(g.cell_h).unwrap_or(old);
             self.cell_h_pt = Some(g.cell_h as f64 / self.dpr);
-            return None;
+            return (self.dpr != old).then_some((old, self.dpr));
         }
-        let dpr = self.dpr_for(g, pixels_known)?;
+        let dpr = self.dpr_for_in(g, pixels_known, d)?;
         let old = std::mem::replace(&mut self.dpr, dpr);
         Some((old, dpr))
     }
 
     /// The `dpr` that cells `g` give when it differs from the current one (`follow_cells`), once anchored.
     pub fn dpr_for(&self, g: Geometry, pixels_known: bool) -> Option<f64> {
-        let dpr = g.cell_h as f64 / self.cell_h_pt?;
+        self.dpr_for_in(g, pixels_known, &Density::default())
+    }
+
+    /// `dpr_for` with the screens' scales (`follow_cells_in`).
+    pub fn dpr_for_in(&self, g: Geometry, pixels_known: bool, d: &Density) -> Option<f64> {
+        let dpr = d.snap(g.cell_h as f64 / self.cell_h_pt?);
         (pixels_known && dpr != self.dpr).then_some(dpr)
     }
 

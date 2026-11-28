@@ -225,9 +225,16 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
     bounds are turned from Quartz's coordinates to Cocoa's, and the screen holding the window's centre gives the scale.
     If any of that is missing, the main screen's scale is used. For a process with no window the main screen is the
     menu bar's, which need not be the terminal's.
-  - The first measurement with a real pixel size anchors the cell height in points.
+  - The first measurement with a real pixel size chooses the starting ratio and anchors the cell height in points.
+    The frontmost window's screen is only the guess until then (peek may start with another window in front, on
+    another screen: a pane on the 1x screen came up at 2x, twice the text size, and kept it). The choice is among the
+    connected screens' scales (`Density`): the one for which the cell height over the scale is closest, in ratio, to
+    the terminal's font size times 1.3 (`ghostty +show-config`: `font-size`, read with the fonts; Ghostty's 14 gives
+    cells of 18 px on 1x and 37 px on 2x). With no font size, or screens of one scale, the frontmost window's screen
+    stays the rule. The anchor waits while the font size is being read (the colour query, 300 ms at most).
   - A later one with another cell height sets the ratio to that height over the anchor, the same ratio as the
-    cells'. This happens when the window moves to a monitor with another scale, or the terminal's font size changes.
+    cells'. The ratio snaps to a screen's scale within 4 %: 8 x 18 px cells after 17 x 37 px ones give 1.0, not 0.973 (the
+    anchor, 18.5 pt, comes from the 2x cells). That also corrects a first measurement from a tab never shown. This happens when the window moves to a monitor with another scale, or the terminal's font size changes.
     herdr resizes its panes when only the pixel size changes, so it arrives as a resize.
   - The change is logged (`scale`, the old and new ratio) and relays out as a resize does. The page keeps its font
     size, row height and reading position, and its tiles are captured again at the new density. Its CSS width stays

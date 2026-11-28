@@ -25,7 +25,7 @@ impl System for MacSystem {
         let main = || NSScreen::mainScreen(self.mtm).map(|s| s.backingScaleFactor());
         let dpr = terminal_scale(self.mtm).or_else(main).unwrap_or(2.0);
         let dark = NSApplication::sharedApplication(self.mtm).effectiveAppearance().name().to_string().contains("Dark");
-        SystemValues { dpr, dark, double_click_ms: NSEvent::doubleClickInterval() * 1000.0 }
+        SystemValues { dpr, scales: screen_scales(self.mtm), dark, double_click_ms: NSEvent::doubleClickInterval() * 1000.0 }
     }
 
     fn local_time(&self) -> LocalTime {
@@ -45,6 +45,11 @@ impl System for MacSystem {
             second: tm.tm_sec as u32,
         }
     }
+}
+
+/// The backing scales of the connected screens.
+fn screen_scales(mtm: MainThreadMarker) -> Vec<f64> {
+    NSScreen::screens(mtm).iter().map(|s| s.backingScaleFactor()).collect()
 }
 
 /// The backing scale of the screen showing the frontmost application's frontmost window: when peek starts, the
