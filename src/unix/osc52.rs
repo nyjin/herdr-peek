@@ -6,6 +6,10 @@ use crate::base::platform::{CopyHandler, Tty};
 use base64::Engine;
 use std::sync::Arc;
 
+/// The most base64 one copy may carry: outer terminals drop a larger OSC 52 silently (xterm's and tmux's limits sit
+/// near 100 KB), and peek would report a copy that never arrived.
+pub const MAX_BASE64: usize = 100_000;
+
 pub struct Osc52Clipboard {
     tty: Arc<dyn Tty + Send + Sync>,
 }
@@ -19,9 +23,12 @@ impl Osc52Clipboard {
 
 impl CopyHandler<str> for Osc52Clipboard {
     /// The text as UTF-8 in base64, in one write. Whether the outer terminal honours OSC 52 cannot be seen from here,
-    /// so a written sequence is a copy made.
+    /// so a written sequence is a copy made; one over `MAX_BASE64` is refused instead.
     fn copy(&self, text: &str) -> Result<(), String> {
         let b64 = base64::engine::general_purpose::STANDARD.encode(text);
+        if b64.len() > MAX_BASE64 {
+            return Err("too large for OSC 52".into());
+        }
         self.tty.write(&format!("\x1b]52;c;{b64}\x07"));
         Ok(())
     }

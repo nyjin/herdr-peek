@@ -107,9 +107,7 @@ fn dispatch(ev: Event) {
     let (effects, p) = VIEWER.with(|v| {
         let mut v = v.borrow_mut();
         let (core, p) = v.as_mut().expect("the viewer runs");
-        let effects = core.handle(ev, now);
-        follow_dpr(p, core.vp.dpr);
-        (effects, p.clone())
+        (step(core, p, ev, now), p.clone())
     });
     if !effects.is_empty() {
         execute(&p, effects, dispatch);
@@ -267,6 +265,14 @@ fn leave_terminal() {
     if let Ok(mut raw) = RAW.lock() {
         raw.take();
     }
+}
+
+/// One event through the core, at `now`: its effects, and the web view told the pane's dpr when the event changed it,
+/// before those effects run (a snapshot among them renders at it). What `dispatch` does under its borrow.
+pub fn step(core: &mut Viewer, p: &Platform, ev: Event, now: f64) -> Vec<Effect> {
+    let effects = core.handle(ev, now);
+    follow_dpr(p, core.vp.dpr);
+    effects
 }
 
 /// The web view told the pane's dpr when it changed, before the effects that may render at it.

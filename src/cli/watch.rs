@@ -117,6 +117,12 @@ pub fn run(
     }
 }
 
+/// The watcher cannot run here (no clipboard to watch, or one that cannot be reached): why, in a fresh `watch.log`,
+/// since a watcher runs detached and its stderr goes nowhere.
+pub fn unavailable(why: &str) {
+    Log::open().unseen(why);
+}
+
 /// Starts the watcher detached (stdin, stdout and stderr on `/dev/null`, its own process group) and returns; starts
 /// nothing where the session has no clipboard to watch (`compose::watcher_available`).
 pub fn spawn() -> io::Result<()> {
@@ -174,7 +180,9 @@ struct Log(Option<File>);
 
 impl Log {
     fn open() -> Self {
-        Log(File::create(state::state_dir().join("watch.log")).ok())
+        let dir = state::state_dir();
+        let _ = fs::create_dir_all(&dir);
+        Log(File::create(dir.join("watch.log")).ok())
     }
 
     /// The clipboard can no longer be seen, and the watcher leaves.

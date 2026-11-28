@@ -39,6 +39,21 @@ impl Tty for Recorder {
 }
 
 #[test]
+fn a_copy_too_large_for_osc_52_fails_and_writes_nothing() {
+    // Outer terminals drop a large OSC 52 silently: peek refuses above `MAX_BASE64` bytes of base64, so the toast
+    // says the copy failed rather than "copied".
+    use peek::unix::osc52::MAX_BASE64;
+    let tty = Arc::new(Recorder::default());
+    let clip = Osc52Clipboard::new(tty.clone());
+    let fits = "a".repeat(MAX_BASE64 / 4 * 3);
+    assert_eq!(base64::engine::general_purpose::STANDARD.encode(&fits).len(), MAX_BASE64);
+    assert!(clip.copy(&fits).is_ok(), "exactly the bound fits");
+    let over = "a".repeat(MAX_BASE64 / 4 * 3 + 1);
+    assert_eq!(clip.copy(&over), Err("too large for OSC 52".to_string()));
+    assert_eq!(tty.0.lock().unwrap().len(), 1, "the refused copy wrote nothing");
+}
+
+#[test]
 fn osc52_writes_the_sequence() {
     let tty = Arc::new(Recorder::default());
     let clip = Osc52Clipboard::new(tty.clone());

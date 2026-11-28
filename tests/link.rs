@@ -410,6 +410,18 @@ fn select_looks_only_at_the_shown_tab_and_not_at_viewers() {
 }
 
 #[test]
+fn a_watcher_that_cannot_run_says_why_in_its_log() {
+    // `peek watch` runs detached, its stderr on /dev/null: what stopped it goes to `watch.log`
+    let mut f = fixture();
+    f.set("PEEK_ACCESS", "ssh");
+    let out = f.peek(&["watch"]);
+    assert!(!out.status.success());
+    let log = fs::read_to_string(f.state.join("watch.log")).expect("watch.log");
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("select to open is not available here") && log.contains("exiting"), "{log}");
+}
+
+#[test]
 fn select_to_open_is_not_available_without_a_watcher() {
     let mut f = fixture();
     f.set("PEEK_ACCESS", "ssh");

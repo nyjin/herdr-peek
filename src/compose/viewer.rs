@@ -40,7 +40,9 @@ pub fn watcher_available() -> bool {
 pub fn watch() -> io::Result<()> {
     let (os, access) = current();
     let clip = watcher(choose(os, access, None).watcher).map_err(|why| {
-        io::Error::new(io::ErrorKind::Unsupported, format!("select to open is not available here: {why}"))
+        let why = format!("select to open is not available here: {why}");
+        crate::cli::watch::unavailable(&why);
+        io::Error::new(io::ErrorKind::Unsupported, why)
     })?;
     let tmp_root = tmp_root();
     crate::cli::watch::run(&*clip, |text| crate::cli::link::run_select(text, &tmp_root))

@@ -24,6 +24,7 @@ struct FakeWeb {
     evals: RefCell<Vec<String>>,
     rects: RefCell<Vec<[f64; 4]>>,
     sizes: RefCell<Vec<(f64, f64, u32)>>,
+    dprs: RefCell<Vec<f64>>,
 }
 
 impl WebView for FakeWeb {
@@ -40,7 +41,9 @@ impl WebView for FakeWeb {
     fn set_zoom(&self, pct: u32) {
         self.sizes.borrow_mut().push((0.0, 0.0, pct));
     }
-    fn set_dpr(&self, _dpr: f64) {}
+    fn set_dpr(&self, dpr: f64) {
+        self.dprs.borrow_mut().push(dpr);
+    }
     fn frame(&self) -> (f64, f64) {
         self.frame
     }
@@ -167,6 +170,7 @@ fn fake(reply: &str, snapshot: Result<Payload, String>) -> Rc<FakeWeb> {
         evals: RefCell::new(Vec::new()),
         rects: RefCell::new(Vec::new()),
         sizes: RefCell::new(Vec::new()),
+        dprs: RefCell::new(Vec::new()),
     })
 }
 
@@ -336,4 +340,24 @@ fn the_image_budget_is_the_terminals_unless_a_positive_number_of_mib_says_otherw
         assert_eq!(budget, TERMINAL_BUDGET, "{bad:?}");
         assert!(why.is_some_and(|w| w.contains("positive whole number")), "{bad:?}");
     }
+}
+
+#[test]
+fn the_web_view_follows_the_cores_dpr() {
+    // `driver::step` is what each event goes through: the core handles it, then the web view is told the pane's dpr
+    // when it changed, before the effects run (a snapshot among them renders at it)
+    use peek::base::geom::Viewport;
+    use peek::core::Viewer;
+    let web = fake("", Err("none".into()));
+    let p = platform(web.clone());
+    let vp = Viewport { g: p.tty.size(), dpr: 1.0, zoom: 100, doc_h: 0.0, view_top: 0, cell_h_pt: None, budget: 1 << 24 };
+    let base = tempfile::tempdir().unwrap();
+    let mut core = Viewer::new(vp, base.path().to_path_buf(), 400.0, false);
+    driver::step(&mut core, &p, Event::PointerDone, 0.0);
+    assert_eq!(*web.dprs.borrow(), [1.0], "the first dpr is given");
+    driver::step(&mut core, &p, Event::PointerDone, 1.0);
+    assert_eq!(*web.dprs.borrow(), [1.0], "an unchanged dpr is not given again");
+    core.vp.dpr = 2.0;
+    driver::step(&mut core, &p, Event::PointerDone, 2.0);
+    assert_eq!(*web.dprs.borrow(), [1.0, 2.0], "a changed dpr is given");
 }
