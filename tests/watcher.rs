@@ -58,3 +58,42 @@ fn one_watcher_per_server_and_it_leaves_with_the_server() {
     let log = fs::read_to_string(state.join("watch.log")).unwrap();
     assert!(log.contains("started") && log.contains("herdr server gone"), "{log}");
 }
+
+#[test]
+fn a_watcher_whose_binary_is_removed_leaves() {
+    // An update of the plugin removes the old version's `.release/<version>/` (bin/peek): its watcher, running from
+    // there, must leave so that the next peek run starts the new one
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    // Off: the watcher must not read the clipboard of whoever runs the tests.
+    fs::write(state.join("select"), "off").unwrap();
+    let socket = tmp.path().join("s.sock");
+    let _server = UnixListener::bind(&socket).unwrap();
+    let old = tmp.path().join("release-1.2.2").join("peek");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::copy(common::PEEK, &old).unwrap();
+
+    let mut watcher = std::process::Command::new(&old)
+        .arg("watch")
+        .env("PEEK_STATE_DIR", &state)
+        .env("HERDR_SOCKET_PATH", &socket)
+        .env("PEEK_WATCH_CHECK_MS", "200")
+        .env("PEEK_ACCESS", "local")
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while !fs::read_to_string(state.join("watch.log")).unwrap_or_default().contains("started") {
+        assert!(started.elapsed() < Duration::from_secs(5), "the watcher did not start");
+        thread::sleep(Duration::from_millis(50));
+    }
+    fs::remove_dir_all(old.parent().unwrap()).unwrap();
+    let left = exits_within(&mut watcher, Duration::from_secs(5));
+    if !left {
+        let _ = watcher.kill();
+    }
+    assert!(left, "the watcher should leave once its binary is gone");
+    let log = fs::read_to_string(state.join("watch.log")).unwrap();
+    assert!(log.contains("peek binary replaced; exiting"), "{log}");
+}
+

@@ -22,12 +22,14 @@ case "$(uname -s) $(uname -m)" in
   "Linux aarch64" | "Linux arm64") platform=linux-aarch64 sum=sha256sum ;;
   *) fail "there is no release binary for $(uname -s) $(uname -m)" ;;
 esac
+command -v "${sum%% *}" >/dev/null || fail "no ${sum%% *} to check the download"
 
 url="https://github.com/nyjin/herdr-peek/releases/download/v$version/peek-$platform"
 echo "peek: downloading peek $version for $platform…" >&2
 # a folder of this run's own, so two runs fetching at once never mix their files; only a checked binary is kept
 part="$dir/.release/.part-$$"
 mkdir -p "$part" || fail "cannot make $part"
+trap 'rm -rf "$part"; exit 1' INT TERM HUP
 if ! curl -fsSL -o "$part/peek" "$url" || ! curl -fsSL -o "$part/peek.sha256" "$url.sha256"; then
   rm -rf "$part"
   fail "the download of $url failed"
@@ -41,4 +43,10 @@ fi
 chmod +x "$part/peek" && mkdir -p "$dir/.release/$version" && mv "$part/peek" "$kept"
 rm -rf "$part"
 [ -x "$kept" ] || fail "cannot keep the download in $dir/.release/$version"
+# only the version run is kept: an older version's watcher sees its binary gone and leaves (src/cli/watch.rs), and the
+# next peek run starts this one's; another run's download in progress (.part-<pid>) is not a version and stays
+for old in "$dir/.release"/*/; do
+  [ "$old" = "$dir/.release/$version/" ] || rm -rf "$old"
+done
+trap - INT TERM HUP
 exec "$kept" "$@"

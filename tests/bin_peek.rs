@@ -65,10 +65,15 @@ impl Root {
     /// `bin/peek` with `args`, on a `uname` of `os` and `arch`.
     fn run(&self, os: &str, arch: &str, args: &[&str]) -> Output {
         let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin_peek");
+        self.run_on(&format!("{}:/usr/bin:/bin", fakes.display()), os, arch, args)
+    }
+
+    /// `run`, with `path` as the whole `PATH`.
+    fn run_on(&self, path: &str, os: &str, arch: &str, args: &[&str]) -> Output {
         Command::new(self.root.join("bin/peek"))
             .args(args)
             .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", fakes.display()))
+            .env("PATH", path)
             .env("FAKE_SERVE", &self.serve)
             .env("FAKE_CALLS", &self.calls)
             .env("FAKE_UNAME_S", os)
@@ -175,3 +180,45 @@ fn unsupported_platform_explains() {
     assert!(err.contains("Darwin x86_64") && err.contains("cargo build --release"), "{err}");
     assert!(r.calls().is_empty(), "nothing fetched: {:?}", r.calls());
 }
+
+#[test]
+fn an_update_keeps_only_the_version_it_runs() {
+    // The old version's watcher runs from its `.release/<version>/peek` and leaves once that binary is gone
+    // (`tests/watcher.rs`); another run's download in progress (`.part-<pid>`) is left alone
+    let r = root();
+    program(&r.root.join(".release/1.2.2/peek"), "old peek");
+    fs::create_dir_all(r.root.join(".release/.part-99999")).unwrap();
+    r.serve("peek-linux-x86_64", None);
+    let out = r.run("Linux", "x86_64", &["link"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "release peek link\n");
+    let mut left: Vec<String> = fs::read_dir(r.root.join(".release"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, [".part-99999", VERSION], "the other version is gone");
+}
+
+#[test]
+fn a_missing_checksum_tool_is_named() {
+    // a PATH with the fake curl and uname and the tools the script uses, but no sha256sum
+    let r = root();
+    r.serve("peek-linux-x86_64", None);
+    let bin = r.root.parent().unwrap().join("path");
+    fs::create_dir_all(&bin).unwrap();
+    let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin_peek");
+    for fake in ["curl", "uname"] {
+        std::os::unix::fs::symlink(fakes.join(fake), bin.join(fake)).unwrap();
+    }
+    for tool in ["sed", "head", "cut", "mkdir", "dirname", "rm", "chmod", "mv", "cat", "cp"] {
+        let real = ["/usr/bin", "/bin"].iter().map(|d| Path::new(d).join(tool)).find(|p| p.exists()).unwrap();
+        std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
+    }
+    let out = r.run_on(&bin.display().to_string(), "Linux", "x86_64", &["viewer"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.contains("no sha256sum to check the download") && err.contains("cargo build --release"), "{err}");
+    assert!(r.calls().is_empty(), "nothing fetched without a way to check it: {:?}", r.calls());
+}
+
