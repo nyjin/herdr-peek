@@ -147,6 +147,15 @@ pub fn within<T: Send + 'static>(bound: std::time::Duration, body: impl FnOnce()
 /// Linux Chrome may only be started from there (`cdp::launch`). A case that panics fails the run; one that has not
 /// finished within `bound` ends it with a failure. An argument that is no flag runs only the cases whose names hold
 /// it. Prints a summary in the harness's form, which `scripts/test-linux.sh` counts.
+/// Process groups the watchdog of `main_thread_tests` stops before it ends a run: a case's Chrome and its helpers,
+/// which on macOS nothing else would stop (no `PR_SET_PDEATHSIG` there).
+static CHILDREN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// Have the watchdog stop the process group led by `pid` (asked to end, then killed) if it ends the run.
+pub fn kill_on_timeout(pid: u32) {
+    CHILDREN.lock().unwrap().push(pid);
+}
+
 pub fn main_thread_tests(cases: &[(&str, fn())], bound: std::time::Duration) {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
@@ -165,6 +174,15 @@ pub fn main_thread_tests(cases: &[(&str, fn())], bound: std::time::Duration) {
         if let Some((name, since)) = watched.lock().unwrap().as_ref() {
             if since.elapsed() > bound {
                 eprintln!("test {name} ... FAILED: did not finish within {bound:?}");
+                // SIGTERM first, which a Chrome answers by closing its helpers too, then SIGKILL
+                let pids = CHILDREN.lock().unwrap().clone();
+                for signal in [libc::SIGTERM, libc::SIGKILL] {
+                    // a Chrome leads a process group of its own (`cdp::launch`): its helpers go with it
+                    for &pid in &pids {
+                        unsafe { libc::kill(-(pid as i32), signal) };
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
                 std::process::exit(1);
             }
         }

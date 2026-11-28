@@ -27,6 +27,7 @@ fn launches_and_answers_browser_get_version() {
     let profile = tempfile::tempdir().unwrap();
     let main = ChannelLoop::new();
     let mut started = launch(&chrome, profile.path(), main.poster()).expect("Chrome starts");
+    common::kill_on_timeout(started.child.id());
     let answer: Rc<RefCell<Option<Result<Value, String>>>> = Rc::default();
     let got = answer.clone();
     started.conn.call("Browser.getVersion", json!({}), Box::new(move |r| *got.borrow_mut() = Some(r)));

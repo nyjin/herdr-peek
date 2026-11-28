@@ -24,6 +24,7 @@ fn main() {
     common::main_thread_tests(
         &[
             ("cdp_eval_returns_strings", cdp_eval_returns_strings),
+            ("cdp_logs_what_chrome_refuses", cdp_logs_what_chrome_refuses),
             ("cdp_snapshot_dpr1_and_2", cdp_snapshot_dpr1_and_2),
             ("cdp_tile_fills_below_the_band_with_bg", cdp_tile_fills_below_the_band_with_bg),
             ("cdp_zoom_lays_the_page_out_again", cdp_zoom_lays_the_page_out_again),
@@ -52,6 +53,8 @@ impl ImageTransport for Memory {
 struct View {
     main: ChannelLoop,
     web: CdpWebView,
+    /// What the view logged.
+    log: Rc<RefCell<Vec<String>>>,
     _profile: tempfile::TempDir,
 }
 
@@ -60,8 +63,11 @@ fn start() -> View {
     let profile = tempfile::tempdir().unwrap();
     let main = ChannelLoop::new();
     let launched = launch(&chrome, profile.path(), main.poster()).expect("Chrome starts");
-    let web = CdpWebView::new(launched, Rc::new(Memory));
-    View { main, web, _profile: profile }
+    common::kill_on_timeout(launched.child.id());
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let lines = log.clone();
+    let web = CdpWebView::new(launched, Rc::new(Memory), Box::new(move |line| lines.borrow_mut().push(line)));
+    View { main, web, log, _profile: profile }
 }
 
 impl View {
@@ -126,6 +132,20 @@ fn cdp_eval_returns_strings() {
     // a script that is no string, or throws, is no answer
     assert_eq!(v.eval("1 + 1"), None);
     assert_eq!(v.eval("(() => { throw new Error('no') })()"), None);
+}
+
+fn cdp_logs_what_chrome_refuses() {
+    // a page that is not there, and a frame Chrome will not take: both reach the viewer's log
+    let v = start();
+    let dir = tempfile::tempdir().unwrap();
+    v.web.load(&page::page_url(&dir.path().join("missing.html"), 1)).unwrap();
+    v.web.set_frame(20_000_000.0, 600.0);
+    let start = Instant::now();
+    let logged = |what: &str| v.log.borrow().iter().any(|l| l.contains(what));
+    while !(logged("ERR_FILE_NOT_FOUND") && logged("setDeviceMetricsOverride")) {
+        assert!(start.elapsed() < Duration::from_secs(10), "not logged: {:?}", v.log.borrow());
+        v.wait(20);
+    }
 }
 
 fn cdp_snapshot_dpr1_and_2() {
@@ -257,17 +277,22 @@ fn serve(page: fn(&str) -> String) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut line = String::new();
-            let _ = BufReader::new(&stream).read_line(&mut line);
-            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
-            seen.lock().unwrap().push(path.clone());
-            let body = page(&path);
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(body.as_bytes());
+            // a connection of its own each: Chrome opens some ahead of time (a preconnect) and sends nothing on them,
+            // which would hold up the requests behind them
+            let seen = seen.clone();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let _ = BufReader::new(&stream).read_line(&mut line);
+                let Some(path) = line.split_whitespace().nth(1).map(String::from) else { return };
+                seen.lock().unwrap().push(path.clone());
+                let body = page(&path);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            });
         }
     });
     (port, asked)

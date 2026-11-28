@@ -4,9 +4,9 @@
 //!
 //! The page is a target of its own (`Target.createTarget`) driven through its session (`Target.attachToTarget` with
 //! `flatten`). The session comes back asynchronously, so what is asked before it is there waits, in order, until page
-//! scripts are off in it. The page
-//! zoom is the device metrics': at zoom `z` the layout viewport is the frame's points divided by `z` in CSS px, as
-//! WKWebView's page zoom lays the page out.
+//! scripts are off in it. The page zoom is the device metrics': at zoom `z` the layout viewport is the frame's points
+//! divided by `z` in CSS px, as WKWebView's page zoom lays the page out. What Chrome refuses (a navigation's error, a
+//! frame it will not take) goes to the log the view is given.
 use super::launch::Launched;
 use super::pipe::Connection;
 use crate::base::geom::{self, Band};
@@ -24,22 +24,23 @@ enum Session {
     Failed(String),
 }
 
-/// The fields drop in order: the connection first, which closes Chrome's input, then the child, which waits for it.
 pub struct CdpWebView {
     conn: Rc<Connection>,
     session: Rc<RefCell<Session>>,
-    /// Held for its drop, after the connection's.
+    /// Held for its drop: Chrome ends with the view.
     _browser: Browser,
     images: Rc<dyn ImageTransport>,
+    /// The viewer's log, for what Chrome refuses.
+    log: Rc<dyn Fn(String)>,
     /// The view's size in points, the slack included.
     frame: Cell<(f64, f64)>,
     zoom: Cell<f64>,
 }
 
 impl CdpWebView {
-    /// The web view on the started Chrome `launched`, stashing tiles in `images`. Its page target is made at once;
-    /// page scripts are off from the start.
-    pub fn new(launched: Launched, images: Rc<dyn ImageTransport>) -> CdpWebView {
+    /// The web view on the started Chrome `launched`, stashing tiles in `images` and writing what Chrome refuses to
+    /// `log`. Its page target is made at once; page scripts are off from the start.
+    pub fn new(launched: Launched, images: Rc<dyn ImageTransport>, log: Box<dyn Fn(String)>) -> CdpWebView {
         let Launched { child, conn, .. } = launched;
         let conn = Rc::new(conn);
         let session = Rc::new(RefCell::new(Session::Waiting(Vec::new())));
@@ -49,6 +50,7 @@ impl CdpWebView {
             session,
             _browser: Browser(child),
             images,
+            log: Rc::from(log),
             frame: Cell::new((800.0, 600.0)),
             zoom: Cell::new(1.0),
         };
@@ -92,7 +94,13 @@ impl CdpWebView {
             "deviceScaleFactor": 1,
             "mobile": false,
         });
-        self.page_call("Emulation.setDeviceMetricsOverride", params, Box::new(|_| {}));
+        let log = self.log.clone();
+        let done = Box::new(move |reply: Result<Value, String>| {
+            if let Err(why) = reply {
+                log(format!("cdp: setDeviceMetricsOverride failed: {why}"));
+            }
+        });
+        self.page_call("Emulation.setDeviceMetricsOverride", params, done);
     }
 }
 
@@ -156,27 +164,32 @@ fn settle(session: &Rc<RefCell<Session>>, result: Result<String, String>) {
 }
 
 impl Drop for CdpWebView {
-    /// Chrome is asked to close itself and its helper processes (a killed browser leaves its renderers behind on
-    /// macOS); then the connection's drop closes its input, and `Browser`'s drop waits for it.
+    /// Chrome is asked to close; `Browser`'s drop then makes sure it does.
     fn drop(&mut self) {
         self.conn.call("Browser.close", json!({}), Box::new(|_| {}));
     }
 }
 
-/// The Chrome process: on drop, waited for 2 s to exit (it does once asked to close and its pipe closes), then
-/// killed.
+/// The Chrome process, the leader of its own process group (`launch`). On drop the group is sent SIGTERM, which
+/// Chrome answers by closing cleanly (neither `Browser.close` nor its pipe closing was seen to end it within 10 s);
+/// 2 s later the group is killed, so no helper process is left behind (a browser killed alone leaves its renderers
+/// on macOS).
 struct Browser(Child);
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        let group = -(self.0.id() as libc::pid_t);
+        // SAFETY: kill(2) takes no pointers; the leader is not reaped yet, so its group is still its own.
+        unsafe { libc::kill(group, libc::SIGTERM) };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
-            match self.0.try_wait() {
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-                _ => return,
+            if !matches!(self.0.try_wait(), Ok(None)) {
+                break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let _ = self.0.kill();
+        // the helpers too, whether or not the leader has gone
+        unsafe { libc::kill(group, libc::SIGKILL) };
         let _ = self.0.wait();
     }
 }
@@ -186,7 +199,19 @@ impl WebView for CdpWebView {
         if !url.contains("://") {
             return Err(format!("bad page URL {url}"));
         }
-        self.page_call("Page.navigate", json!({"url": url}), Box::new(|_| {}));
+        if let Session::Failed(why) = &*self.session.borrow() {
+            return Err(why.clone());
+        }
+        let log = self.log.clone();
+        let done = Box::new(move |reply: Result<Value, String>| match reply {
+            Ok(r) => {
+                if let Some(error) = r.get("errorText").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+                    log(format!("cdp: navigation failed: {error}"));
+                }
+            }
+            Err(why) => log(format!("cdp: Page.navigate failed: {why}")),
+        });
+        self.page_call("Page.navigate", json!({"url": url}), done);
         Ok(())
     }
 

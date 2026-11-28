@@ -4,8 +4,9 @@
 //! this file runs without the test harness (`harness = false` in `Cargo.toml`), its cases on the main thread.
 mod common;
 
-use peek::base::platform::MainLoop;
+use peek::base::platform::{ImageTransport, MainLoop, Payload, WebView};
 use peek::cdp::launch::{launch, launch_within};
+use peek::cdp::webview::CdpWebView;
 use peek::portable::main_loop::ChannelLoop;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ fn main() {
         ("a_start_that_exits_is_retried_without_the_sandbox", a_start_that_exits_is_retried_without_the_sandbox),
         ("two_starts_that_exit_are_an_error", two_starts_that_exit_are_an_error),
         ("a_start_that_never_answers_times_out", a_start_that_never_answers_times_out),
+        ("a_view_on_a_browser_that_went_fails_its_loads", a_view_on_a_browser_that_went_fails_its_loads),
     ];
     if cfg!(target_os = "linux") {
         cases.push(("launch_refuses_another_thread", launch_refuses_another_thread));
@@ -98,6 +100,35 @@ fn a_start_that_never_answers_times_out() {
     assert_eq!(started.len(), 1, "started {started:?}");
     // killed and reaped: no `sleep 60` is left behind
     assert!(!alive(started[0]), "the fake browser {} is left running", started[0]);
+}
+
+/// Tiles go nowhere: no snapshot is taken here.
+struct NoImages;
+impl ImageTransport for NoImages {
+    fn stash(&self, _: u32, _: u32, _: &mut dyn FnMut(&mut [u8])) -> Result<Payload, String> {
+        Err("no tiles here".into())
+    }
+    fn discard(&self, _: &Payload) {}
+}
+
+fn a_view_on_a_browser_that_went_fails_its_loads() {
+    // a browser that answers the first call, then exits: the view's page is never made, and its session fails; a
+    // load then says so at once, instead of a navigation that never happens
+    let dir = tempfile::tempdir().unwrap();
+    let chrome = fake(dir.path(), "chrome", "head -c 1 <&3 >/dev/null\nprintf '{\"id\":0,\"result\":{}}\\000' >&4\n");
+    let main = ChannelLoop::new();
+    let launched = launch(&chrome, dir.path(), main.poster()).expect("the fake answers");
+    common::kill_on_timeout(launched.child.id());
+    let web = CdpWebView::new(launched, std::rc::Rc::new(NoImages), Box::new(|_| {}));
+    let failed = std::cell::RefCell::new(None);
+    let start = std::time::Instant::now();
+    main.run_until(|| {
+        assert!(start.elapsed() < Duration::from_secs(5), "the session never failed");
+        *failed.borrow_mut() = web.load("file:///nowhere.html").err();
+        failed.borrow().is_some()
+    });
+    let e = failed.take().unwrap();
+    assert!(e.contains("making the page"), "{e}");
 }
 
 fn launch_refuses_another_thread() {

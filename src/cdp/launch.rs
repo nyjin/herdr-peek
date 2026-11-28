@@ -88,6 +88,9 @@ fn start(chrome: &Path, profile: &Path, sandbox: bool, answer_within: Duration) 
     let parent = unsafe { libc::getpid() };
     let mut cmd = Command::new(chrome);
     cmd.args(flags(profile, sandbox)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // a process group of its own, which its helper processes join: it is stopped as a whole (`webview`'s `Browser`),
+    // and a Ctrl+C in the pane reaches the viewer only
+    cmd.process_group(0);
     // SAFETY: between fork and exec the closure calls only async-signal-safe functions (fcntl, dup2, close, prctl,
     // getppid, _exit) on values it was given, and allocates nothing.
     unsafe {
