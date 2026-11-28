@@ -1,0 +1,6 @@
+#!/bin/sh
+# A stand-in for `shasum -a 256 <file>` in tests/bin_peek.rs: the file's POSIX cksum stands for its hash, in shasum's
+# "<hash>  <file>" form. The call is logged to $FAKE_CALLS.
+echo "shasum $*" >>"$FAKE_CALLS"
+for file; do :; done
+echo "$(cksum <"$file" | cut -d' ' -f1)  $file"

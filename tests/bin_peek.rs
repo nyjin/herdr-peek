@@ -1,0 +1,177 @@
+//! `bin/peek`, the plugin's command: the checkout's build first, then the release binary kept for the plugin's
+//! version, then a download of it with its SHA-256 checked. It runs in a copy of the plugin root (`bin/peek` and a
+//! `herdr-plugin.toml`), with `tests/fixtures/bin_peek/` first on `PATH`: a `curl` that serves files from a folder
+//! (no network), a `uname` that names the platform asked for, and `shasum` and `sha256sum` that log their call.
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const VERSION: &str = "1.2.3";
+
+struct Root {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    serve: PathBuf,
+    calls: PathBuf,
+}
+
+/// A copy of the plugin root at version `VERSION`, and an empty folder for the fake curl to serve.
+fn root() -> Root {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("plugin");
+    fs::create_dir_all(root.join("bin")).unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    fs::copy(repo.join("bin/peek"), root.join("bin/peek")).unwrap();
+    let manifest = fs::read_to_string(repo.join("herdr-plugin.toml")).unwrap();
+    let ours = format!("version = \"{}\"", env!("CARGO_PKG_VERSION"));
+    let manifest = manifest.replacen(&ours, &format!("version = \"{VERSION}\""), 1);
+    assert!(manifest.contains(&format!("version = \"{VERSION}\"")), "the manifest's version line");
+    fs::write(root.join("herdr-plugin.toml"), manifest).unwrap();
+    let serve = tmp.path().join("serve");
+    fs::create_dir_all(&serve).unwrap();
+    let calls = tmp.path().join("calls");
+    Root { _tmp: tmp, root, serve, calls }
+}
+
+/// A shell script at `path` that prints `name` and its arguments.
+fn program(path: &Path, name: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\necho \"{name} $*\"\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The POSIX cksum of `bytes`, which the fake checksum tools give as the hash.
+fn cksum(bytes: &[u8]) -> String {
+    let mut child = Command::new("cksum")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), bytes).unwrap();
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8(out.stdout).unwrap().split_whitespace().next().unwrap().to_string()
+}
+
+impl Root {
+    /// The release for `asset` served, with a `.sha256` saying `sum` (the right one when `None`).
+    fn serve(&self, asset: &str, sum: Option<&str>) {
+        let binary = "#!/bin/sh\necho \"release peek $*\"\n";
+        fs::write(self.serve.join(asset), binary).unwrap();
+        let sum = sum.map(String::from).unwrap_or_else(|| cksum(binary.as_bytes()));
+        fs::write(self.serve.join(format!("{asset}.sha256")), format!("{sum}  {asset}\n")).unwrap();
+    }
+
+    /// `bin/peek` with `args`, on a `uname` of `os` and `arch`.
+    fn run(&self, os: &str, arch: &str, args: &[&str]) -> Output {
+        let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin_peek");
+        Command::new(self.root.join("bin/peek"))
+            .args(args)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", fakes.display()))
+            .env("FAKE_SERVE", &self.serve)
+            .env("FAKE_CALLS", &self.calls)
+            .env("FAKE_UNAME_S", os)
+            .env("FAKE_UNAME_M", arch)
+            .output()
+            .unwrap()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(&self.calls).unwrap_or_default().lines().map(String::from).collect()
+    }
+
+    fn kept(&self) -> PathBuf {
+        self.root.join(".release").join(VERSION).join("peek")
+    }
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn prefers_the_checkout_build() {
+    let r = root();
+    program(&r.root.join("target/release/peek"), "checkout peek");
+    program(&r.kept(), "kept peek");
+    let out = r.run("Darwin", "arm64", &["viewer", "a b"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "checkout peek viewer a b\n");
+    assert!(r.calls().is_empty(), "nothing downloaded: {:?}", r.calls());
+}
+
+#[test]
+fn uses_the_kept_release() {
+    let r = root();
+    program(&r.kept(), "kept peek");
+    let out = r.run("Linux", "x86_64", &["watch", "--spawn"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "kept peek watch --spawn\n");
+    assert!(r.calls().is_empty(), "nothing downloaded: {:?}", r.calls());
+}
+
+#[test]
+fn downloads_checks_and_runs() {
+    let base = "https://github.com/nyjin/herdr-peek/releases/download/v1.2.3";
+    for (os, arch, asset, check) in [
+        ("Darwin", "arm64", "peek-macos-aarch64", "shasum -a 256"),
+        ("Linux", "x86_64", "peek-linux-x86_64", "sha256sum"),
+        ("Linux", "aarch64", "peek-linux-aarch64", "sha256sum"),
+    ] {
+        let r = root();
+        r.serve(asset, None);
+        let out = r.run(os, arch, &["link"]);
+        assert!(out.status.success(), "{os} {arch}: {}", stderr(&out));
+        assert_eq!(stdout(&out), "release peek link\n", "{os} {arch}");
+        let platform = asset.trim_start_matches("peek-");
+        assert_eq!(stderr(&out), format!("peek: downloading peek {VERSION} for {platform}\u{2026}\n"), "{os} {arch}");
+        let calls = r.calls();
+        assert_eq!(calls[..2], [format!("curl {base}/{asset}"), format!("curl {base}/{asset}.sha256")], "{os} {arch}");
+        assert!(calls[2].starts_with(&format!("{check} ")), "{os} {arch} checks with {check}: {calls:?}");
+        assert!(r.kept().is_file(), "kept for the next run");
+        // the next run finds it kept
+        let again = r.run(os, arch, &["link"]);
+        assert_eq!(stdout(&again), "release peek link\n");
+        assert_eq!(r.calls().len(), calls.len(), "no second download");
+        let left: Vec<_> = fs::read_dir(r.root.join(".release")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, [VERSION], "no partial download left beside it");
+    }
+}
+
+#[test]
+fn refuses_a_checksum_mismatch() {
+    let r = root();
+    r.serve("peek-linux-x86_64", Some("0000"));
+    let out = r.run("Linux", "x86_64", &["viewer"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).is_empty(), "nothing ran: {}", stdout(&out));
+    let err = stderr(&out);
+    assert!(err.contains("SHA-256") && err.contains("cargo build --release"), "{err}");
+    let kept: Vec<_> = fs::read_dir(r.root.join(".release")).map(|d| d.collect::<Vec<_>>()).unwrap_or_default();
+    assert!(kept.is_empty(), "nothing kept: {kept:?}");
+}
+
+#[test]
+fn a_failed_download_keeps_nothing() {
+    let r = root();
+    let out = r.run("Darwin", "arm64", &["viewer"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.contains("download") && err.contains("cargo build --release"), "{err}");
+    assert!(!r.kept().exists());
+}
+
+#[test]
+fn unsupported_platform_explains() {
+    let r = root();
+    let out = r.run("Darwin", "x86_64", &["viewer"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.contains("Darwin x86_64") && err.contains("cargo build --release"), "{err}");
+    assert!(r.calls().is_empty(), "nothing fetched: {:?}", r.calls());
+}

@@ -1,8 +1,44 @@
 #!/bin/sh
-# Runs the peek binary built in this checkout. (A release download is future work.)
+# Runs peek: this checkout's build when there is one (development), else the release binary for the plugin's version
+# and this platform, downloaded once into .release/<version>/ (git-ignored) and checked against its SHA-256.
 dir=$(cd "$(dirname "$0")/.." && pwd)
-if [ -x "$dir/target/release/peek" ]; then
-  exec "$dir/target/release/peek" "$@"
+[ -x "$dir/target/release/peek" ] && exec "$dir/target/release/peek" "$@"
+
+fail() {
+  echo "peek: $1" >&2
+  echo "  To build peek in this checkout instead: cargo build --release in $dir" >&2
+  exit 1
+}
+
+# the first `version = "..."` line, which semantic-release writes
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$dir/herdr-plugin.toml" | head -n 1)
+[ -n "$version" ] || fail "no version in $dir/herdr-plugin.toml"
+kept="$dir/.release/$version/peek"
+[ -x "$kept" ] && exec "$kept" "$@"
+
+case "$(uname -s) $(uname -m)" in
+  "Darwin arm64") platform=macos-aarch64 sum="shasum -a 256" ;;
+  "Linux x86_64") platform=linux-x86_64 sum=sha256sum ;;
+  "Linux aarch64" | "Linux arm64") platform=linux-aarch64 sum=sha256sum ;;
+  *) fail "there is no release binary for $(uname -s) $(uname -m)" ;;
+esac
+
+url="https://github.com/nyjin/herdr-peek/releases/download/v$version/peek-$platform"
+echo "peek: downloading peek $version for $platform…" >&2
+# a folder of this run's own, so two runs fetching at once never mix their files; only a checked binary is kept
+part="$dir/.release/.part-$$"
+mkdir -p "$part" || fail "cannot make $part"
+if ! curl -fsSL -o "$part/peek" "$url" || ! curl -fsSL -o "$part/peek.sha256" "$url.sha256"; then
+  rm -rf "$part"
+  fail "the download of $url failed"
 fi
-echo "peek is not built: run cargo build --release in $dir" >&2
-exit 1
+want=$(cut -d ' ' -f 1 <"$part/peek.sha256")
+got=$($sum "$part/peek" | cut -d ' ' -f 1)
+if [ -z "$want" ] || [ "$want" != "$got" ]; then
+  rm -rf "$part"
+  fail "the download's SHA-256 does not match peek-$platform.sha256"
+fi
+chmod +x "$part/peek" && mkdir -p "$dir/.release/$version" && mv "$part/peek" "$kept"
+rm -rf "$part"
+[ -x "$kept" ] || fail "cannot keep the download in $dir/.release/$version"
+exec "$kept" "$@"

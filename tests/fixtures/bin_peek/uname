@@ -1,0 +1,7 @@
+#!/bin/sh
+# A stand-in for uname in tests/bin_peek.rs: -s gives $FAKE_UNAME_S, -m gives $FAKE_UNAME_M.
+case "$1" in
+    -s) echo "$FAKE_UNAME_S" ;;
+    -m) echo "$FAKE_UNAME_M" ;;
+    *) echo "$FAKE_UNAME_S" ;;
+esac

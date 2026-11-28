@@ -1,0 +1,17 @@
+#!/bin/sh
+# A stand-in for curl in tests/bin_peek.rs: `curl ... -o <file> <url>` copies $FAKE_SERVE/<the url's last part> to
+# <file>, or fails as curl -f does (exit 22) when there is no such file. Each call is logged to $FAKE_CALLS.
+out=""
+url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        -*) ;;
+        *) url=$1 ;;
+    esac
+    shift
+done
+echo "curl $url" >>"$FAKE_CALLS"
+name=${url##*/}
+[ -f "$FAKE_SERVE/$name" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+cp "$FAKE_SERVE/$name" "$out"
