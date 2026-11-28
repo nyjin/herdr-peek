@@ -63,6 +63,11 @@ harness = false
 name = "cdp_webview"
 harness = false
 
+# `cli::watch::ensure_running` starts `<current exe> watch --spawn`: the test binary answers that call itself
+[[test]]
+name = "watch_gate"
+harness = false
+
 [profile.release]
 lto = true
 strip = true

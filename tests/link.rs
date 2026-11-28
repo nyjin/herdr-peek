@@ -410,8 +410,22 @@ fn select_looks_only_at_the_shown_tab_and_not_at_viewers() {
 }
 
 #[test]
+fn select_to_open_is_not_available_without_a_watcher() {
+    let mut f = fixture();
+    f.set("PEEK_ACCESS", "ssh");
+    let out = f.peek(&["action", "select-to-open"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!f.state.join("select").exists(), "nothing to switch");
+    let notes: Vec<String> = f.called(&["notification", "show"]).into_iter().map(|c| c.join(" ")).collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("Select to open is not available here"), "{notes:?}");
+}
+
+#[test]
 fn select_to_open_action_toggles_and_says_so() {
-    let f = fixture();
+    let mut f = fixture();
+    // a session with a clipboard to watch (on Linux without a display the session is a console's)
+    f.set("PEEK_ACCESS", "local");
     let switch = || fs::read_to_string(f.state.join("select")).unwrap();
     assert!(f.peek(&["action", "select-to-open"]).status.success());
     assert_eq!(switch(), "off");

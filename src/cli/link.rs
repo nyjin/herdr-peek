@@ -79,8 +79,13 @@ pub fn run_select(text: &str, tmp_root: &Path) -> io::Result<Option<String>> {
     Ok(Some(opened))
 }
 
-/// `peek action select-to-open`: turns select to open on or off and says which.
-pub fn toggle_select() -> io::Result<()> {
+/// `peek action select-to-open`: turns select to open on or off and says which; where the session has no
+/// clipboard to watch (`available` false: over SSH, at a console), says it is not available and changes nothing.
+pub fn toggle_select(available: bool) -> io::Result<()> {
+    if !available {
+        herdr::notify("Select to open is not available here: this session has no clipboard of yours to watch");
+        return Ok(());
+    }
     let on = !state::select_enabled();
     state::set_select_enabled(on)?;
     herdr::notify(if on { "Select to open: on" } else { "Select to open: off" });

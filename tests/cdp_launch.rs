@@ -165,7 +165,8 @@ fn a_browser_that_does_not_answer_is_skipped() {
     let main = ChannelLoop::new();
     let mut log = Vec::new();
     let candidates = [(silent.clone(), Source::Path), (broken.clone(), Source::Path), (working.clone(), Source::Path)];
-    let within = Duration::from_secs(1);
+    // the working fake must answer within it on a loaded machine (the full suite): 1 s was once too short
+    let within = Duration::from_secs(3);
     let (cache, profile) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (cache, profile) = (cache.path(), profile.path());
     let (mut started, chosen) = first(&candidates, cache, profile, &main, within, &mut log).expect("the working one");

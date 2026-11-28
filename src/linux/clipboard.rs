@@ -23,6 +23,9 @@ pub trait ClipBackend {
     fn set_png(&self, png: &[u8]) -> Result<(), String>;
 }
 
+/// A copy's error after `release`.
+const RELEASED: &str = "the clipboard was released: the viewer is exiting";
+
 /// What `change_id` read last, the last text it counted, and the change id.
 #[derive(Default)]
 struct Seen {
@@ -33,7 +36,8 @@ struct Seen {
 
 /// The clipboard the viewer copies to and the watcher watches, one per process.
 pub struct DesktopClipboard {
-    backend: Box<dyn ClipBackend + Send>,
+    /// `None` once released.
+    backend: Mutex<Option<Box<dyn ClipBackend + Send>>>,
     mark_file: PathBuf,
     seen: Mutex<Seen>,
 }
@@ -41,7 +45,20 @@ pub struct DesktopClipboard {
 impl DesktopClipboard {
     /// The clipboard behind `backend`, marking peek's copies in `mark_file` (shared by every peek process).
     pub fn new(backend: Box<dyn ClipBackend + Send>, mark_file: PathBuf) -> DesktopClipboard {
-        DesktopClipboard { backend, mark_file, seen: Mutex::new(Seen::default()) }
+        DesktopClipboard { backend: Mutex::new(Some(backend)), mark_file, seen: Mutex::new(Seen::default()) }
+    }
+
+    /// Drop the backend, before the viewer exits: on X11 and Wayland a copy lives while its owner does, and the
+    /// backend's drop hands it to a clipboard manager when one runs. The viewer ends by `process::exit`, which runs
+    /// no drop, so the composition root calls this (`driver::before_exit`). Every copy after it fails.
+    pub fn release(&self) {
+        let backend = self.backend.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(backend);
+    }
+
+    /// `f` on the backend; `None` once released.
+    fn with<R>(&self, f: impl FnOnce(&dyn ClipBackend) -> R) -> Option<R> {
+        self.backend.lock().unwrap_or_else(|e| e.into_inner()).as_deref().map(|b| f(b as &dyn ClipBackend))
     }
 }
 
@@ -51,7 +68,7 @@ impl ClipboardWatcher for DesktopClipboard {
     /// amid an unchanged text would count twice and open that text again. So the same text copied again after an
     /// image is no change. Never `Err`: a read that failed is a look with no text.
     fn change_id(&self) -> Result<u64, String> {
-        let read = self.backend.get_text();
+        let read = self.with(|b| b.get_text()).flatten();
         let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
         if read.is_some() && read != seen.counted {
             seen.counted = read.clone();
@@ -77,8 +94,8 @@ impl CopyHandler<str> for DesktopClipboard {
     /// Plain text. The mark is written first: a watcher reading the clipboard in between would otherwise take the
     /// copy for a selection to open. Without a mark nothing is copied.
     fn copy(&self, text: &str) -> Result<(), String> {
-        copy_mark::write(&self.mark_file, text)?;
-        self.backend.set_text(text)
+        let marked = |b: &dyn ClipBackend| copy_mark::write(&self.mark_file, text).and_then(|()| b.set_text(text));
+        self.with(marked).unwrap_or_else(|| Err(RELEASED.to_string()))
     }
 }
 
@@ -86,7 +103,7 @@ impl CopyHandler<Png> for DesktopClipboard {
     /// The PNG file's image; or why not (it could not be read, or was refused).
     fn copy(&self, png: &Png) -> Result<(), String> {
         let bytes = std::fs::read(&png.0).map_err(|e| format!("{}: {e}", png.0.display()))?;
-        self.backend.set_png(&bytes)
+        self.with(|b| b.set_png(&bytes)).unwrap_or_else(|| Err(RELEASED.to_string()))
     }
 }
 

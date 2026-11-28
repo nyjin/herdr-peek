@@ -1,14 +1,16 @@
 //! The composition module (spec "The mapping"): the one place that knows the OS and the access, and so the one place
 //! that picks which adapter serves each platform trait, or none. `choose` is the table, pure; `viewer` and `watch`
-//! put the chosen adapters together. Features hold what this module gave them and never ask which column they are in.
-//! `chrome` chooses the Linux viewer's Chrome, draws its download and shows why there is none.
+//! put the chosen adapters together (`viewer.rs`). Features hold what this module gave them and never ask which column
+//! they are in. `chrome` chooses the Linux viewer's Chrome, draws its download and shows why there is none.
 mod chrome;
+mod viewer;
 
 pub use chrome::{
     chrome_cache, chrome_command, chrome_failure, ensure_chrome, failure_text, launch_first, missing_libraries_help,
     missing_libraries_help_for, start_chrome, start_chrome_from, t64_names, update_chrome_in_background,
     Skips, StartedChrome, CHROME_FEED,
 };
+pub use viewer::{mark_file, profile_dir, remove_stale_profiles, viewer, watch, watcher_available};
 
 use crate::base::access::{detect, Access, EnvFacts, Os};
 use crate::base::platform::Opener;
@@ -132,8 +134,10 @@ pub fn opener() -> Arc<dyn Opener + Send + Sync> {
     let (os, access) = current();
     match choose(os, access, std::env::var("PEEK_OPEN").ok().as_deref()).opener {
         OpenerKind::Command(words) => Arc::new(CommandOpener::new(words)),
-        // until the WSL opener (`wslview`, else `explorer.exe`) comes, what `peek link` ran there before: `xdg-open`
-        OpenerKind::Wsl => Arc::new(CommandOpener::new(vec!["xdg-open".into()])),
+        OpenerKind::Wsl => {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            Arc::new(crate::wsl::opener::WslOpener::choose(&std::env::split_paths(&path).collect::<Vec<_>>()))
+        }
         OpenerKind::Notify => Arc::new(NotifyOpener),
     }
 }
@@ -177,46 +181,4 @@ pub fn tmp_root() -> PathBuf {
     let uid = unsafe { libc::getuid() };
     let dir = claude_tmpdir(std::env::var_os("CLAUDE_CODE_TMPDIR").as_deref());
     claude_tmp_root(current().0, uid, dir.as_deref())
-}
-
-/// The viewer pane for the Claude pane in `PEEK_SOURCE`; with a file, that file is shown directly. The macOS
-/// platform, with the Unix terminal and shared memory, the portable file watch, the column's opener and the
-/// pasteboard.
-#[cfg(target_os = "macos")]
-pub fn viewer(path: Option<&Path>) -> io::Result<()> {
-    use crate::mac::clipboard::Pasteboard;
-    use crate::portable::watch::NotifyWatch;
-    use crate::unix::{shm::ShmTransport, tty::UnixTty};
-    use std::rc::Rc;
-    let tty = Arc::new(UnixTty::new(&crate::base::ansi::leave()));
-    // one pasteboard, handed over as both copies
-    let clip = Rc::new(Pasteboard);
-    let (copy_text, copy_image) = (Some(clip.clone() as _), Some(clip as _));
-    let (images, watch) = (Rc::new(ShmTransport::new()), Rc::new(NotifyWatch));
-    let p = crate::mac::platform(tty, images, watch, opener(), copy_text, copy_image);
-    crate::driver::run(p, &std::env::var("PEEK_SOURCE").unwrap_or_default(), path)
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn viewer(_path: Option<&Path>) -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "the viewer needs macOS"))
-}
-
-/// The select-to-open watcher, on the clipboard this environment watches.
-#[cfg(target_os = "macos")]
-pub fn watch() -> io::Result<()> {
-    let tmp_root = tmp_root();
-    crate::cli::watch::run(&crate::mac::clipboard::Pasteboard, |text| crate::cli::link::run_select(text, &tmp_root))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn watch() -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "the clipboard watcher needs macOS"))
-}
-
-/// Whether select to open has a watcher here: the column has a clipboard to watch, and `watch` can run it (only
-/// on macOS so far).
-pub fn watcher_available() -> bool {
-    let (os, access) = current();
-    cfg!(target_os = "macos") && choose(os, access, None).watcher.is_some()
 }

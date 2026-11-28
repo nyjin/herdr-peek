@@ -91,20 +91,37 @@ fn host_restarts_again_after_a_clean_reply() {
 #[test]
 fn a_host_that_does_not_answer_gives_err() {
     let dir = tempfile::tempdir().unwrap();
+    // Each instance answers once, then hangs on the next request.
     let mut host = Host::start(fake(dir.path(), &[("FAKE_SILENT", "1")])).unwrap();
     host.set_timeout(Duration::from_millis(200));
+    assert_eq!(host.request("SEQ").unwrap(), "OK 0");
     let err = host.request("SEQ").unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
     // A hung host is ended, and the request is not sent again (a fresh host would wait on the same clipboard): one
-    // wait, not two. Nothing is sent to it again, so `asked` holds the one line.
-    assert_eq!(lines(dir.path(), "asked"), ["SEQ"]);
+    // wait, not two. Nothing is sent to it again, so `asked` holds the two lines.
+    assert_eq!(lines(dir.path(), "asked"), ["SEQ", "SEQ"]);
     assert!(!host.stopped(), "the next request may start a fresh host");
-    // The next request starts it, silent again: that restart is spent, so the host has stopped.
+    // The next request starts it (that spends the restart) and it answers; then it hangs too, and has stopped.
+    assert_eq!(host.request("SEQ").unwrap(), "OK 0");
     let again = host.request("SEQ").unwrap_err();
     assert_eq!(again.kind(), std::io::ErrorKind::TimedOut, "{again}");
     assert!(host.stopped());
     let stopped = host.request("SEQ").unwrap_err();
     assert_eq!(stopped.kind(), std::io::ErrorKind::NotConnected, "{stopped}");
+}
+
+#[test]
+fn a_fresh_host_gets_the_long_bound_for_its_first_reply() {
+    // The viewer's host waits 3 s at most (here 200 ms), but a just-started PowerShell compiles its Add-Type first:
+    // its first reply gets the long bound, so a cold start is no timeout. Each reply here takes 0.5 s.
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::start(fake(dir.path(), &[("FAKE_DELAY", "0.5")])).unwrap();
+    host.set_timeout(Duration::from_millis(200));
+    assert_eq!(host.request("SEQ").unwrap(), "OK 0", "the first reply, under the long bound");
+    let err = host.request("SEQ").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "later replies get the short one: {err}");
+    // the next request starts a fresh host, whose first reply has the long bound again
+    assert_eq!(host.request("SEQ").unwrap(), "OK 0", "a restarted host is cold too");
 }
 
 #[test]

@@ -155,6 +155,9 @@ fn cdp_snapshot_dpr1_and_2() {
     v.open(dir.path(), "bands.html", BANDS);
     assert_eq!(v.web.frame(), (800.0, 600.0));
     for (dpr, out) in [(1, (800, 600)), (2, (1600, 1200))] {
+        // the page sees the pane's density, as a Retina pane's pages do in WebKit
+        v.web.set_dpr(dpr as f64);
+        assert_eq!(v.eval("String(devicePixelRatio)"), Some(dpr.to_string()), "devicePixelRatio at dpr {dpr}");
         let tile = v.snapshot([0.0, 0.0, 800.0, 600.0], out, [9, 9, 9], Sink::Tile).expect("a tile");
         let (w, h, bytes) = rgb(&tile);
         assert_eq!((w, h), out, "at dpr {dpr}");
@@ -169,6 +172,12 @@ fn cdp_snapshot_dpr1_and_2() {
         let png_w = u32::from_be_bytes(header[16..20].try_into().unwrap());
         assert_eq!(png_w, out.0, "at dpr {dpr}");
     }
+    // a raster lowered below the density (adaptive resolution) is still rendered at the size asked for
+    let tile = v.snapshot([0.0, 0.0, 800.0, 600.0], (1200, 900), [9, 9, 9], Sink::Tile).expect("a lowered tile");
+    let (w, h, bytes) = rgb(&tile);
+    assert_eq!((w, h), (1200, 900));
+    assert_eq!(pixel(bytes, w, w / 2, 2), [255, 0, 0]);
+    assert_eq!(pixel(bytes, w, w / 2, h - 2), [0, 0, 255], "the band's bottom is the page's, not the background");
     // rendered at the density, not a 1x picture scaled up: a CSS px half red, half blue is two pixels at 2x
     let half = "<html><body style='margin:0;background:#fff'><div style='width:1px;height:1px;\
         background:linear-gradient(90deg, #f00 50%, #00f 50%)'></div></body></html>";

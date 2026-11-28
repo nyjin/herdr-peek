@@ -117,8 +117,12 @@ pub fn run(
     }
 }
 
-/// Starts the watcher detached (stdin, stdout and stderr on `/dev/null`, its own process group) and returns.
+/// Starts the watcher detached (stdin, stdout and stderr on `/dev/null`, its own process group) and returns; starts
+/// nothing where the session has no clipboard to watch (`compose::watcher_available`).
 pub fn spawn() -> io::Result<()> {
+    if !crate::compose::watcher_available() {
+        return Ok(());
+    }
     Command::new(std::env::current_exe()?)
         .arg("watch")
         .stdin(Stdio::null())
@@ -130,8 +134,12 @@ pub fn spawn() -> io::Result<()> {
 }
 
 /// Starts a watcher for this herdr server when none runs. Through `peek watch --spawn`, which returns at once, so
-/// the watcher is no child of a long-lived caller. Does nothing outside herdr; failures are ignored.
+/// the watcher is no child of a long-lived caller. Does nothing outside herdr, or where the session has no clipboard
+/// to watch (`compose::watcher_available`); failures are ignored.
 pub fn ensure_running() {
+    if !crate::compose::watcher_available() {
+        return;
+    }
     let Some(socket) = socket_path() else { return };
     // Free lock: no watcher. Let go of it at once; the new watcher takes it (and of two racing, one exits).
     if !matches!(try_lock(&lock_path(&socket)), Ok(Some(_))) {

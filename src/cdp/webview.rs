@@ -36,6 +36,8 @@ pub struct CdpWebView {
     /// The view's size in points, the slack included.
     frame: Cell<(f64, f64)>,
     zoom: Cell<f64>,
+    /// The pane's device pixel ratio: Chrome's `deviceScaleFactor`.
+    dpr: Cell<f64>,
 }
 
 impl CdpWebView {
@@ -54,6 +56,7 @@ impl CdpWebView {
             log: Rc::from(log),
             frame: Cell::new((800.0, 600.0)),
             zoom: Cell::new(1.0),
+            dpr: Cell::new(1.0),
         };
         web.set_frame(800.0, 600.0);
         web
@@ -86,13 +89,14 @@ impl CdpWebView {
         });
     }
 
-    /// The device metrics for the frame and zoom: the layout viewport in CSS px.
+    /// The device metrics for the frame, zoom and density: the layout viewport in CSS px, and the pane's dpr as the
+    /// device scale factor, so pages choose their images and media queries for it as on a Retina pane in WebKit.
     fn apply_metrics(&self) {
         let ((w, h), z) = (self.frame.get(), self.zoom.get());
         let params = json!({
             "width": (w / z).round().max(1.0) as u64,
             "height": (h / z).round().max(1.0) as u64,
-            "deviceScaleFactor": 1,
+            "deviceScaleFactor": self.dpr.get(),
             "mobile": false,
         });
         let log = self.log.clone();
@@ -223,6 +227,13 @@ impl WebView for CdpWebView {
         self.apply_metrics();
     }
 
+    fn set_dpr(&self, dpr: f64) {
+        if dpr > 0.0 && dpr != self.dpr.get() {
+            self.dpr.set(dpr);
+            self.apply_metrics();
+        }
+    }
+
     fn set_zoom(&self, pct: u32) {
         let (w, h) = self.frame.get();
         let tile_h = h - geom::slack(self.zoom.get());
@@ -250,8 +261,10 @@ impl WebView for CdpWebView {
         let z = self.zoom.get();
         let tile_h_pt = self.frame.get().1 - geom::slack(z);
         let (w_css, h_css) = (w / z, h.max(1.0) / z);
-        // rendered as many pixels wide as the pane's density asks for, not scaled from another density
-        let scale = if out_px.0 > 0 { out_px.0 as f64 / w_css } else { 1.0 };
+        // rendered as many pixels wide as the pane's density asks for, not scaled from another density: Chrome
+        // renders at the device scale factor, and the clip's scale is what is left of `out_px` after it (below 1 when
+        // the raster is lowered)
+        let scale = if out_px.0 > 0 { out_px.0 as f64 / (w_css * self.dpr.get()) } else { 1.0 };
         let images = self.images.clone();
         let conn = self.conn.clone();
         self.in_session(move |session| {

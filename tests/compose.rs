@@ -161,3 +161,39 @@ fn the_failure_text_follows_where_the_error_came_from() {
         assert!(failure_text(e).ends_with("Press any key to close.\n"), "{}", failure_text(e));
     }
 }
+
+#[test]
+fn the_profile_folder_is_under_the_runtime_dir_else_tmp() {
+    use peek::compose::profile_dir;
+    assert_eq!(profile_dir(Some(Path::new("/run/user/1000")), 42), Path::new("/run/user/1000/peek-chrome-42"));
+    assert_eq!(profile_dir(None, 42), Path::new("/tmp/peek-chrome-42"));
+    assert_eq!(profile_dir(Some(Path::new("")), 42), Path::new("/tmp/peek-chrome-42"), "an empty value is unset");
+}
+
+#[test]
+fn stale_profiles_are_removed() {
+    use peek::compose::remove_stale_profiles;
+    let dir = tempfile::tempdir().unwrap();
+    // a process that has ended: its pid is free (and, a moment later, almost surely not reused)
+    let mut ended = std::process::Command::new("true").spawn().unwrap();
+    let dead = ended.id();
+    ended.wait().unwrap();
+    let live = std::process::id();
+    let names = [
+        format!("peek-chrome-{dead}"),
+        format!("peek-chrome-{live}"),
+        format!("peek-chrome-probe-{dead}"),
+        "peek-chrome-notapid".to_string(),
+        "other-folder".to_string(),
+    ];
+    for name in &names {
+        std::fs::create_dir_all(dir.path().join(name).join("Default")).unwrap();
+    }
+    remove_stale_profiles(dir.path());
+    let left: std::collections::BTreeSet<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let expected: std::collections::BTreeSet<String> = names[1..].iter().cloned().collect();
+    assert_eq!(left, expected, "only the ended viewer's profile goes; probes and other names are not a viewer's");
+}

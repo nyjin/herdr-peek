@@ -195,3 +195,37 @@ fn png_copy_puts_the_file_bytes() {
     let missing = CopyHandler::<Png>::copy(&clip, &Png(dir.path().join("gone.png")));
     assert!(missing.is_err(), "a file that cannot be read");
 }
+
+/// A backend that says when it was dropped.
+struct Dropped(Fake, Arc<Mutex<bool>>);
+
+impl ClipBackend for Dropped {
+    fn get_text(&self) -> Option<String> {
+        self.0.get_text()
+    }
+    fn set_text(&self, t: &str) -> Result<(), String> {
+        self.0.set_text(t)
+    }
+    fn set_png(&self, png: &[u8]) -> Result<(), String> {
+        self.0.set_png(png)
+    }
+}
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        *self.1.lock().unwrap() = true;
+    }
+}
+
+#[test]
+fn release_drops_the_backend_before_the_viewer_exits() {
+    // On X11 and Wayland the copy lives while its owner does: dropping the backend lets a clipboard manager take it.
+    let dir = tempfile::tempdir().unwrap();
+    let dropped = Arc::new(Mutex::new(false));
+    let clip = DesktopClipboard::new(Box::new(Dropped(Fake::default(), dropped.clone())), mark_in(&dir));
+    CopyHandler::<str>::copy(&clip, "kept by the manager").unwrap();
+    clip.release();
+    assert!(*dropped.lock().unwrap(), "the backend is dropped");
+    assert!(CopyHandler::<str>::copy(&clip, "after").is_err(), "a copy after the release fails, and says so");
+    assert_eq!(clip.change_id().unwrap(), clip.change_id().unwrap(), "a released clipboard reads no change");
+}

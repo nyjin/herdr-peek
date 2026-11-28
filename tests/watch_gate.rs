@@ -1,0 +1,36 @@
+//! Select to open's watcher is started only where the composition table gives one (`compose::watcher_available`):
+//! `cli::watch::ensure_running` runs `<current exe> watch --spawn`, and here the current exe is this test binary, so
+//! a start is recorded rather than run. Over SSH (no watcher in the table) nothing is started; locally one is. Without
+//! the test harness: the re-entry needs this binary's own `main`, and the test sets the environment `ensure_running`
+//! reads.
+use std::path::Path;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("watch") {
+        let record = std::env::var("GATE_RECORD").expect("GATE_RECORD");
+        let mut line = args.join(" ");
+        line.push('\n');
+        let old = std::fs::read_to_string(&record).unwrap_or_default();
+        std::fs::write(&record, old + &line).unwrap();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("started");
+    std::env::set_var("PEEK_STATE_DIR", dir.path().join("state"));
+    std::env::set_var("HERDR_SOCKET_PATH", dir.path().join("herdr.sock"));
+    std::env::set_var("GATE_RECORD", &record);
+    std::fs::create_dir_all(dir.path().join("state")).unwrap();
+
+    std::env::set_var("PEEK_ACCESS", "ssh");
+    peek::cli::watch::ensure_running();
+    assert!(!Path::new(&record).exists(), "over SSH no watcher is started");
+    println!("test ensure_running_starts_no_watcher_without_one ... ok");
+
+    // the control: where the table has a watcher, the same call starts one
+    std::env::set_var("PEEK_ACCESS", "local");
+    peek::cli::watch::ensure_running();
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "watch --spawn\n");
+    println!("test ensure_running_starts_a_watcher_where_there_is_one ... ok");
+    println!("\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+}

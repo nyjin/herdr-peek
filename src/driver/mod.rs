@@ -23,6 +23,24 @@ thread_local! {
     static LOG: RefCell<Option<File>> = const { RefCell::new(None) };
     /// The shown file's change events (`Effect::Watch`); dropping the guard stops them.
     static WATCHER: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
+    /// What runs as the viewer quits, after the terminal is left (`before_exit`).
+    static BEFORE_EXIT: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+    /// The dpr the web view was last given (`set_dpr`), 0 before the first.
+    static DPR: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Run `f` on the main thread as the viewer quits, after the terminal is left and before `process::exit`, which
+/// runs no destructor: for what must be let go of first (the X11 and Wayland clipboard, so a clipboard manager can
+/// keep the last copy). Call it on the main thread, before `run`.
+pub fn before_exit(f: Box<dyn FnOnce()>) {
+    BEFORE_EXIT.with(|hooks| hooks.borrow_mut().push(f));
+}
+
+/// One line to the viewer log from outside the core (the engine's start, the web view's refusals, the background
+/// update): `{"ev": "note", "what": text}`. On the main thread; lines from before `run` opened the log are lost, so
+/// post them to the main loop before `run`.
+pub fn note(text: &str) {
+    log(serde_json::json!({"ev": "note", "what": text}), None);
 }
 
 /// The bytes of images the terminal keeps for the pane: `PEEK_IMAGE_BUDGET_MIB` (`var`) mebibytes when it is a positive
@@ -70,6 +88,7 @@ pub fn run(p: Platform, source: &str, path: Option<&Path>) -> io::Result<()> {
     core.density.scales = sys.scales.clone();
     core.density.default_font_pt = sys.default_font_pt;
     let (main, tty) = (p.main.clone(), p.tty.clone());
+    follow_dpr(&p, vp.dpr);
     VIEWER.with(|v| *v.borrow_mut() = Some((core, p)));
     terminal_on(tty.clone());
     dispatch(Event::Start(path.map(Path::to_path_buf)));
@@ -88,7 +107,9 @@ fn dispatch(ev: Event) {
     let (effects, p) = VIEWER.with(|v| {
         let mut v = v.borrow_mut();
         let (core, p) = v.as_mut().expect("the viewer runs");
-        (core.handle(ev, now), p.clone())
+        let effects = core.handle(ev, now);
+        follow_dpr(p, core.vp.dpr);
+        (effects, p.clone())
     });
     if !effects.is_empty() {
         execute(&p, effects, dispatch);
@@ -248,8 +269,18 @@ fn leave_terminal() {
     }
 }
 
+/// The web view told the pane's dpr when it changed, before the effects that may render at it.
+fn follow_dpr(p: &Platform, dpr: f64) {
+    if DPR.with(|d| d.replace(dpr)) != dpr {
+        p.web.set_dpr(dpr);
+    }
+}
+
 fn quit() -> ! {
     leave_terminal();
+    for hook in BEFORE_EXIT.with(|hooks| std::mem::take(&mut *hooks.borrow_mut())) {
+        hook();
+    }
     std::process::exit(0)
 }
 

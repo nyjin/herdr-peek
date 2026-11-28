@@ -431,6 +431,13 @@ walker has none. The trial measured `find` both ways in Chrome.
 - **Copying text** from the viewer writes OSC 52 to the viewer's pane.
   - The builder must check that herdr passes a pane's OSC 52 on to the attached client.
   - If it does not, `copy_text` is `None` over SSH too, and the toast says copying is not available.
+  - **Checked (2026-11-29, herdr 0.9.5):** it does.
+    - A pane's OSC 52 becomes herdr's own clipboard write (`AppEvent::ClipboardWrite`). The client writes it to its
+      terminal as `ESC ] 52 ; c ; <base64> BEL` when it prefers OSC 52 (`SSH_CONNECTION`, `SSH_TTY`, WSL). That was
+      seen in a pty, on a named session.
+    - At a console the client tries `wl-copy`, `xclip` and `xsel` only with a display (herdr's
+      `platform/linux.rs`), so it falls back to OSC 52 too.
+    - So SSH and Console keep `copy_text: Osc52`.
 - **Opening addresses:** `NotifyOpener` shows them in a herdr notification, as above.
 
 ## Releases

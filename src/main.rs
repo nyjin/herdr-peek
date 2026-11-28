@@ -16,7 +16,9 @@ fn main() -> ExitCode {
             let clicked = std::env::var("HERDR_PLUGIN_CLICKED_URL").unwrap_or_default();
             peek::cli::link::run_link(&clicked, &pane, &*peek::compose::opener(), &peek::compose::tmp_root())
         }
-        Some("action") if args.len() == 2 && args[1] == "select-to-open" => peek::cli::link::toggle_select(),
+        Some("action") if args.len() == 2 && args[1] == "select-to-open" => {
+            peek::cli::link::toggle_select(peek::compose::watcher_available())
+        }
         Some("action") if args.len() == 2 => peek::cli::link::run_action(&args[1], &pane),
         Some("viewer") => peek::compose::viewer(args.get(1).map(std::path::Path::new)),
         Some("watch") if args.get(1).is_some_and(|a| a == "--spawn") => peek::cli::watch::spawn(),

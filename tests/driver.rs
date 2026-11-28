@@ -40,6 +40,7 @@ impl WebView for FakeWeb {
     fn set_zoom(&self, pct: u32) {
         self.sizes.borrow_mut().push((0.0, 0.0, pct));
     }
+    fn set_dpr(&self, _dpr: f64) {}
     fn frame(&self) -> (f64, f64) {
         self.frame
     }

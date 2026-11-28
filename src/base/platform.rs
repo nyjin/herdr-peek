@@ -43,6 +43,9 @@ pub trait WebView {
     fn set_frame(&self, w_pt: f64, h_pt: f64);
     /// Set the page zoom in percent; the tile the view holds stays as tall, and the slack follows the zoom.
     fn set_zoom(&self, pct: u32);
+    /// The pane's device pixel ratio: what the page's `devicePixelRatio` reads, and what its `srcset` and
+    /// `resolution` media queries choose for. A view that follows its screen's own (WKWebView) needs nothing.
+    fn set_dpr(&self, dpr: f64);
     /// The view's size in points, the slack included.
     fn frame(&self) -> (f64, f64);
     /// The page zoom (1.0 is 100 %).

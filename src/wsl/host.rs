@@ -22,7 +22,8 @@ use std::time::Duration;
 /// The host's script, for `-EncodedCommand`.
 pub const SCRIPT: &str = include_str!("host.ps1");
 
-/// How long a reply may take: room for PowerShell's cold start and for a clipboard another program holds.
+/// How long a reply may take: room for PowerShell's cold start and for a clipboard another program holds. A
+/// process's first reply always has at least this long (`Running::fresh`), whatever `set_timeout` gave.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The command line that runs `SCRIPT` in `program` (`powershell.exe`). The script goes as `-EncodedCommand`
@@ -41,6 +42,8 @@ struct Running {
     child: Child,
     stdin: ChildStdin,
     replies: Receiver<String>,
+    /// No reply yet: the first carries PowerShell's start and its `Add-Type` compile, so it gets `TIMEOUT` at least.
+    fresh: bool,
 }
 
 impl Running {
@@ -67,15 +70,19 @@ impl Running {
                 }
             }
         });
-        Ok(Running { child, stdin, replies })
+        Ok(Running { child, stdin, replies, fresh: true })
     }
 
     /// Send `line`, wait for one reply.
     fn exchange(&mut self, line: &str, timeout: Duration) -> io::Result<String> {
         writeln!(self.stdin, "{line}")?;
         self.stdin.flush()?;
+        let timeout = if self.fresh { timeout.max(TIMEOUT) } else { timeout };
         match self.replies.recv_timeout(timeout) {
-            Ok(reply) => Ok(reply),
+            Ok(reply) => {
+                self.fresh = false;
+                Ok(reply)
+            }
             Err(RecvTimeoutError::Timeout) => {
                 let why = format!("the PowerShell host did not answer in {timeout:?}");
                 Err(io::Error::new(io::ErrorKind::TimedOut, why))
@@ -109,7 +116,8 @@ impl Host {
         Ok(Host { cmd, running: Some(running), may_restart: true, timeout: TIMEOUT })
     }
 
-    /// How long a reply may take before the host is taken for dead (10 s).
+    /// How long a reply may take before the host is taken for dead (10 s; the viewer's is shorter). A process's first
+    /// reply has 10 s at least: it carries PowerShell's start.
     pub fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
     }

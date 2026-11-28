@@ -74,6 +74,9 @@ impl WebView for MacWebView {
         self.web.setFrameSize(NSSize::new(w_pt, h_pt + geom::slack(self.zoom())));
     }
 
+    /// Nothing: WKWebView takes its density from the window's screen, as a Retina pane's pages expect.
+    fn set_dpr(&self, _dpr: f64) {}
+
     fn set_zoom(&self, pct: u32) {
         let (w, h) = self.frame();
         let tile_h = h - geom::slack(self.zoom());
