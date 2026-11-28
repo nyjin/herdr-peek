@@ -1,0 +1,75 @@
+//! The portable main loop (`portable::main_loop::ChannelLoop`): posted jobs in order, timers by due time, posts from
+//! other threads. Each test runs the loop with `run_until`, which returns once its condition holds after a job.
+use peek::base::platform::MainLoop;
+use peek::portable::main_loop::ChannelLoop;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+/// A shared list the jobs push to.
+fn seen() -> Arc<Mutex<Vec<String>>> {
+    Arc::new(Mutex::new(Vec::new()))
+}
+
+fn push(seen: &Arc<Mutex<Vec<String>>>, what: &str) -> Box<dyn FnOnce() + Send> {
+    let (seen, what) = (seen.clone(), what.to_string());
+    Box::new(move || seen.lock().unwrap().push(what))
+}
+
+fn count(seen: &Arc<Mutex<Vec<String>>>) -> usize {
+    seen.lock().unwrap().len()
+}
+
+#[test]
+fn posts_run_in_order() {
+    let main = ChannelLoop::new();
+    let s = seen();
+    for what in ["a", "b", "c"] {
+        main.post(push(&s, what));
+    }
+    // a job may post another: it runs after those already queued
+    let (s2, poster) = (s.clone(), main.poster());
+    main.post(Box::new(move || poster(push(&s2, "posted by d"))));
+    main.run_until(|| count(&s) == 4);
+    assert_eq!(*s.lock().unwrap(), ["a", "b", "c", "posted by d"]);
+}
+
+#[test]
+fn after_runs_timers_by_due_time() {
+    let main = ChannelLoop::new();
+    let s = seen();
+    main.after(30, push(&s, "30 ms"));
+    main.after(10, push(&s, "10 ms"));
+    // two due at the same time run in the order they were asked for
+    main.after(20, push(&s, "20 ms, first"));
+    main.after(20, push(&s, "20 ms, second"));
+    main.run_until(|| count(&s) == 4);
+    // by due time, whatever the machine's speed: once several are due, the earliest runs first
+    assert_eq!(*s.lock().unwrap(), ["10 ms", "20 ms, first", "20 ms, second", "30 ms"]);
+}
+
+#[test]
+fn a_timer_can_set_a_timer() {
+    // `after` is called on the loop's thread, from inside a timer too
+    let main = Rc::new(ChannelLoop::new());
+    let s = seen();
+    let (inner, s2) = (main.clone(), s.clone());
+    main.after(5, Box::new(move || inner.after(5, push(&s2, "second"))));
+    main.run_until(|| count(&s) == 1);
+    assert_eq!(*s.lock().unwrap(), ["second"]);
+}
+
+#[test]
+fn poster_from_another_thread_reaches_the_loop() {
+    let main = ChannelLoop::new();
+    let s = seen();
+    let poster = main.poster();
+    let s2 = s.clone();
+    let thread = std::thread::spawn(move || {
+        for what in ["one", "two"] {
+            poster(push(&s2, what));
+        }
+    });
+    main.run_until(|| count(&s) == 2);
+    thread.join().unwrap();
+    assert_eq!(*s.lock().unwrap(), ["one", "two"]);
+}

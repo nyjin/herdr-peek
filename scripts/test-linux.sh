@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# `cargo test` on Linux: in `rust:1-bookworm` on the `colima` Docker context, named on the command so the current
-# Docker context stays as it is. Prints the test summary; on failure the whole output, and exits non-zero.
+# `cargo test` on Linux: `scripts/test-linux.sh [cargo test args…]`, in the image `scripts/linux-test.Dockerfile`
+# describes (`rust:1-bookworm` with Chromium, CJK fonts, Xvfb and xclip), on the `colima` Docker context, named on the
+# command so the current Docker context stays as it is. The arguments go to `cargo test` as they are
+# (`--test main_loop`, a filter). Prints the test summary; on failure the whole output, and exits non-zero.
+#
+# The image is tagged `peek-linux-test:<hash of the Dockerfile>` and built only when no image has that tag, so it is
+# built again exactly when the Dockerfile changed.
 #
 # The repository's main checkout is mounted read-only at its own absolute path, so a worktree's `.git` file (an
 # absolute path into the main checkout's `.git`) resolves inside the container. A worktree outside the main checkout
@@ -20,6 +25,13 @@ case "$top" in
     *) mounts+=(-v "$top:$top:ro") ;;
 esac
 
+dockerfile="$top/scripts/linux-test.Dockerfile"
+image="peek-linux-test:$(git hash-object "$dockerfile" | cut -c1-12)"
+if ! docker --context colima image inspect "$image" >/dev/null 2>&1; then
+    echo "test-linux: building $image" >&2
+    docker --context colima build -q -t "$image" -f "$dockerfile" "$top/scripts" >/dev/null
+fi
+
 volume="peek-target-$(printf '%s' "${top##*/}" | tr -c 'A-Za-z0-9_.-' '-')"
 
 log=$(mktemp "${TMPDIR:-/tmp}/peek-test-linux.XXXXXX")
@@ -34,8 +46,9 @@ docker --context colima run --rm \
     -v peek-cargo:/usr/local/cargo/registry \
     -e CARGO_TARGET_DIR=/target \
     -w "$top" \
-    rust:1-bookworm \
-    sh -c "git config --global --add safe.directory '*' && cargo test --color never 2>&1" >"$log" 2>&1 || status=$?
+    "$image" \
+    sh -c 'git config --global --add safe.directory "*" && cargo test --color never "$@" 2>&1' test-linux "$@" \
+    >"$log" 2>&1 || status=$?
 
 if [ "$status" -ne 0 ]; then
     cat "$log"
