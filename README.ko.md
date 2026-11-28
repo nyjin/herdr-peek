@@ -80,7 +80,7 @@ command = "nyjin.peek:toggle-view"
 0.6.x까지 peek은 GitHub PR을 GitHub API로 받아 뷰어에 보여 주었습니다. 그러려면 토큰(`peek auth github`)이 필요했고, 받아 온 페이지는 캐시에 남겼습니다. 이제 PR 주소도 다른 웹 주소처럼 브라우저에서 열리고 `peek auth`는 없어졌습니다. peek은 토큰과 캐시를 더 이상 읽거나 쓰지 않습니다. 이전 버전이 남긴 것은 직접 지우세요.
 
 ```sh
-security delete-generic-password -s peek   # macOS 키체인의 토큰
+while security delete-generic-password -s peek >/dev/null 2>&1; do :; done   # 키체인에 저장한 토큰 전부
 rm -rf ~/.cache/peek/links                 # 받아 온 페이지
 ```
 

@@ -18,8 +18,8 @@ impl Choices {
     }
 }
 
-/// A page opens, whichever way: an item, a digit, a toggle, a reload, Back or a file change. The list, if it stood, is done
-/// (decision 9), and the view goes to `keep_top` once the page is loaded.
+/// A page opens, whichever way: an item, a digit, a toggle, a reload, Back or a file change. The list, if it
+/// stood, is done (decision 9), and the view goes to `keep_top` once the page is loaded.
 pub fn page_opens(choices: &mut Choices, doc: &mut Document, keep_top: Option<u64>) {
     choices.items.clear();
     doc.keep_top = keep_top;

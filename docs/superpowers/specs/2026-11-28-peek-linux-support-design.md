@@ -40,8 +40,7 @@ engine and shown in the pane beside it with Kitty graphics. Targets, from the la
     volume per checkout.
   - CI (`.github/workflows/check.yml`) runs `cargo test` on `ubuntu-latest` and `macos-latest` for branches and pull
     requests only, not on pushes to main.
-- **Off macOS, `src/main.rs` refuses** the viewer ("the viewer needs macOS"), the clipboard watcher and the token
-  store.
+- **Off macOS, `src/main.rs` refuses** the viewer ("the viewer needs macOS") and the clipboard watcher.
 - **Linux adapters to write** for the traits in `src/base/platform.rs`:
   - `WebView`: load, eval, frame, zoom, snapshot;
   - `MainLoop`;

@@ -80,7 +80,7 @@ Pages take the terminal's colours: background, text, links and find marks, and s
 Up to 0.6.x, peek fetched GitHub PRs through the GitHub API and showed them in the viewer; it needed a token (`peek auth github`) and kept fetched pages in a cache. PR addresses now open in the browser like any other web address, and `peek auth` is gone. peek no longer reads or writes the token or the cache; remove what an earlier version left:
 
 ```sh
-security delete-generic-password -s peek   # the token in the macOS Keychain
+while security delete-generic-password -s peek >/dev/null 2>&1; do :; done   # every token it stored in the Keychain
 rm -rf ~/.cache/peek/links                 # the fetched pages
 ```
 

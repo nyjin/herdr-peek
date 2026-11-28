@@ -418,8 +418,7 @@ address and no path, shows "Nothing to show". The token and the cache an earlier
 ## Tests
 
 - `cargo test` covers the platform-neutral modules: resolution (the old Python cases ported), classification, page
-  building, find query building, tile and placement arithmetic, Kitty command encoding, REST requests against a local
-  fake server, state and `/tmp` layout.
+  building, find query building, tile and placement arithmetic, Kitty command encoding, state and `/tmp` layout.
 - Since 2026-11-22 the viewer's rules are tested too: the core takes events and returns effects, so `tests/core_*.rs`
   feed it keys, mouse reports, answers and timers and check the effects and the state (row 1, toasts and find; the
   pointer, selection, hover and links; the document, tiles, relayout, screenshot, colour query and choice list; stale
@@ -434,8 +433,7 @@ address and no path, shows "Nothing to show". The token and the cache an earlier
 
 ## Left to the implementer
 
-The exact keys for the find toggles, tooltip placement, tile budget tuning, the font size formula, error page wording,
-and the HTTP client crate.
+The exact keys for the find toggles, tooltip placement, tile budget tuning, the font size formula, and error page wording.
 
 ## Select to open (0.6.0, decided 2026-11-16)
 

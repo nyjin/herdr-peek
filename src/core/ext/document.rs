@@ -1,6 +1,6 @@
 //! The shown document: the start, an open (waiting for the pane's cell size and the colour answer first), its page
-//! built and loaded, the ready poll, late images, the shown file's changes, and a
-//! resize while no page is shown. What a measure was for is handed on from here (`measured`).
+//! built and loaded, the ready poll, late images, the shown file's changes, and a resize while no page is shown.
+//! What a measure was for is handed on from here (`measured`).
 use super::{log, log_since};
 use crate::base::geom::{Density, Geometry};
 use crate::base::model::{Item, Mode};
