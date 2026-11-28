@@ -1,9 +1,9 @@
 //! The layer direction: a file imports only its own layer or lower ones, and an adapter imports only `base` and its
 //! own folder. The layers, lowest first: `base/`, `services/`, `core/`, and the entry points (`main.rs`, `lib.rs`,
-//! `compose.rs`, `cli/`, `driver/`). The adapters (`mac/`, `unix/`, `portable/`, `cdp/`, `linux/`, `wsl/`) stand
+//! `compose/`, `cli/`, `driver/`). The adapters (`mac/`, `unix/`, `portable/`, `cdp/`, `linux/`, `wsl/`) stand
 //! beside them; only the entry points import them. Imports are read from every `crate::…` and `super::…` path,
 //! outside comments. The features (`core/`, `services/`, `driver/`, `cli/`) never ask which OS or access they run
-//! in: the composition module (`compose.rs`) chooses for them.
+//! in: the composition module (`compose/`) chooses for them.
 use std::path::{Path, PathBuf};
 
 /// Files that count as the entry layer for now, and the task that ends the exception: none left.
@@ -248,7 +248,7 @@ fn features_name_no_access_or_target_os() {
     assert_eq!(violations("cli/sample.rs", "use crate::compose::{opener, watcher_available};"), Vec::<String>::new());
     assert_eq!(violations("base/sample.rs", "use crate::base::access::Access;"), Vec::<String>::new());
     // what stays allowed: the composition module and the adapters, and a comment
-    assert_eq!(platform_names("compose.rs", "match (Os::Mac, Access::Ssh) {}"), Vec::<String>::new());
+    assert_eq!(platform_names("compose/mod.rs", "match (Os::Mac, Access::Ssh) {}"), Vec::<String>::new());
     assert_eq!(platform_names("mac/sample.rs", "#[cfg(target_os = \"macos\")]"), Vec::<String>::new());
     assert_eq!(platform_names("cli/sample.rs", "// the old `target_os` branch went to compose"), Vec::<String>::new());
 }
@@ -283,9 +283,11 @@ fn the_adapter_folders_are_scanned() {
 #[test]
 fn compose_is_an_entry_module_and_the_new_folders_are_adapters() {
     // the composition module ranks with the entry points: it may import adapters and the features below it
-    assert_eq!(file_layer("compose.rs"), Some(Layer::Ranked(4)));
+    assert_eq!(file_layer("compose/mod.rs"), Some(Layer::Ranked(4)));
+    assert_eq!(file_layer("compose/chrome.rs"), Some(Layer::Ranked(4)));
+    assert_eq!(violations("compose/chrome.rs", "use super::locate_env; use crate::cdp::chrome;"), Vec::<String>::new());
     let fine = "use crate::{base::access::Access, services::state, mac::clipboard::Pasteboard, cdp::CdpWebView};";
-    assert_eq!(violations("compose.rs", fine), Vec::<String>::new());
+    assert_eq!(violations("compose/mod.rs", fine), Vec::<String>::new());
     assert_eq!(violations("cli/sample.rs", "use crate::compose::viewer;"), Vec::<String>::new());
     // and the layers below it do not import it, nor does the driver: `compose` calls `driver::run` and holds the
     // adapters, so an import from the driver would be a cycle and a way into them
