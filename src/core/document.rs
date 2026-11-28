@@ -5,7 +5,7 @@ use std::path::PathBuf;
 pub struct Document {
     pub item: Option<Item>,
     pub mode: Mode,
-    /// What the bar shows at its left: the file's name, a fetched page's title, or a message.
+    /// What the bar shows at its left: the file's name or a message.
     pub title: String,
     /// The number of the latest page load: a reply about an older load is stale.
     pub marker: u64,

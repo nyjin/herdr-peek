@@ -8,7 +8,7 @@ use common::Temp;
 use peek::base::ansi;
 use peek::base::geom::{self, Geometry, Viewport, TERMINAL_BUDGET};
 use peek::base::input::{Key, Mouse, MouseKind};
-use peek::base::model::{Action, Fetched, Item, Mode, ViewState};
+use peek::base::model::{Action, Item, Mode, ViewState};
 use peek::base::platform::{LocalTime, Payload, Sink};
 use peek::core::ext::jobs::NUDGE_JS;
 use peek::core::lock::{Lock, RelayoutReq};
@@ -38,7 +38,7 @@ fn env() -> Env {
 }
 
 fn item_at(path: &Path) -> Item {
-    Item { label: path.display().to_string(), path: Some(path.to_path_buf()), url: None, line: None }
+    Item { label: path.display().to_string(), path: Some(path.to_path_buf()), line: None }
 }
 
 /// Nothing shown yet.
@@ -591,54 +591,20 @@ fn reload_toggle_and_back_under_the_list_do_what_they_did() {
     list(&mut v);
     let Some(Effect::Measure(Measure::Open(ask))) = v.on_key(Key::Char('h'), 1.0, 1.0).pop() else { panic!() };
     assert_eq!((ask.item.label.as_str(), ask.keep_top), ("/a.md", Some(4)));
-    // a link page: once the theme is built, `r` fetches it again, fresh, for the press's open; the list is done, and
-    // the view goes back to the old top once the page loads (decision 9)
-    let mut v = shown(&e);
-    let url = "https://github.com/o/r/pull/1".to_string();
-    v.doc.item = Some(Item { label: url.clone(), path: None, url: Some(url.clone()), line: None });
-    v.vp.view_top = 7;
-    list(&mut v);
-    let before = v.doc.asked;
-    assert_eq!(v.on_key(Key::Char('r'), 1.0, 1.0), asks(1));
-    let token = v.doc.asked;
-    assert_ne!(token, before);
-    assert!(v.choices.standing());
-    let fx = v.timer(Timer::AskDeadline { id: 1 }, 301.0);
-    assert_eq!(fx.last(), Some(&Effect::Fetch { url, fresh: true, token }));
-    assert!(!v.choices.standing());
-    assert_eq!(v.doc.keep_top, Some(7));
 }
 
 #[test]
-fn late_fetch_after_the_choice_list_is_dropped() {
+fn a_state_item_without_a_path_shows_nothing_to_show() {
+    // what an older `peek link` wrote for a PR address: a web address and no path
+    let old = r#"{"label":"https://github.com/o/r/pull/1","path":null,"url":"https://github.com/o/r/pull/1","line":null}"#;
+    let item: Item = serde_json::from_str(old).unwrap();
     let e = env();
     let mut v = viewer(&e);
-    let url = "https://github.com/o/r/pull/1".to_string();
-    let link = Item { label: url.clone(), path: None, url: Some(url.clone()), line: None };
-    let fx = v.open(link, Mode::Rendered, None);
+    let fx = v.open(item, Mode::Rendered, None);
     let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
     let fx = v.measured(m.clone(), reading(G), 1.0);
-    assert_eq!(fx[0], Effect::Watch(None));
-    assert_eq!(fx.last(), Some(&Effect::Fetch { url: url.clone(), fresh: false, token: 1 }));
-    // the list comes while the fetch runs: the fetch's page never replaces it
-    let list = listed(&e);
-    v.on_state(list, false, 1.0);
-    let (title, html) = ("PR 1".to_string(), "<p>body</p>".to_string());
-    let fetched = Fetched { title, html, url: url.clone(), fetched_at: String::new() };
-    assert_eq!(v.fetched(1, url.clone(), fetched.clone(), 2.0), vec![]);
-    assert_eq!(v.doc.title, "Choose a file");
-    // a fetch for the open asked for last shows its page under its title
-    let fx = v.on_key(Key::Char('1'), 3.0, 3.0);
-    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
-    v.measured(m.clone(), reading(G), 4.0);
-    let link = Item { label: url.clone(), path: None, url: Some(url.clone()), line: None };
-    let fx = v.open(link, Mode::Rendered, None);
-    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
-    let fx = v.measured(m.clone(), reading(G), 5.0);
-    let Some(Effect::Fetch { token, .. }) = fx.last() else { panic!("{fx:?}") };
-    let fx = v.fetched(*token, url, fetched, 6.0);
-    assert_eq!(v.doc.title, "PR 1");
-    assert!(matches!(fx.last(), Some(Effect::Load { .. })), "{fx:?}");
+    assert!(fx.iter().any(|f| matches!(f, Effect::Write(w) if w.contains("Nothing to show"))), "{fx:?}");
+    assert!(!fx.iter().any(|f| matches!(f, Effect::Load { .. })), "{fx:?}");
 }
 
 #[test]

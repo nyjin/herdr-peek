@@ -1,9 +1,9 @@
 //! The shown document: the start, an open (waiting for the pane's cell size and the colour answer first), its page
-//! built and loaded (a link's page fetched first), the ready poll, late images, the shown file's changes, and a
+//! built and loaded, the ready poll, late images, the shown file's changes, and a
 //! resize while no page is shown. What a measure was for is handed on from here (`measured`).
 use super::{log, log_since};
 use crate::base::geom::{Density, Geometry};
-use crate::base::model::{Fetched, Item, Mode};
+use crate::base::model::{Item, Mode};
 use crate::core::history::Place;
 use crate::core::lock::RelayoutReq;
 use crate::core::{choices, Effect, Measure, OpenAsk, Reading, Reply, Timer, Viewer};
@@ -121,47 +121,21 @@ impl Viewer {
         self.doc.title = self.doc.file_name(&item.label);
         choices::page_opens(&mut self.choices, &mut self.doc, keep_top);
         self.row1.close_find();
-        // a file is followed for changes; a link is not
+        // the shown file is followed for changes
         let mut fx = vec![Effect::Watch(item.path.clone())];
         fx.extend(self.draw_bar());
         if keep_top.is_none() {
             let name = self.doc.title.clone();
             fx.extend(self.message(&[format!("Loading {name} ...")]));
         }
-        if let Some(path) = item.path {
-            let built = page::build(&Doc::File(path.clone()), &self.page_options(item.line));
-            fx.extend(match built {
-                Ok(html) => self.load_page(html, now_ms),
-                Err(e) => self.message(&[format!("Cannot show {}: {e}", path.display())]),
-            });
+        let Some(path) = item.path else {
+            fx.extend(self.message(&["Nothing to show".into()]));
             return fx;
-        }
-        match item.url {
-            Some(url) => fx.extend(self.fetch_link(url, false)),
-            None => fx.extend(self.message(&["Nothing to show".into()])),
-        }
-        fx
-    }
-
-    /// Fetch a GitHub link's page off the main thread (`Effect::Fetch`), for the open asked for last: a later open or
-    /// the list, asked for before it is done, makes it stale.
-    pub(super) fn fetch_link(&mut self, url: String, fresh: bool) -> Vec<Effect> {
-        vec![Effect::Fetch { url, fresh, token: self.doc.asked }]
-    }
-
-    /// A link's page fetched for open `token` (an error page when the fetch failed): shown under its title, unless a
-    /// later open or the list made it stale.
-    pub fn fetched(&mut self, token: u64, url: String, fetched: Fetched, now_ms: f64) -> Vec<Effect> {
-        if self.doc.asked != token {
-            return Vec::new();
-        }
-        // the bar names the issue, page or PR rather than the last part of its address
-        self.doc.title = fetched.title.clone();
-        let mut fx = self.draw_bar();
-        let opts = self.page_options(None);
-        fx.extend(match page::build(&Doc::Fetched(fetched), &opts) {
+        };
+        let built = page::build(&Doc::File(path.clone()), &self.page_options(item.line));
+        fx.extend(match built {
             Ok(html) => self.load_page(html, now_ms),
-            Err(e) => self.message(&[format!("Cannot show {url}: {e}")]),
+            Err(e) => self.message(&[format!("Cannot show {}: {e}", path.display())]),
         });
         fx
     }

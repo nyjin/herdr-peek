@@ -98,7 +98,7 @@ impl Fixture {
 
     fn shown(&self) -> Option<Vec<String>> {
         let st = self.view()?;
-        Some(st.items.iter().map(|i| i.url.clone().unwrap_or_else(|| i.path.clone().unwrap().display().to_string())).collect())
+        Some(st.items.iter().map(|i| i.path.clone().unwrap().display().to_string()).collect())
     }
 
     fn write_viewer(&self, pane: &str) {
@@ -108,7 +108,7 @@ impl Fixture {
 }
 
 fn path_item(path: &Path, line: Option<u32>) -> Item {
-    Item { label: path.display().to_string(), path: Some(path.to_path_buf()), url: None, line }
+    Item { label: path.display().to_string(), path: Some(path.to_path_buf()), line }
 }
 
 #[test]
@@ -193,17 +193,15 @@ fn link_resolves_relative() {
 }
 
 #[test]
-fn link_url_item() {
+fn a_pr_address_opens_in_the_browser() {
     let f = fixture();
-    for (clicked, url) in [
-        ("https://github.com/o/r/pull/7/files", "https://github.com/o/r/pull/7"),
-    ] {
-        let out = f.click(clicked);
-        assert!(out.status.success());
-        let item = Item { label: url.into(), path: None, url: Some(url.into()), line: None };
-        assert_eq!(f.view().unwrap().items, vec![item]);
-    }
-    assert!(f.called(&["pane", "get"]).is_empty());
+    let url = "https://github.com/acme/app/pull/42";
+    let out = f.click(url);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // PEEK_OPEN points at the fake, so the hand-off to the browser is logged as a call with the address alone.
+    assert_eq!(f.called(&[url]).len(), 1);
+    assert!(f.view().is_none());
+    assert!(f.opens().is_empty());
 }
 
 #[test]

@@ -28,7 +28,7 @@ fn shown(dir: &Temp) -> Viewer {
     let mut v = viewer(dir);
     let doc = dir.root.join("doc.md");
     v.vp.doc_h = 4000.0;
-    v.doc.item = Some(Item { label: "doc.md".into(), path: Some(doc), url: None, line: None });
+    v.doc.item = Some(Item { label: "doc.md".into(), path: Some(doc), line: None });
     peek::core::begin_page(&mut v.doc, &mut v.tiles);
     v.doc.loaded = true;
     v
@@ -51,7 +51,7 @@ fn start_asks_the_terminal_and_measures_then_opens_the_file_or_waits() {
     let mut v = viewer(&dir);
     let path = PathBuf::from("/x/doc.md");
     let fx = v.handle(Event::Start(Some(path.clone())), 1.0);
-    let item = Item { label: "/x/doc.md".into(), path: Some(path), url: None, line: None };
+    let item = Item { label: "/x/doc.md".into(), path: Some(path), line: None };
     let open = OpenAsk { item, mode: Mode::Rendered, keep_top: None, token: 1, tries: 0 };
     assert_eq!(fx, [asks(1), vec![Effect::Measure(Measure::Start), Effect::Measure(Measure::Open(open))]].concat());
 }

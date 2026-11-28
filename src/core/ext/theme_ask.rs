@@ -4,9 +4,8 @@
 //! deadline.
 use super::log;
 use crate::base::ansi;
-use crate::core::history::Place;
 use crate::core::theme_state::AfterAsk;
-use crate::core::{choices, Effect, Timer, Viewer};
+use crate::core::{Effect, Timer, Viewer};
 use serde_json::json;
 
 /// How long the terminal has to answer.
@@ -63,14 +62,9 @@ impl Viewer {
     fn after_ask(&mut self, then: AfterAsk) -> Vec<Effect> {
         match then {
             // the reload's open, unless an open or the list asked for meanwhile made its token stale (decision 8)
-            AfterAsk::Reload { place: Some(place), token: Some(token) } if self.doc.asked == token => match place {
-                Place { item, top, .. } if item.path.is_none() && item.url.is_some() => {
-                    // fetched again without `open_now`: the list, if it stood, is done as well (decision 9)
-                    choices::page_opens(&mut self.choices, &mut self.doc, Some(top));
-                    self.fetch_link(item.url.unwrap(), true)
-                }
-                p => self.open(p.item, p.mode, Some(p.top)),
-            },
+            AfterAsk::Reload { place: Some(p), token: Some(token) } if self.doc.asked == token => {
+                self.open(p.item, p.mode, Some(p.top))
+            }
             AfterAsk::Reload { .. } => Vec::new(),
         }
     }

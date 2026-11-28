@@ -23,7 +23,7 @@ const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
 /// Document `name`, in a folder no file is in.
 fn item(name: &str) -> Item {
     let path = common::nowhere().join(name);
-    Item { label: path.display().to_string(), path: Some(path), url: None, line: None }
+    Item { label: path.display().to_string(), path: Some(path), line: None }
 }
 
 /// A 120 x 40 pane of 10 x 20 px cells at dpr 2 and page zoom 150 %, showing `notes.md` (page load 1, done at 0 ms),

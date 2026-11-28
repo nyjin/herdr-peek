@@ -1,6 +1,5 @@
 //! The services layer: neutral modules with heavier dependencies (syntect, HTTP, child processes) and no viewer
 //! state. They build on `base`.
-pub mod fetch;
 pub mod filekind;
 pub mod herdr;
 pub mod overlay;

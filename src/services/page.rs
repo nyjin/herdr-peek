@@ -1,7 +1,7 @@
-//! The page the viewer loads: markdown, source, image, SVG, HTML or fetched content in peek's template (theme,
+//! The page the viewer loads: markdown, source, image, SVG or HTML in peek's template (theme,
 //! font size, CSP, find highlight styles). (Task 3)
 use crate::base::color::Rgb;
-use crate::base::model::{Fetched, Mode};
+use crate::base::model::Mode;
 use crate::base::text::esc;
 use crate::services::filekind::{kind_of, syntax_for, FileKind, SYNTAXES};
 use crate::services::script::dom;
@@ -22,7 +22,6 @@ use syntect::util::LinesWithEndings;
 
 pub enum Doc {
     File(PathBuf),
-    Fetched(Fetched),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,15 +76,8 @@ pub fn page_url(path: &Path, marker: u64) -> String {
 }
 
 fn page(doc: &Doc, opts: &PageOptions, absolute: bool, cap: usize) -> io::Result<String> {
-    let path = match doc {
-        Doc::Fetched(f) => {
-            return Ok(match opts.mode {
-                Mode::Source => source_page(&f.html, SYNTAXES.find_syntax_by_extension("html"), &f.title, opts, cap),
-                Mode::Rendered => fetched_page(f, opts, absolute),
-            });
-        }
-        Doc::File(path) => std::path::absolute(path)?,
-    };
+    let Doc::File(path) = doc;
+    let path = std::path::absolute(path)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
     let folder = folder_url(path.parent().unwrap_or(Path::new("/")));
     match (kind_of(&path), opts.mode) {
@@ -184,9 +176,6 @@ img { max-width: 100%; }
 blockquote { margin: .8em 0; padding: 0 1em; color: var(--subtext0); border-left: 3px solid var(--overlay0); }
 hr { border: none; border-top: 1px solid var(--surface0); }
 .footnote-definition { font-size: .9em; color: var(--subtext0); }
-header.fetched { margin: 1em 0; padding-bottom: .4em; border-bottom: 1px solid var(--surface0); }
-header.fetched h1 { margin: 0 0 .3em; padding: 0; border: none; }
-header.fetched p { margin: 0; font-size: .85em; color: var(--subtext0); }
 ";
 
 /// The source view's styles, on its DOM (`script::dom`).
@@ -325,21 +314,6 @@ fn html_file_page(text: &str, folder: &str, opts: &PageOptions, absolute: bool) 
     // After <head>, else <html>, else the doctype: anything before the doctype puts the page in quirks mode.
     let at = [&*HEAD, &*HTML, &*DOCTYPE].iter().find_map(|re| re.find(&text)).map_or(0, |m| m.end());
     format!("{}{add}{}", &text[..at], &text[at..])
-}
-
-fn fetched_page(f: &Fetched, opts: &PageOptions, absolute: bool) -> String {
-    let url = esc(&f.url);
-    let header = format!(
-        "<header class=\"fetched\"><h1>{}</h1><p><a href=\"{url}\">{url}</a> &middot; \
-         Fetched <time datetime=\"{at}\">{at}</time></p></header>",
-        esc(&f.title),
-        at = esc(&f.fetched_at),
-    );
-    let (head, body) = references(absolute, &f.url, false, |base| match base {
-        Some(base) => rebase_attrs(&f.html, base),
-        None => f.html.clone(),
-    });
-    template(opts, &f.title, &head, PROSE_CSS, "prose", &format!("{header}\n{body}"))
 }
 
 /// Line numbers and code in a table, one row per line (`id="L<n>"`, the marked line `class="hit"`); highlighted

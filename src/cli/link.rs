@@ -23,26 +23,19 @@ pub fn run_link(clicked: &str, pane: &str) -> io::Result<()> {
     if clicked.trim().is_empty() {
         return Err(not_in_herdr("HERDR_PLUGIN_CLICKED_URL"));
     }
-    let items = match classify(clicked) {
-        // A web address that only looks like a file (…/blob/main/README.md) goes to the browser.
-        Target::Path { text, .. } if is_web_address(&text) => {
-            return CommandOpener::from_env().open(&text);
-        }
-        Target::Path { text, line } => {
-            let ctx = context(&herdr::pane_get(pane)?);
-            let found = resolve::candidates(&text, &ctx);
-            if found.is_empty() {
-                herdr::notify(&format!("File not found: {text}"));
-                return Ok(());
-            }
-            found.into_iter().map(|p| Item { label: label(&p, &ctx.home), path: Some(p), url: None, line }).collect()
-        }
-        link => {
-            let url = link.url().expect("a link target has a web address");
-            vec![Item { label: url.clone(), path: None, url: Some(url), line: None }]
-        }
-    };
-    show(pane, items)
+    let Target { text, line } = classify(clicked);
+    // A web address, a GitHub PR among them, goes to the browser, also one that only looks like a file
+    // (…/blob/main/README.md).
+    if is_web_address(&text) {
+        return CommandOpener::from_env().open(&text);
+    }
+    let ctx = context(&herdr::pane_get(pane)?);
+    let found = resolve::candidates(&text, &ctx);
+    if found.is_empty() {
+        herdr::notify(&format!("File not found: {text}"));
+        return Ok(());
+    }
+    show(pane, found.into_iter().map(|p| Item { label: label(&p, &ctx.home), path: Some(p), line }).collect())
 }
 
 /// Send `name` (one of `Action::COMMANDS`) to the viewer that belongs to `pane` (a Claude pane or the viewer itself).
@@ -81,7 +74,7 @@ pub fn run_select(text: &str) -> io::Result<Option<String>> {
     let ctx = context(&herdr::pane_get(pane)?);
     let Some((found, line)) = select::resolve(text, &ctx) else { return Ok(None) };
     let opened = format!("{} beside {pane}", label(&found[0], &ctx.home));
-    let items = found.into_iter().map(|p| Item { label: label(&p, &ctx.home), path: Some(p), url: None, line }).collect();
+    let items = found.into_iter().map(|p| Item { label: label(&p, &ctx.home), path: Some(p), line }).collect();
     show(pane, items)?;
     Ok(Some(opened))
 }

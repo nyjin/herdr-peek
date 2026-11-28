@@ -16,7 +16,7 @@ use std::path::PathBuf;
 const G: Geometry = Geometry { cols: 120, rows: 40, cell_w: 10, cell_h: 20 };
 
 fn item_at(path: PathBuf) -> Item {
-    Item { label: path.display().to_string(), path: Some(path), url: None, line: None }
+    Item { label: path.display().to_string(), path: Some(path), line: None }
 }
 
 /// `notes.md` shown (page load 1), 4000 CSS px tall, at its top; `base` is the session folder.
@@ -306,7 +306,7 @@ fn wheel_bar_and_toast_clicks() {
 }
 
 #[test]
-fn browser_opens_the_page_copy_or_the_address() {
+fn browser_opens_the_page_copy() {
     let dir = common::Temp::new();
     let base = dir.root.clone();
     std::fs::create_dir_all(base.join("browser")).unwrap();
@@ -316,10 +316,6 @@ fn browser_opens_the_page_copy_or_the_address() {
     let copy = base.join("browser").join("doc.md.html");
     assert_eq!(v.browser(), vec![Effect::Open(copy.display().to_string())]);
     assert!(std::fs::read_to_string(&copy).unwrap().contains("Title"));
-    // a link opens its own address
-    let pr = "https://github.com/o/r/pull/1".to_string();
-    v.doc.item = Some(Item { label: "PR".into(), path: None, url: Some(pr), line: None });
-    assert_eq!(v.browser(), vec![Effect::Open("https://github.com/o/r/pull/1".into())]);
     // a copy that cannot be written says why, through herdr
     v.doc.item = Some(item_at(doc.clone()));
     std::fs::remove_dir_all(base.join("browser")).unwrap();

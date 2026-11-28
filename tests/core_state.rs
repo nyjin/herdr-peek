@@ -424,7 +424,7 @@ fn selection_survives_a_refresh() {
 
 #[test]
 fn history_push_pop_places() {
-    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
+    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), line: None };
     let mut h = History::default();
     assert!(h.is_empty() && h.pop().is_none());
     h.push(Place { item: item("/a.md"), mode: Mode::Rendered, top: 12 });
@@ -466,7 +466,7 @@ fn theme_waiters_run_once_the_query_is_done() {
 fn choices_stand_while_they_hold_items() {
     let mut choices = Choices::default();
     assert!(!choices.standing());
-    choices.items = vec![Item { label: "a".into(), path: None, url: None, line: None }];
+    choices.items = vec![Item { label: "a".into(), path: None, line: None }];
     assert!(choices.standing());
     choices.items.clear();
     assert!(!choices.standing());
@@ -485,11 +485,8 @@ fn document_names_the_shown_file() {
     let mut doc = Document::new(PathBuf::from("/tmp/session"));
     assert_eq!(doc.file_name("page"), "page", "no item: the fallback");
     let path = Some(PathBuf::from("/home/me/notes/plan.md"));
-    doc.item = Some(Item { label: "~/notes/plan.md".into(), path, url: None, line: None });
+    doc.item = Some(Item { label: "~/notes/plan.md".into(), path, line: None });
     assert_eq!(doc.file_name("page"), "plan.md");
-    let url = "https://github.com/o/r/pull/7";
-    doc.item = Some(Item { label: url.into(), path: None, url: Some(url.into()), line: None });
-    assert_eq!(doc.file_name(""), "7", "a link: the last part of its address, as the screenshot names it today");
 }
 
 #[test]
@@ -497,7 +494,7 @@ fn place_current_is_the_reading_position() {
     let mut doc = Document::new(PathBuf::from("/tmp/session"));
     let vp = viewport(5000.0, 42);
     assert_eq!(Place::current(&doc, &vp), None, "nothing shown: no place");
-    let item = Item { label: "/a.rs".into(), path: Some(PathBuf::from("/a.rs")), url: None, line: None };
+    let item = Item { label: "/a.rs".into(), path: Some(PathBuf::from("/a.rs")), line: None };
     doc.item = Some(item.clone());
     doc.mode = Mode::Source;
     assert_eq!(Place::current(&doc, &vp), Some(Place { item, mode: Mode::Source, top: 42 }));
@@ -630,7 +627,7 @@ fn choice_list_clears_the_selection() {
     pointer.push(Job::Hover { x: 1.0, y: 1.0 });
     last.status = Some("#top".into());
     sel.set_rects(vec![Rect { x: 0.0, y: 0.0, w: 10.0, h: 20.0 }]);
-    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
+    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), line: None };
     let items = vec![item("/a.md"), item("/b.md")];
     choices::show(items, &mut choices, &mut doc, &mut tiles, &mut pointer, &mut last, &mut sel);
     assert!(choices.standing());
@@ -653,7 +650,7 @@ fn choice_list_moves_the_load_epoch_on() {
     let in_flight = peek::core::begin_page(&mut doc, &mut tiles);
     tiles.ready.insert(0);
     let generation = tiles.generation;
-    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
+    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), line: None };
     let items = vec![item("/a.md"), item("/b.md")];
     choices::show(items, &mut choices, &mut doc, &mut tiles, &mut pointer, &mut last, &mut sel);
     assert_ne!(doc.marker, in_flight, "the load under way is stale");
@@ -664,9 +661,9 @@ fn choice_list_moves_the_load_epoch_on() {
 
 #[test]
 fn opening_any_page_clears_the_choice_list() {
-    // decision 9: every way a page opens ends the list. On main `r` on a link page under the list fetched again without
-    // `open_now`, so the list stayed: pointer scripts stayed blocked and the digits followed the old list
-    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
+    // decision 9: every way a page opens ends the list; otherwise pointer scripts stay blocked and the digits follow the
+    // old list
+    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), line: None };
     let mut choices = Choices { items: vec![item("/a.md"), item("/b.md")] };
     let mut doc = Document::new(PathBuf::from("/tmp/session"));
     choices::page_opens(&mut choices, &mut doc, Some(40));
@@ -680,9 +677,9 @@ fn opening_any_page_clears_the_choice_list() {
 #[test]
 fn a_later_open_or_the_list_makes_a_pending_open_stale() {
     // decision 8 rests on this token, not on the load marker: two opens can be pending in one page epoch (each waiting
-    // for the cell size, or each fetching a link). The one asked for last wins, whichever finishes first, and the list
+    // for the cell size). The one asked for last wins, whichever finishes first, and the list
     // ends both. The marker cannot do it: it moves when a load starts, so the first open to load would drop the later
-    // one, and moving it at the request would stale the shown page's pointer replies during a link's reload.
+    // one, and moving it at the request would stale the shown page's pointer replies during a reload.
     let mut doc = Document::new(PathBuf::from("/tmp/session"));
     let first = doc.begin_open();
     let second = doc.begin_open();
@@ -695,7 +692,7 @@ fn a_later_open_or_the_list_makes_a_pending_open_stale() {
     assert_ne!(doc.marker, marker);
     let (mut choices, mut pointer, mut last, mut sel) =
         (Choices::default(), Pointer::new(500.0), LastRow::default(), Selection::default());
-    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), url: None, line: None };
+    let item = |p: &str| Item { label: p.into(), path: Some(PathBuf::from(p)), line: None };
     let items = vec![item("/a.md"), item("/b.md")];
     choices::show(items, &mut choices, &mut doc, &mut tiles, &mut pointer, &mut last, &mut sel);
     assert_ne!(doc.asked, second, "the list ends the open still pending");

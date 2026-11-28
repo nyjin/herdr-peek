@@ -37,7 +37,7 @@ fn env() -> Env {
 }
 
 fn item(e: &Env) -> Item {
-    Item { label: e.doc.display().to_string(), path: Some(e.doc.clone()), url: None, line: None }
+    Item { label: e.doc.display().to_string(), path: Some(e.doc.clone()), line: None }
 }
 
 fn reading(size: Geometry) -> Reading {

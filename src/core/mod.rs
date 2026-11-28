@@ -20,7 +20,7 @@ pub mod tiles;
 use crate::base::ansi;
 use crate::base::geom::{Density, Geometry, Raster, Viewport};
 use crate::base::input::Input;
-use crate::base::model::{Fetched, Item, Mode, SelOp, ViewState};
+use crate::base::model::{Item, Mode, SelOp, ViewState};
 use crate::base::platform::{LocalTime, Payload, Sink};
 use lock::RelayoutReq;
 use serde_json::json;
@@ -97,7 +97,7 @@ impl Viewer {
                 let mut fx = self.start();
                 fx.extend(match path {
                     Some(p) => {
-                        let item = Item { label: p.display().to_string(), path: Some(p), url: None, line: None };
+                        let item = Item { label: p.display().to_string(), path: Some(p), line: None };
                         self.open(item, Mode::Rendered, None)
                     }
                     None => vec![Effect::Write(WAITING.into())],
@@ -130,7 +130,6 @@ impl Viewer {
             Event::LoadStarted { marker, result } => self.load_started(marker, result, now_ms),
             Event::Snapshotted(reply, result) => self.snapshotted(reply, result, now_ms),
             Event::PngCopied { path, result } => self.png_copied(path, result, now_ms),
-            Event::Fetched { token, url, fetched } => self.fetched(token, url, fetched, now_ms),
             Event::FontsRead { id, fonts, font_pt, ms } => self.fonts_read(id, fonts, font_pt, ms),
             Event::Measured(m, reading) => self.measured(m, reading, now_ms),
         }
@@ -174,9 +173,6 @@ pub enum Effect {
     Open(String),
     /// Say this in a herdr notification.
     Notify(String),
-    /// Fetch a link's page off the main thread (an error page when the fetch fails), for open `token`; it comes back
-    /// as `Event::Fetched`.
-    Fetch { url: String, fresh: bool, token: u64 },
     /// Read the terminal's code fonts off the main thread, for colour query `id`; they come back as
     /// `Event::FontsRead`.
     ReadFonts(u64),
@@ -222,8 +218,6 @@ pub enum Event {
     Snapshotted(Reply, Result<Payload, String>),
     /// A `CopyPng` effect's result for the PNG at `path`.
     PngCopied { path: PathBuf, result: Result<(), String> },
-    /// A link's page, fetched for open `token` (an error page when the fetch failed).
-    Fetched { token: u64, url: String, fetched: Fetched },
     /// The code fonts read for colour query `id`, in `ms`.
     FontsRead { id: u64, fonts: Vec<String>, font_pt: Option<f64>, ms: f64 },
     /// What a `Measure` effect read.

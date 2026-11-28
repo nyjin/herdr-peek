@@ -39,7 +39,7 @@ impl Viewer {
             self.history.push(place);
             fx.extend(self.history_changed());
         }
-        let item = Item { label: path.display().to_string(), path: Some(path), url: None, line: None };
+        let item = Item { label: path.display().to_string(), path: Some(path), line: None };
         fx.extend(self.open(item, Mode::Rendered, None));
         fx
     }
@@ -71,22 +71,16 @@ impl Viewer {
         self.draw_bar()
     }
 
-    /// Open the shown item in the browser: a local document as its page with absolute references under `browser/`,
-    /// a link at its original address. A copy that cannot be written says why in a herdr notification.
+    /// Open the shown document in the browser, as its page with absolute references under `browser/`. A copy that
+    /// cannot be written says why in a herdr notification.
     pub fn browser(&mut self) -> Vec<Effect> {
         let Some(item) = self.doc.item.clone() else { return Vec::new() };
-        let target = match (&item.path, &item.url) {
-            (Some(path), _) => {
-                let opts = self.page_options(item.line);
-                let file = self.doc.base.join("browser").join(format!("{}.html", self.doc.file_name("page")));
-                match page::browser_page(&Doc::File(path.clone()), &opts).and_then(|h| std::fs::write(&file, h)) {
-                    Ok(()) => file.display().to_string(),
-                    Err(e) => return vec![Effect::Notify(format!("Cannot open in the browser: {e}"))],
-                }
-            }
-            (None, Some(url)) => url.clone(),
-            _ => return Vec::new(),
-        };
-        vec![Effect::Open(target)]
+        let Some(path) = &item.path else { return Vec::new() };
+        let opts = self.page_options(item.line);
+        let file = self.doc.base.join("browser").join(format!("{}.html", self.doc.file_name("page")));
+        match page::browser_page(&Doc::File(path.clone()), &opts).and_then(|h| std::fs::write(&file, h)) {
+            Ok(()) => vec![Effect::Open(file.display().to_string())],
+            Err(e) => vec![Effect::Notify(format!("Cannot open in the browser: {e}"))],
+        }
     }
 }

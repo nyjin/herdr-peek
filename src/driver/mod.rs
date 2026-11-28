@@ -1,14 +1,12 @@
 //! The viewer's neutral driver (`peek viewer`): it runs the core (`core::Viewer`) on the platform's main loop through
 //! `base::platform`'s traits, and imports no adapter. Everything runs on the main loop: each event goes to
 //! `Viewer::handle` with the time it is handled, and the effects that come back run in order (`execute`). The input
-//! thread, the state thread, the fetch and font threads and the file watch only post events to it.
+//! thread, the state thread, the font threads and the file watch only post events to it.
 use crate::base::ansi;
 use crate::base::geom::{Viewport, TERMINAL_BUDGET};
 use crate::base::input::{self, Input, Key};
-use crate::base::model;
 use crate::base::platform::{Payload, Platform, Poster, Tty};
 use crate::core::{Effect, Event, Reading, Viewer};
-use crate::services::fetch::{self, Endpoints};
 use crate::services::{herdr, state, theme};
 use std::any::Any;
 use std::cell::RefCell;
@@ -98,8 +96,8 @@ fn dispatch(ev: Event) {
 
 /// Run `effects` in order through the platform. Answers come back through `post` as events: a script's as
 /// `Event::Evaluated` with its reply, a snapshot's as `Event::Snapshotted`, a timer's as `Event::Timer`, a file
-/// change as `Event::FileChanged`; a load's start, a copy's result, a measure and a `PointerDone` at once; a fetch's
-/// page and the fonts from threads of their own, posted to the main loop. Call this outside any borrow of the core,
+/// change as `Event::FileChanged`; a load's start, a copy's result, a measure and a `PointerDone` at once; the
+/// fonts from a thread of their own, posted to the main loop. Call this outside any borrow of the core,
 /// as `post` may borrow it.
 pub fn execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event) + Clone + Send + 'static) {
     for effect in effects {
@@ -146,7 +144,6 @@ pub fn execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event) + Clone 
                 });
             }
             Effect::Notify(body) => herdr::notify(&body),
-            Effect::Fetch { url, fresh, token } => fetch_link(p, url, fresh, token, post.clone()),
             Effect::ReadFonts(id) => read_fonts(p, id, post.clone()),
             Effect::Measure(m) => {
                 let reading =
@@ -159,20 +156,6 @@ pub fn execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event) + Clone 
             Effect::Quit => quit(),
         }
     }
-}
-
-/// Fetch a GitHub link's page off the main thread (an error page when it fails), then post it as `Event::Fetched`.
-/// The cache makes its own folder, private, when it stores a page.
-fn fetch_link(p: &Platform, url: String, fresh: bool, token: u64, post: impl Fn(Event) + Send + 'static) {
-    let (cache, tokens, poster) = (fetch::cache::links_dir(), p.tokens.clone(), p.main.poster());
-    std::thread::spawn(move || {
-        let t = model::classify(&url);
-        let fetched = match fetch::fetch(&t, &*tokens, &cache, fresh, &Endpoints::default()) {
-            Ok(f) => f,
-            Err(e) => fetch::error_page(&e, &t),
-        };
-        poster(Box::new(move || post(Event::Fetched { token, url, fetched })));
-    });
 }
 
 /// Read Ghostty's code fonts off the main thread, then post them as `Event::FontsRead`.

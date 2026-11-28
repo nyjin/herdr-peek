@@ -1,9 +1,9 @@
 //! The page the viewer loads: template (theme, font size, CSP, find styles), markdown, source, images, HTML files,
-//! fetched content, URLs. Files are written to temporary folders so every path in an assertion is known.
+//! URLs. Files are written to temporary folders so every path in an assertion is known.
 mod common;
 
 use common::write_file;
-use peek::base::model::{Fetched, Mode};
+use peek::base::model::Mode;
 use peek::services::page::{browser_page, build, build_capped, page_url, Doc, PageOptions};
 use peek::services::theme::{take_answer, PageTheme, TermColors};
 use std::path::Path;
@@ -63,7 +63,6 @@ fn find_styles_in_template() {
         Doc::File(write_file(t.path(), "a.rs", b"fn main() {}\n")),
         Doc::File(write_file(t.path(), "a.png", b"\x89PNG")),
         Doc::File(write_file(t.path(), "a.html", b"<!doctype html><html><head></head><body>x</body></html>")),
-        Doc::Fetched(fetched()),
     ];
     for doc in &docs {
         let page = build(doc, &rendered()).unwrap();
@@ -228,29 +227,6 @@ fn browser_page_uses_absolute_urls() {
     assert!(page.contains(r#"href="mailto:me@example.com""#), "an email autolink is not a path");
     assert!(!page.contains("<base"));
     assert!(page.contains(CSP), "the CSP keeps raw HTML inert in a browser too");
-}
-
-fn fetched() -> Fetched {
-    Fetched {
-        title: "acme/app#1 Fix the <parser>".into(),
-        html: "<p>The body</p>".into(),
-        url: "https://github.com/acme/app/pull/1".into(),
-        fetched_at: "2026-11-15T22:14:43+09:00".into(),
-    }
-}
-
-#[test]
-fn fetched_doc_page_shows_title_and_fetch_time() {
-    let page = build(&Doc::Fetched(fetched()), &rendered()).unwrap();
-    assert!(page.contains("acme/app#1 Fix the &lt;parser&gt;"), "{page}");
-    assert!(page.contains("2026-11-15T22:14:43+09:00"));
-    assert!(page.contains("<p>The body</p>"));
-    assert!(page.contains("https://github.com/acme/app/pull/1"));
-    assert!(page.contains(CSP));
-
-    let source = build(&Doc::Fetched(fetched()), &opts(true, Mode::Source, None)).unwrap();
-    assert!(source.contains(r#"<tr id="L1">"#) && source.contains("&lt;"), "{source}");
-    assert!(!source.contains("<p>The body</p>"));
 }
 
 #[test]
