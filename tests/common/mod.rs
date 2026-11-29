@@ -78,13 +78,15 @@ pub fn rgb(hex: u32) -> Rgb {
 const HERDR_VARS: [&str; 6] =
     ["HERDR_PANE_ID", "HERDR_BIN_PATH", "HERDR_SOCKET_PATH", "HERDR_PLUGIN_CLICKED_URL", "PEEK_HERDR", "PEEK_OPEN"];
 
-/// The `peek` binary without `HERDR_VARS`. Each child gets its own environment: the test process's is shared by
-/// every test thread.
+/// The `peek` binary without `HERDR_VARS` or `PEEK_CHROME`. Each child gets its own environment: the test process's
+/// is shared by every test thread. `PEEK_CHROME` picks the Chrome the cdp tests start (`find_for_tests`); a `peek`
+/// child finds its Chrome where its test put one.
 pub fn peek_command() -> Command {
     let mut cmd = Command::new(PEEK);
     for key in HERDR_VARS {
         cmd.env_remove(key);
     }
+    cmd.env_remove("PEEK_CHROME");
     cmd
 }
 

@@ -2,7 +2,7 @@
 //! pane's density, a tile filled below its band, `find` with page scripts off, a page under a folder named with a
 //! space and Korean, the selection's rectangles, and the page's height, where scrolling ends. Skipped, with a line
 //! saying so, when no Chrome is found. On Linux Chrome may only be started from the main thread, so this file runs
-//! without the test harness.
+//! without the test harness. The cases share one Chrome (`start`), each on a page of its own.
 mod common;
 
 use peek::base::geom::{self, Band, Geometry, Viewport, STRIP_RESERVE_BYTES};
@@ -12,7 +12,7 @@ use peek::cdp::launch::{find_for_tests, launch};
 use peek::cdp::webview::CdpWebView;
 use peek::portable::main_loop::ChannelLoop;
 use peek::services::{page, script};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,6 +22,8 @@ fn main() {
         common::no_chrome("cdp_webview");
         return;
     }
+    // the shared Chrome stops when the run ends, a case's panic included
+    let _stop = StopShared;
     common::main_thread_tests(
         &[
             ("cdp_eval_returns_strings", cdp_eval_returns_strings),
@@ -57,19 +59,50 @@ struct View {
     web: CdpWebView,
     /// What the view logged.
     log: Rc<RefCell<Vec<String>>>,
+    /// Chrome's process, for the watchdog of each case.
+    pid: u32,
+    /// The marker of the last page `open` loaded.
+    marker: Cell<u64>,
     _profile: tempfile::TempDir,
 }
 
-fn start() -> View {
+thread_local! {
+    /// The one Chrome the cases share, started by the first `start`.
+    static SHARED: RefCell<Option<Rc<View>>> = const { RefCell::new(None) };
+}
+
+/// Stops the shared Chrome when dropped.
+struct StopShared;
+
+impl Drop for StopShared {
+    fn drop(&mut self) {
+        let view = SHARED.with(|s| s.borrow_mut().take());
+        drop(view);
+    }
+}
+
+/// The shared view as a new one is: frame 800 × 600, density 1, zoom 100 %, an empty log. The first call starts
+/// Chrome; each call puts it under the running case's watchdog, which forgets the last case's processes.
+fn start() -> Rc<View> {
+    let view = SHARED.with(|s| s.borrow_mut().get_or_insert_with(|| Rc::new(launch_view())).clone());
+    common::kill_on_timeout(view.pid);
+    view.web.set_dpr(1.0);
+    view.web.set_zoom(100);
+    view.web.set_frame(800.0, 600.0);
+    view.log.borrow_mut().clear();
+    view
+}
+
+fn launch_view() -> View {
     let chrome = find_for_tests().unwrap();
     let profile = tempfile::tempdir().unwrap();
     let main = ChannelLoop::new();
     let launched = launch(&chrome, profile.path(), main.poster()).expect("Chrome starts");
-    common::kill_on_timeout(launched.child.id());
+    let pid = launched.child.id();
     let log: Rc<RefCell<Vec<String>>> = Rc::default();
     let lines = log.clone();
     let web = CdpWebView::new(launched, Rc::new(Memory), Box::new(move |line| lines.borrow_mut().push(line)));
-    View { main, web, log, _profile: profile }
+    View { main, web, log, pid, marker: Cell::new(100), _profile: profile }
 }
 
 impl View {
@@ -83,13 +116,17 @@ impl View {
         answer
     }
 
-    /// Write `html` to `dir/name`, load it as the viewer does (`page::page_url`), and wait until it is complete.
+    /// Write `html` to `dir/name`, load it as the viewer does (`page::page_url`), and wait until it is complete. Each
+    /// load takes a new marker, so the last case's page, still shown until the load starts, never passes for it.
     fn open(&self, dir: &Path, name: &str, html: &str) {
         let path = dir.join(name);
         std::fs::write(&path, html).unwrap();
-        self.web.load(&page::page_url(&path, 7)).unwrap();
+        let marker = self.marker.get() + 1;
+        self.marker.set(marker);
+        self.web.load(&page::page_url(&path, marker)).unwrap();
+        let loaded = format!("?peek={marker} complete");
         let start = Instant::now();
-        while self.eval("location.search + ' ' + document.readyState").as_deref() != Some("?peek=7 complete") {
+        while self.eval("location.search + ' ' + document.readyState").as_deref() != Some(loaded.as_str()) {
             assert!(start.elapsed() < Duration::from_secs(20), "the page did not load");
             self.wait(20);
         }
