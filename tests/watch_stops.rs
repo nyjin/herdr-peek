@@ -27,7 +27,7 @@ fn a_stopped_host_stops_the_watcher_and_says_why_once() {
     let clip = WinClipboard::new(host, state.join("copy-mark"));
 
     let mut selections = 0;
-    let ended = watch::run(&clip, |_| {
+    let ended = watch::run(|| Ok(Box::new(clip)), |_| {
         selections += 1;
         Ok(None)
     });

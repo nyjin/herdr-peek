@@ -36,16 +36,19 @@ pub fn watcher_available() -> bool {
     choose(os, access, None).watcher.is_some()
 }
 
-/// The select-to-open watcher, on the clipboard the column watches; an error when there is none.
+/// The select-to-open watcher, on the clipboard the column watches; an error when the column has none. The clipboard
+/// is built by `cli::watch::run` once it holds the server's lock; one that cannot be built is logged there.
 pub fn watch() -> io::Result<()> {
+    let not_here = |why: String| format!("select to open is not available here: {why}");
     let (os, access) = current();
-    let clip = watcher(choose(os, access, None).watcher).map_err(|why| {
-        let why = format!("select to open is not available here: {why}");
+    let kind = choose(os, access, None).watcher;
+    if kind.is_none() {
+        let why = not_here(watcher(None).err().unwrap_or_default());
         crate::cli::watch::unavailable(&why);
-        io::Error::new(io::ErrorKind::Unsupported, why)
-    })?;
+        return Err(io::Error::new(io::ErrorKind::Unsupported, why));
+    }
     let tmp_root = tmp_root();
-    crate::cli::watch::run(&*clip, |text| crate::cli::link::run_select(text, &tmp_root))
+    crate::cli::watch::run(|| watcher(kind).map_err(not_here), |text| crate::cli::link::run_select(text, &tmp_root))
 }
 
 fn watcher(kind: Option<ClipKind>) -> Result<Box<dyn ClipboardWatcher>, String> {

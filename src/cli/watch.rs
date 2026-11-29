@@ -57,10 +57,11 @@ pub fn selected_text(poll: &mut Poll, clip: &dyn ClipboardWatcher, enabled: bool
 }
 
 /// Runs until the herdr server behind `$HERDR_SOCKET_PATH` goes away, handing each selection to `on_select`, which
-/// returns what it opened. Returns at once when another watcher holds this server's lock, and, saying why in the log,
-/// when the clipboard can no longer be seen.
+/// returns what it opened. The clipboard is built (`build`) only once this watcher holds the server's lock: one that
+/// loses the race to start builds nothing (on WSL, no PowerShell host). Returns at once when another watcher holds
+/// the lock, and, saying why in the log, when the clipboard cannot be built or can no longer be seen.
 pub fn run(
-    clip: &dyn ClipboardWatcher,
+    build: impl FnOnce() -> Result<Box<dyn ClipboardWatcher>, String>,
     mut on_select: impl FnMut(&str) -> io::Result<Option<String>>,
 ) -> io::Result<()> {
     let socket = socket_path().ok_or_else(|| {
@@ -70,6 +71,14 @@ pub fn run(
     let exe = std::env::current_exe()?;
     let built = modified(&exe);
     let mut log = Log::open();
+    let clip = match build() {
+        Ok(clip) => clip,
+        Err(why) => {
+            log.unseen(&why);
+            return Ok(());
+        }
+    };
+    let clip = &*clip;
     log.line("started");
 
     let every = std::env::var("PEEK_WATCH_CHECK_MS")

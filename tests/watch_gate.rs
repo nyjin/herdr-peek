@@ -2,7 +2,7 @@
 //! `cli::watch::ensure_running` runs `<current exe> watch --spawn`, and here the current exe is this test binary, so
 //! a start is recorded rather than run. Over SSH (no watcher in the table) nothing is started; locally one is. Without
 //! the test harness: the re-entry needs this binary's own `main`, and the test sets the environment `ensure_running`
-//! reads.
+//! reads. A watcher that loses the race for the server's lock builds no clipboard.
 use std::path::Path;
 
 fn main() {
@@ -32,5 +32,20 @@ fn main() {
     peek::cli::watch::ensure_running();
     assert_eq!(std::fs::read_to_string(&record).unwrap(), "watch --spawn\n");
     println!("test ensure_running_starts_a_watcher_where_there_is_one ... ok");
-    println!("\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+
+    // a watcher that loses the race to start builds no clipboard (on WSL that is a PowerShell host)
+    let socket = dir.path().join("herdr.sock");
+    let _held = peek::unix::lock::try_lock(&peek::cli::watch::lock_path(&socket)).unwrap().expect("the lock");
+    let mut built = false;
+    let ran = peek::cli::watch::run(
+        || {
+            built = true;
+            Err("not to be built".to_string())
+        },
+        |_| Ok(None),
+    );
+    assert!(ran.is_ok(), "{ran:?}");
+    assert!(!built, "the clipboard is built only after the lock is held");
+    println!("test a_watcher_that_loses_the_race_builds_nothing ... ok");
+    println!("\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
 }
