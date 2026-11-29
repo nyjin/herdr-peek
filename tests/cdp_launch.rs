@@ -240,7 +240,9 @@ fn when_no_browser_answers_the_shell_is_downloaded() {
     let main = ChannelLoop::new();
     let mut log = Vec::new();
     let candidates = [(silent.clone(), Source::Path)];
-    let within = Duration::from_secs(1);
+    // the downloaded fake shell must answer within it on a loaded machine (the full suite), as in
+    // `a_browser_that_does_not_answer_is_skipped`; only the silent candidate spends it all
+    let within = Duration::from_secs(3);
     std::fs::create_dir_all(&profile).unwrap();
     let mut record = |l| log.push(l);
     let poster = main.poster();

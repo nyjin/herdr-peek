@@ -72,7 +72,7 @@ fn names_under<'a>(item: &'a str, first: &str) -> Vec<&'a str> {
 }
 
 /// The folders that never import `base::access`: what an environment can do reaches them as implementations.
-const NO_ACCESS: &[&str] = &["core/", "services/", "driver/"];
+const NO_ACCESS: &[&str] = &["core/", "services/", "driver/", "cli/"];
 
 /// The first names of the paths that follow a `crate::` or `super::` prefix: one name, or each item of a `{...}`
 /// group.
@@ -239,7 +239,10 @@ fn features_name_no_access_or_target_os() {
         assert_eq!(found, vec![format!("src/{dir}sample.rs:2: names `target_os`")]);
         assert_eq!(platform_names(&format!("{dir}sample.rs"), "if a == Access::Ssh {}").len(), 1);
     }
-    // an import of `base::access` from `core/`, `services/` or `driver/` is refused too, aliased or in a group
+    // an import of `base::access` from `core/`, `services/`, `driver/` or `cli/` is refused too, aliased or in a group
+    // (`cli/` gets what it needs from `compose`)
+    assert_eq!(violations("cli/sample.rs", "use crate::base::access::Os;").len(), 1);
+    assert_eq!(violations("cli/sample.rs", "use crate::{base::{access::{Access, Os}, text}, compose};").len(), 1);
     assert_eq!(violations("core/sample.rs", "use crate::base::access::Access as A;").len(), 1);
     assert_eq!(violations("services/sample.rs", "use crate::{base::{access::Os, text}, services::theme};").len(), 1);
     assert_eq!(violations("driver/sample.rs", "fn f() { crate::base::access::detect(o, &f); }").len(), 1);
