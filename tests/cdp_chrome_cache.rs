@@ -179,13 +179,15 @@ fn peek_chrome_probes_what_it_names() {
     use peek::cdp::chrome::{remember_skip, remembered_skip, skipped};
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
-    let answer = "head -c 1 <&3 >/dev/null\nprintf '{\"id\":0,\"result\":{}}\\000' >&4\nexec sleep 60\n";
-    let silent = exe(&bin, "google-chrome", "exec sleep 60\n");
+    // the fakes name their tools by full path, so `PATH` can hold their folder alone: a machine with a real browser
+    // in `/usr/bin` (GitHub's runner has `google-chrome` there) would otherwise answer before them
+    let answer = "/usr/bin/head -c 1 <&3 >/dev/null\nprintf '{\"id\":0,\"result\":{}}\\000' >&4\nexec /bin/sleep 60\n";
+    let silent = exe(&bin, "google-chrome", "exec /bin/sleep 60\n");
     let working = exe(&bin, "chromium", answer);
     let cache = tmp.path().join("peek/chrome");
     let run = || {
         let mut cmd = common::peek_command();
-        cmd.arg("chrome").env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("XDG_CACHE_HOME", tmp.path());
+        cmd.arg("chrome").env("PATH", &bin).env("XDG_CACHE_HOME", tmp.path());
         let out = cmd.output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
