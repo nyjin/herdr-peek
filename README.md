@@ -2,61 +2,187 @@
 
 **English** | [한국어](README.ko.md)
 
-A herdr plugin that shows a file or link, rendered like a web page, in a pane to the right of the pane where you **select** a path or **Ctrl+click** a link. Nothing opens without a selection or a click.
+Select a path in any herdr pane, and peek shows the file beside it, rendered like a web page. Markdown with its
+tables and images, source code highlighted at the line you pointed to, images and HTML pages: drawn in the pane with
+Kitty graphics, at the pane's full resolution.
 
-On macOS the system's own WebKit renders the page out of sight; on Linux and in WSL a headless Chrome does (one you have, or one peek downloads). The picture is shown in the herdr pane with Kitty graphics, at the pane's full resolution. No glow, bat, python3 or other CLI tools are needed.
+![Selecting a path an agent printed opens the rendered file in a pane beside it](docs/assets/readme/select-to-open.gif)
 
-## Opening things
+peek never edits your files, never runs a page's scripts, and never stores what it reads from the clipboard.
 
-**Select a path**: drag over it or double-click it, in any pane (Claude Code, a shell, a log). herdr copies a mouse selection to the clipboard (`copy_on_select`, on by default); peek watches the clipboard, and when the copied text is shown in a pane of the current tab and names a file, it opens that file beside that pane.
+## Why peek
 
-- The text must hold a `/`, a file extension or a `:line`, so a plain word (`peek`, `LICENSE`) never opens anything.
-- When the text as selected is no file, up to four characters are dropped from its end, so a Korean particle written right after a path does not get in the way (`kitty.rs:58` followed by one opens line 58). Korean folder and file names open as selected.
-- Folders open nothing (yet).
-- It cannot see: the same text selected twice in a row (herdr does not copy what the clipboard already holds), a path a program broke over two lines (select the part on one line, such as the file name), a herdr client attached over SSH, or `copy_on_select = false`.
-- On Linux the clipboard counts no changes, so peek compares the text: the same text selected twice opens once, even with something else copied in between that held no text.
-- Selecting a path only to copy it opens it too, without taking focus. Turn select to open off or on with the herdr action `peek: select to open on/off`.
-- The copied text is checked in memory and never stored; `~/.local/state/peek/watch.log` lists only what was opened. The watcher (`peek watch`, one per herdr server) starts with herdr or with the first peek run and stops with the server.
+Coding agents print paths all day: "I wrote the guide in `docs/getting-started.md`", "the fix is at
+`app/server.py:35`". Reading one means leaving the conversation: opening an editor, `cat`-ing raw Markdown, or
+finding the file in a tree.
 
-**Ctrl+click a link.** herdr passes a click to a plugin only while you hold **Control** (on macOS too: the mouse reports herdr gets cannot tell Command from a plain click), and only on two kinds of text:
+With peek you select the path where the agent printed it. The file opens beside the conversation, rendered, and stays
+current while the agent keeps editing it. There is nothing else to install: macOS's own WebKit renders the page (a
+headless Chrome on Linux), so no glow, bat or Python is needed.
 
-- a web address (`http://`, `https://`) printed as plain text opens in the browser (GitHub PR addresses, Jira and Confluence among them), not in peek;
-- a hyperlink (OSC 8) that a program printed, whatever its target: `file:///Users/me/a.md`, `docs/a.md`, `src/app.rs:42`.
+## Features
 
-A path printed as plain text is not clickable, because herdr does not look for paths in plain text (requested in [herdr discussion #609](https://github.com/herdrdev/herdr/discussions/609)); select it instead. Clicks also need herdr's mouse capture (`ui.mouse_capture`, on by default).
+- **Select to open.** Drag over a path or double-click it in any pane: Claude Code, a shell, a log. No key to press.
+- **Ctrl+click a link.** A hyperlink a program printed opens in peek; a web address opens in your browser.
+- **Rendered, not raw.** Markdown with tables, task lists, footnotes and images; source code with highlighting and
+  line numbers; images and HTML files.
+- **Jumps to the line.** `app/server.py:35` opens at line 35 and marks it.
+- **Follows the file.** When the file is saved, the page is redrawn where you were reading.
+- **Find, source and zoom.** `/` finds, with match case, whole word and regular expressions; `v` shows the source;
+  zoom goes from 50 to 200 %.
+- **Links inside the page.** A link to a local file opens in the same viewer, and `← Back` returns.
+- **Copy and screenshots.** Select text on the page to copy it; `s` saves a screenshot and copies it.
+- **Your terminal's colours.** Pages take the terminal's background, text and link colours.
+- **macOS, Linux and WSL2**, and over SSH with what makes sense there.
+
+## Requirements
+
+- herdr 0.9.3 or later, in a terminal with Kitty graphics: Ghostty, WezTerm or kitty. Pictures in panes need herdr's
+  standard Kitty graphics, which herdr 0.9.5 turns on by default.
+- macOS on Apple silicon, or Linux on x86_64 or aarch64 with glibc 2.35 or later (Ubuntu 22.04, Debian 12 and later),
+  WSL2 included.
+- `curl`, which downloads peek's binary on the first run.
+- On Linux, a Chromium-family browser, or none: peek then downloads its own (see [Linux and WSL](#linux-and-wsl)).
+
+## Install, update, remove
+
+```sh
+git clone https://github.com/nyjin/herdr-peek && cd herdr-peek
+herdr plugin link "$PWD"
+```
+
+- **No Rust needed.** The first run downloads the binary for your platform (about 7 MB) from the GitHub release of
+  the plugin's version, checks it against its `.sha256`, and keeps it in `.release/<version>/` in the plugin folder.
+- **Update** with `git pull` in the checkout. The next run fetches the new version's binary once and removes the old
+  one. A release's Linux binaries arrive a few minutes after the release; until then the kept older binary runs, with
+  a one-line notice.
+- **Remove** with `herdr plugin uninstall nyjin.peek`, then delete the checkout. What peek leaves elsewhere is in
+  [Files peek writes](#files-peek-writes).
+- **Build it yourself** with `cargo build --release` in the checkout. A build in the checkout always wins over a
+  release binary.
+
+## Quick start
+
+1. Get a path on screen: ask your agent to write a document, or run `ls docs/*.md` in a shell pane.
+2. Drag over the path, or double-click it. peek opens the file in a pane to the right, without taking focus.
+3. Scroll with the wheel or `j` and `k`, find with `/`, switch to the source with `v`.
+4. Press `q` to close the viewer.
+
+## Opening files
+
+### Select a path
+
+Drag over a path or double-click it, in any pane of the current tab. It opens beside the pane you selected it in.
+
+- The text must hold a `/`, a file extension or a `:line`, so selecting a plain word (`peek`, `LICENSE`) opens
+  nothing.
+- A shortened path (`docs/a.md`, `…/deep/a.md`, `a.md`) is looked up in the pane's working folder, the git checkout,
+  and the Claude session's scratchpad and transcript. One match opens; several show a numbered list; none gives a
+  herdr notification.
+- A Korean particle written right after a path is ignored, so `kitty.rs:58` followed by one opens line 58. Korean
+  folder and file names open as selected.
+- Turn it off or on with the herdr action `peek: select to open on/off`.
+
+### Why selecting works through the clipboard
+
+herdr does not make paths printed as plain text clickable, and it tells plugins nothing when you select text. What
+it does do is copy every mouse selection to the system clipboard (`copy_on_select`, on by default). peek uses that
+copy as its signal: when the copied text is on the screen of a pane in the current tab and names a file, peek opens
+it beside that pane.
+
+So nothing changes in what agents print, nothing sits between herdr and your shell, and selecting is all it takes.
+It also has these consequences:
+
+- Selecting a path only to copy it opens it too, without taking focus. Turn select to open off when that gets in the
+  way.
+- The same text selected twice in a row opens once: herdr does not copy what the clipboard already holds.
+- A path a program broke over two lines opens only from its part on one line, such as the file name.
+- It needs `copy_on_select` on. A herdr client attached over SSH copies to its own machine's clipboard, which peek
+  cannot see.
+
+The copied text is checked in memory and never stored. `~/.local/state/peek/watch.log` lists only what was opened.
+Clickable paths in plain text are requested in [herdr discussion #609](https://github.com/herdrdev/herdr/discussions/609).
+
+### Ctrl+click a link
+
+![Ctrl+clicking a file:line hyperlink opens the source at that line](docs/assets/readme/ctrl-click.gif)
+
+herdr passes a click to a plugin only while you hold **Control** (on macOS too), and only on two kinds of text:
+
+- a hyperlink (OSC 8, a terminal hyperlink) that a program printed, whatever its target: `file:///Users/me/a.md`, `docs/a.md`,
+  `src/app.rs:42`. It opens in peek.
+- a web address (`http://`, `https://`) printed as plain text. It opens in your browser, GitHub pull requests, Jira
+  and Confluence included.
+
+A path printed as plain text is not clickable: select it instead. Clicks also need herdr's mouse capture
+(`ui.mouse_capture`, on by default).
+
+### What gets shown
 
 | Opens | Shown as |
 |---|---|
-| a `.md` / `.markdown` path | rendered markdown (tables, task lists, footnotes, images); `v` switches to the source |
-| a source path (`.py` `.java` `.kt` `.ts` `.rs` …); a trailing `:line` jumps to and marks that line | highlighted source with line numbers |
+| a `.md` or `.markdown` file | rendered Markdown: tables, task lists, footnotes, images; `v` shows the source |
+| a source file (`.py` `.ts` `.rs` `.java` `.kt` `.go` …); a trailing `:line` marks that line | highlighted source with line numbers |
 | an image (`.png` `.jpg` `.gif` `.webp` `.svg`) or an `.html` file | the image, or the page with its own styles |
 
-- A shortened path (`docs/a.md`, `…/deep/a.md`, `a.md`) is looked up in four places at once: the pane's working folder, the session scratchpad, the session transcript and the git checkout. One candidate opens directly; several show a numbered list; none gives a herdr notification.
-- There is one viewer per pane you select or click in, opened without taking focus. It follows the shown file: when Claude (or you) saves it, the page is redrawn where you were reading.
-- Page scripts never run. HTML inside markdown is shown but inert; HTML files keep their stylesheets, scripts stay off. Remote images load. Mermaid and math show as code.
+- There is one viewer per pane you select or click in.
+- Page scripts never run. HTML inside Markdown is shown but inert; HTML files keep their stylesheets with scripts
+  off. Remote images load. Mermaid and math show as code.
 
-## Keys and the top bar
+## Reading in the viewer
 
-The top row of the viewer is a bar: the document's name, then `⟳ Reload`, `⌕ Find`, `</> Source` (`◉ View` while the source shows: it switches back and forth), `↗ Browser` and `… More`, which turns the row into `−` 100% `+` `Reset` `⎙ Screenshot` `✕`. After you follow a link to another file, `← Back` comes first, until there is nothing left to go back to. Hovering an item shows its name and key; clicking runs it. In a narrow pane the bar shows the symbols without the words.
+### It follows the file
 
-`/` or `⌕` opens the find row in place of the bar: a field with the caret in it, `Aa` (match case), `ab` (whole word), `.*` (regular expression), the position (`3/12`), `↑` `↓` and `✕`. While it is open, typing goes into the field, as in an editor: `Enter` or `↓` goes to the next match, `Shift-Enter` or `↑` to the previous one, `Esc` or `✕` closes it, PgUp/PgDn and the wheel still scroll. `Alt-c`, `Alt-w` and `Alt-r` switch the options; whole word and regular expression exclude each other (turning one on turns the other off), match case goes with either.
+![The agent saves the file and the page shows the new section](docs/assets/readme/follows-saves.gif)
+
+When the shown file is saved, by your agent or by you, the page is drawn again where you were reading.
+
+### Find and the source view
+
+![Finding a word, stepping through matches, then switching to the source](docs/assets/readme/find-and-source.gif)
+
+`/` opens the find row: type, then `Enter` or `↓` for the next match, `Shift-Enter` or `↑` for the previous one, and
+`Esc` to close it. `Alt-c` matches case, `Alt-w` whole words and `Alt-r` regular expressions. `v` switches between
+the rendered page and the source.
+
+### Links inside the page
+
+![Following a link to another document, then going back](docs/assets/readme/links-and-back.gif)
+
+Hovering a link shows where it goes on the bottom row. A local file opens in the same viewer, a web address in your
+browser, and an `#anchor` scrolls. `← Back` (or `h`) returns.
+
+### Copy and screenshots
+
+![Selecting text copies it; s saves a screenshot and copies it](docs/assets/readme/copy-and-screenshot.gif)
+
+Drag over the page, or double-click a word, and letting go copies the text as the page shows it (in the source view,
+the file's lines without line numbers). `s` saves a screenshot of the pane and copies it as a picture. The selection
+stays until `Esc`, a click or another page.
+
+### The top bar and keys
+
+![Hovering the top bar shows each item's name; More holds zoom and the screenshot](docs/assets/readme/top-bar.gif)
+
+The top row holds the document's name, `⟳ Reload`, `⌕ Find`, `</> Source`, `↗ Browser` and `… More` (zoom, the
+screenshot, close). Hovering an item shows its name and key. In a narrow pane the bar shows the symbols only.
 
 | Key | Does |
 |---|---|
-| `j` `k` ↑ ↓, the wheel | scroll a few lines |
-| `space` `b` PgDn PgUp | scroll a screen |
+| `j` `k` `↑` `↓`, the wheel | scroll a few lines |
+| `space` `b` `PgDn` `PgUp` | scroll a screen |
 | `g` `G` | top, bottom |
-| `/` | find (above) |
-| `r` | reload |
+| `/` | find |
 | `v` | rendered ↔ source |
-| `+` `-` `0` | zoom in, out, reset (50-200 %, remembered) |
-| `s` | screenshot of the screen, also copied to the clipboard where pictures can be copied (not over SSH); a toast at the bottom says where it was saved |
-| `o` | open in the browser (the document as a page with its images) |
-| a click on a link | on release: a local file opens here, a web address in the browser, `#anchor` scrolls |
-| `h` Backspace | back |
+| `r` | reload |
+| `+` `-` `0` | zoom in, out, reset (50–200 %, remembered) |
+| `s` | screenshot, saved and copied |
+| `o` | open the document in the browser |
+| `h` `Backspace` | back |
 | `q` | close the viewer |
 
-Every command is also a herdr action (`peek: reload`, `peek: zoom in` …), usable from the Claude pane too. To bind one to a key, add this to `~/.config/herdr/config.toml` (the format passes `herdr config check`):
+Every command is also a herdr action (`peek: reload`, `peek: zoom in` …). To bind one to a key, add this to
+`~/.config/herdr/config.toml`:
 
 ```toml
 [[keys.command]]
@@ -65,90 +191,105 @@ type = "plugin_action"
 command = "nyjin.peek:toggle-view"
 ```
 
-### Select and copy
-
-- **Drag** over the page to select text, or **double-click** a word (Korean words too). **Letting go copies** the text as the page shows it; in the source view, the file's lines without line numbers. A toast at the bottom says "Copied to clipboard", or `✕ Copying is not available here` where no clipboard can be reached.
-- The selection is drawn in herdr's own selection colour and stays until **`Esc`**, a click, or another page; zoom and resizing the pane keep it.
-- **Hovering a link** shows where it goes on the bottom row; clicking that row follows it. A click follows a link when you let go, so a drag that starts on a link selects instead of opening it.
-- Text copied in the viewer never opens anything through select to open.
-
 ## Colours and fonts
 
-Pages take the terminal's colours: background, text, links and find marks, and source highlighting in its 16 colours (peek asks the terminal; herdr answers with the outer terminal's). Under Ghostty, code and source text use Ghostty's `font-family`; body text keeps peek's font. Both are read when the viewer starts and when you press `r` (Reload): after changing the terminal's theme or the system appearance, press `r`. When the terminal does not answer, pages use Catppuccin Mocha or Latte.
+Pages take the terminal's colours: background, text, links, find marks, and source highlighting in its 16 colours.
+Under Ghostty, code uses Ghostty's `font-family`. After changing the terminal's theme or the system appearance, press
+`r`. When the terminal does not answer, pages use Catppuccin Mocha or Latte.
 
-## From earlier versions
+## Linux and WSL
 
-Up to 0.6.x, peek fetched GitHub PRs through the GitHub API and showed them in the viewer; it needed a token (`peek auth github`) and kept fetched pages in a cache. PR addresses now open in the browser like any other web address, and `peek auth` is gone. peek no longer reads or writes the token or the cache; remove what an earlier version left:
-
-```sh
-while security delete-generic-password -s peek >/dev/null 2>&1; do :; done   # every token it stored in the Keychain
-rm -rf ~/.cache/peek/links                 # the fetched pages
-```
-
-## Where things go
-
-```
-/tmp/peek-<uid>/<project>/<session>/      private (0700); <session> is the Claude session of the pane, or pane-<id>
-  screenshots/<YYYYMMDD-HHMMSS>-<document>[-L<line>].png
-  browser/<document>.html                 the page handed to the browser
-  pages/                                  pages the viewer loads
-  viewer.log                              timings and errors of the last viewer run
-~/.local/state/peek/                      what each viewer shows, the zoom, the select-to-open switch, watch.log
-~/.cache/peek/chrome/                     Linux: peek's own chrome-headless-shell, and skip.json
-<plugin folder>/.release/<version>/peek   the release binary bin/peek fetched
-```
-
-`/tmp` may be emptied on restart: copy screenshots you want to keep.
-
-## Install / remove
-
-```sh
-git clone https://github.com/nyjin/herdr-peek && cd herdr-peek
-herdr plugin link "$PWD"                    # install
-herdr plugin uninstall nyjin.peek           # remove
-```
-
-- **No Rust needed.** herdr runs `bin/peek`, which runs the release binary for the plugin's version and your platform. The first run downloads `peek-<os>-<arch>` from the GitHub release `v<version>` with `curl` (about 7 MB), checks it against its `.sha256`, and keeps it in `.release/<version>/` in the plugin folder. After an update of the plugin, the new version is fetched once and the old one removed.
-- A release's Linux binaries are uploaded a few minutes after the release itself. Until they are, a Linux run of the new version runs the binary kept before, with a one-line notice.
-- **To build it yourself:** `cargo build --release` in the checkout (a Rust toolchain). A build in the checkout (`target/release/peek`) always wins over a release binary.
-
-**Platforms:** macOS on Apple silicon; Linux on x86_64 and aarch64 with glibc 2.35 or later (Ubuntu 22.04, Debian 12 and later), WSL2 included. herdr 0.9.3 or later, in a terminal with Kitty graphics (Ghostty, WezTerm, kitty); pictures in panes need herdr's standard Kitty graphics, which herdr 0.9.5 turns on by default. `curl`, for the download.
-
-Releases (`vX.Y.Z`, made on every merge to `main`) carry `peek-macos-aarch64`, `peek-linux-x86_64` and `peek-linux-aarch64`, each with its `.sha256`.
-
-## On Linux and in WSL
-
-- **Chrome renders the pages.** peek uses `$PEEK_CHROME`, else a Chromium-family browser on `PATH` (Chrome, Chromium, Edge, Brave), started headless with a profile of peek's own: your browser's profile and windows are untouched.
-- **With none installed,** the first viewer downloads peek's own `chrome-headless-shell` from Chrome for Testing (about 130 MB, 280 MB unpacked) into `~/.cache/peek/chrome` (`$XDG_CACHE_HOME/peek/chrome` when that is set), showing its progress in the pane. A background check keeps it up to date.
-- **`peek chrome`** says which Chrome peek would use, and downloads one when there is none.
-- **A browser that does not answer** is skipped for seven days. `peek chrome` tries it again and forgets the skip when it answers; deleting `~/.cache/peek/chrome/skip.json` forgets every skip.
-- **Minimal systems:** Chrome needs libraries such as `libnss3`. peek names the missing ones and the `apt-get` line that installs them.
-- **Korean and other CJK text** need a CJK font: `fonts-noto-cjk`.
-- **WSL:** use WezTerm, or another terminal with Kitty graphics. Windows Terminal does not show the pictures. The clipboard, the dark setting and the browser are Windows': peek talks to one `powershell.exe`, and opens addresses with `wslview` (or `explorer.exe`). A WSL viewer's first picture waits a moment while PowerShell starts; a copy waits longer only right after Windows slept, while PowerShell starts again.
-- **The X11 and Wayland clipboard:**
-  - A copy made in the viewer lives while the viewer runs, unless a clipboard manager keeps it.
-  - Wayland needs a compositor with the data-control protocol; without it, peek uses XWayland.
-- **Chrome's profile folders** (`peek-chrome-<pid>`) are in `$XDG_RUNTIME_DIR`, else `/tmp`. Each viewer removes those of viewers that have ended, so the last one stays until another viewer starts.
+- **Chrome renders the pages.** peek uses `$PEEK_CHROME`, else a Chromium-family browser on `PATH` (Chrome, Chromium,
+  Edge, Brave), started headless with a profile of its own: your browser's profile and windows are untouched.
+- **With no browser installed,** the first viewer downloads `chrome-headless-shell` from Chrome for Testing (about
+  130 MB, 280 MB unpacked) into `~/.cache/peek/chrome`, with a progress bar in the pane, and keeps it up to date.
+  `peek chrome` says which Chrome peek uses, and downloads one when there is none.
+- **Minimal systems:** when Chrome lacks libraries such as `libnss3`, peek names them with the `apt-get` line that
+  installs them. Korean, Chinese and Japanese text need a CJK font: `fonts-noto-cjk`.
+- **WSL:** use WezTerm or another terminal with Kitty graphics; Windows Terminal does not show the pictures. The
+  clipboard, dark mode and the browser are Windows'.
+- **X11 and Wayland:** a copy made in the viewer lives while the viewer runs, unless a clipboard manager keeps it.
+  Wayland needs a compositor with the data-control protocol; without it, peek uses XWayland.
 
 ## Over SSH or at a console
 
-When the herdr server runs over SSH, or on a Linux machine without a display, the clipboard and the browser of that machine are not yours:
+When the herdr server runs over SSH, or on a Linux machine without a display, that machine's clipboard and browser
+are not yours:
 
 - **No select to open.** Its action says it is not available here.
-- **Copying text** goes to your own terminal as OSC 52, up to about 75 KB of text (100,000 bytes of base64). A larger copy fails: the toast says `✕ Copy failed: too large for OSC 52`.
+- **Copied text** goes to your own terminal as OSC 52, up to about 75 KB.
 - **Screenshots** are saved, not copied.
 - **Web addresses** are shown in a herdr notification, for you to open on your machine.
 
-Which of these applies is read from the herdr server's environment when it starts: a server started at the desktop and attached later over SSH still counts as local. `PEEK_ACCESS=local|wsl|ssh|console` overrides it.
+This is read from the herdr server's environment when it starts: a server started at the desktop and attached later
+over SSH still counts as local. `PEEK_ACCESS=local|wsl|ssh|console` overrides it.
 
-peek lived in [nyjin/herdr-skills](https://github.com/nyjin/herdr-skills) until 2026-11-17 (its versions there went up to 0.6.0; releases here start again at 0.1.0). Up to 0.3.0 there the plugin was called glow-preview (`nyjin.glow-preview`). If you installed it, remove it with `herdr plugin uninstall nyjin.glow-preview`, then install peek.
+## Limitations
 
-## Layout
+- Folders open nothing yet.
+- Mermaid diagrams and math show as code.
+- Select to open has the limits in [Why selecting works through the clipboard](#why-selecting-works-through-the-clipboard).
+- A browser that does not answer is skipped for seven days; `peek chrome` tries it again.
+- `/tmp` may be emptied on restart: copy the screenshots you want to keep.
 
-- `src/`: one crate in layers, each importing only its own layer or lower ones (`tests/layers.rs` checks it): `base/` (data types, pure helpers, the platform traits), `services/` (pages, themes, page scripts, path resolution, select to open, state, herdr calls), `core/` (the viewer's state and rules, tested without a platform), and the entry points: `main.rs` (arguments only), `compose/` (the one place that picks the adapters, by OS and access), `cli/` and `driver/` (the viewer's loop). Adapters implement the platform traits: `unix/` (terminal, shared memory, locks, OSC 52), `portable/` (file watch, opening in the browser, a main loop), `cdp/` (headless Chrome over a pipe), `linux/` (desktop settings, the X11 and Wayland clipboard) and `wsl/` (the Windows clipboard, settings and browser through PowerShell) build and test anywhere; `mac/` (WebKit view, main loop, clipboard) needs macOS.
-- `bin/peek`: runs the checkout's build, else the release binary (above).
-- Releases: `.releaserc.json`, `.github/workflows/release.yml`, `scripts/set-version.sh` and `scripts/build-linux.sh` (`CLAUDE.md`, "Releases").
-- `scripts/test-linux.sh`: `cargo test` in a Linux container.
-- `tests/`: `cargo test`, which also checks that the repository is English outside `*.ko.md` files and tests.
-- `evals/`: the rendering spike and the measured results (`evals/results.md`); screenshots stay local.
-- Design: `docs/superpowers/specs/2026-11-15-peek-webkit-viewer-design.md`, and for Linux, WSL and SSH `docs/superpowers/specs/2026-11-28-peek-linux-support-design.md`.
+## Troubleshooting
+
+Start with the logs: `viewer.log` in `/tmp/peek-<uid>/<project>/<session>/` for the viewer, and
+`~/.local/state/peek/watch.log` for select to open.
+
+<details>
+<summary><b>Selecting a path opens nothing</b></summary>
+
+- The path must be on the screen of a pane in the current tab, and hold a `/`, an extension or a `:line`.
+- `copy_on_select` must be on in herdr's config, and select to open on (the action `peek: select to open on/off`
+  says which).
+- `watch.log` shows whether the watcher runs and what it opened. Over SSH select to open is not available.
+</details>
+
+<details>
+<summary><b>The viewer opens but shows no picture</b></summary>
+
+The terminal needs Kitty graphics (Ghostty, WezTerm, kitty), and herdr its standard Kitty graphics (on by default
+since 0.9.5). Windows Terminal cannot show them.
+</details>
+
+<details>
+<summary><b>On Linux, the viewer says Chrome could not start</b></summary>
+
+Run `peek chrome`: it names the browser peek tries, the libraries it misses with the `apt-get` line that installs
+them, and downloads one when there is none.
+</details>
+
+## Files peek writes
+
+```text
+/tmp/peek-<uid>/<project>/<session>/      private (0700); <session> is the pane's Claude session, or pane-<id>
+  screenshots/<time>-<document>.png       screenshots
+  browser/, pages/                        the pages handed to the browser and loaded by the viewer
+  viewer.log                              timings and errors of the last viewer run
+~/.local/state/peek/                      what each viewer shows, the zoom, the select-to-open switch, watch.log
+~/.cache/peek/chrome/                     Linux: peek's own chrome-headless-shell
+<plugin folder>/.release/<version>/peek   the release binary
+```
+
+## Upgrading from 0.6.x
+
+Up to 0.6.x, peek fetched GitHub pull requests through the GitHub API with a token (`peek auth github`) and kept a
+cache. Pull request addresses now open in the browser, and `peek auth` is gone. Remove what an earlier version left:
+
+```sh
+while security delete-generic-password -s peek >/dev/null 2>&1; do :; done   # the tokens in the Keychain
+rm -rf ~/.cache/peek/links                                                     # the fetched pages
+```
+
+peek lived in [nyjin/herdr-skills](https://github.com/nyjin/herdr-skills) until 2026-11-17, and up to 0.3.0 there it
+was called glow-preview: remove that one with `herdr plugin uninstall nyjin.glow-preview`.
+
+## Contributing
+
+`cargo test` runs the checks, and `scripts/test-linux.sh` runs them in a Linux container. How the code is laid out
+and how releases work is in [`CLAUDE.md`](CLAUDE.md); the designs are in [`docs/superpowers/specs/`](docs/superpowers/specs/).
+
+## License
+
+[Apache License 2.0](LICENSE)
