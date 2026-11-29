@@ -39,3 +39,36 @@ fn actions_round_trip_and_match_the_manifest() {
         .collect();
     assert_eq!(named, Action::COMMANDS.map(Action::as_str));
 }
+
+/// herdr-plugin.toml's link handlers, `(id, pattern, action)` in manifest order, read line by line as above.
+fn link_handlers() -> Vec<(String, regex::Regex, String)> {
+    let manifest = include_str!("../herdr-plugin.toml");
+    let field = |block: &str, key: &str| -> String {
+        let line = block.lines().find_map(|l| l.trim().strip_prefix(key)?.trim_start().strip_prefix('=')).unwrap();
+        line.trim().trim_matches(['\'', '"']).to_string()
+    };
+    manifest
+        .split("[[")
+        .filter_map(|block| block.strip_prefix("link_handlers]]"))
+        .map(|block| (field(block, "id"), regex::Regex::new(&field(block, "pattern")).unwrap(), field(block, "action")))
+        .collect()
+}
+
+#[test]
+fn every_web_address_has_a_link_handler() {
+    // herdr takes the first handler, in manifest order, whose pattern matches the clicked URL anywhere (an unanchored
+    // `is_match`); a click no handler takes, herdr opens itself with the platform's opener, which WSL lacks.
+    let handlers = link_handlers();
+    let winner = |url: &str| {
+        let (id, _, action) = handlers.iter().find(|(_, re, _)| re.is_match(url)).unwrap_or_else(|| panic!("{url}"));
+        assert_eq!(action, "open-link", "{url}");
+        id.clone()
+    };
+    for url in ["https://example.com/a?b=1", "http://localhost:3000", "https://github.com/acme/app/pull/42"] {
+        assert_eq!(winner(url), "web", "{url}");
+    }
+    // the file handlers still win what they match, web addresses among them: `peek link` sends those to the opener
+    assert_eq!(winner("https://x.io/README.md"), "markdown");
+    assert_eq!(winner("https://x.io/a.html"), "page");
+    assert_eq!(winner("src/main.rs:3"), "source");
+}

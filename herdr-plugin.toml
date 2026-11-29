@@ -101,8 +101,11 @@ title = "Open in peek (page or image)"
 pattern = '(?i)[^\s]*\.(html?|png|jpe?g|gif|webp|svg)\b'
 action = "open-link"
 
+# Every other web address, last so the file handlers above keep what they match (`peek link` sends a web address
+# among those to the opener too). herdr opens a click no handler takes itself, with `xdg-open` on Linux, which WSL
+# lacks; peek's opener reaches the browser in every session, or says the address where there is none.
 [[link_handlers]]
-id = "github-pr"
-title = "Open GitHub PR in the browser"
-pattern = 'https://github\.com/[^/\s]+/[^/\s]+/pull/\d+'
+id = "web"
+title = "Open in the browser"
+pattern = '^https?://'
 action = "open-link"

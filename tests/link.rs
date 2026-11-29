@@ -263,6 +263,9 @@ fn link_other_web_url_is_not_resolved() {
         "https://github.com/o/r/blob/main/README.md",
         "https://example.atlassian.net/browse/ABC-1",
         "https://example.atlassian.net/wiki/spaces/X/pages/123/T",
+        // any address since the `web` link handler (2026-11-29); a port is no line number
+        "https://example.com/a?b=1",
+        "http://localhost:3000",
     ] {
         let f = fixture();
         let out = f.click(url);
