@@ -65,15 +65,14 @@ standard Kitty graphics (on by default since herdr 0.9.5):
 ## Install, update, remove
 
 ```sh
-git clone https://github.com/nyjin/herdr-peek && cd herdr-peek
-herdr plugin link "$PWD"
+herdr plugin install nyjin/herdr-peek
 ```
 
 - **No Rust needed.** The first run downloads the binary for your platform (about 7 MB) with `curl` from the GitHub
-  release of the plugin's version, checks it against its `.sha256`, and keeps it in `.release/<version>/` in the plugin folder.
-- **Update** with `git pull` in the checkout. The next run fetches the new version's binary once and removes the old
-  one.
-- **Remove** with `herdr plugin uninstall nyjin.peek`, then delete the checkout. What peek leaves elsewhere is in
+  release of the plugin's version, and checks it against its `.sha256`.
+- **Every herdr session** gets the plugin: herdr registers plugins once per user.
+- **Update** with `herdr plugin update nyjin.peek`.
+- **Remove** with `herdr plugin uninstall nyjin.peek`. What peek leaves elsewhere is in
   [Files peek writes](#files-peek-writes).
 
 ## Quick start
@@ -277,7 +276,7 @@ in a WSL shell opens a Windows folder window.
   viewer.log                              timings and errors of the last viewer run
 ~/.local/state/peek/                      what each viewer shows, the zoom, the select-to-open switch, watch.log
 ~/.cache/peek/chrome/                     Linux: peek's own chrome-headless-shell
-<plugin folder>/.release/<version>/peek   the release binary
+<plugin folder>/.release/<version>/peek   the downloaded binary
 ```
 
 ## Roadmap

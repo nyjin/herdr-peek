@@ -21,7 +21,9 @@ cargo build --release
 herdr plugin link "$PWD"
 ```
 
-A build in the checkout always wins over a release binary, so herdr runs your change from then on.
+A build in the checkout always wins over a release binary, so herdr runs your change from then on. If peek is
+installed from the marketplace, run `herdr plugin uninstall nyjin.peek` first, so the linked checkout is the one herdr
+runs.
 
 ## Tests
 

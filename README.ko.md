@@ -68,15 +68,14 @@ peek은 herdr 터미널 클라이언트(`herdr` 0.9.3 이상)용 플러그인입
 ## 설치, 업데이트, 제거
 
 ```sh
-git clone https://github.com/nyjin/herdr-peek && cd herdr-peek
-herdr plugin link "$PWD"
+herdr plugin install nyjin/herdr-peek
 ```
 
 - **Rust가 없어도 됩니다.** 첫 실행에서 플러그인 버전의 GitHub 릴리스에 있는 내 플랫폼용 바이너리(약 7 MB)를
-  `curl`로 내려받아 `.sha256`으로 확인하고, 플러그인 폴더의 `.release/<버전>/`에 둡니다.
-- **업데이트**는 체크아웃에서 `git pull`을 하면 됩니다. 다음 실행에서 새 버전의 바이너리를 한 번 받고 예전 것은
-  지웁니다.
-- **제거**는 `herdr plugin uninstall nyjin.peek` 뒤에 체크아웃 폴더를 지우면 됩니다. peek이 다른 곳에 남기는 것은
+  `curl`로 내려받고 `.sha256`으로 확인합니다.
+- **모든 herdr 세션**에서 쓸 수 있습니다. herdr는 플러그인을 사용자 단위로 등록합니다.
+- **업데이트**는 `herdr plugin update nyjin.peek`입니다.
+- **제거**는 `herdr plugin uninstall nyjin.peek`입니다. peek이 다른 곳에 남기는 것은
   [peek이 쓰는 파일](#peek이-쓰는-파일)에 있습니다.
 
 ## 빠른 시작
@@ -274,7 +273,7 @@ peek은 웹 주소를 `wslview`로, 없으면 `explorer.exe`로 엽니다. 그�
   viewer.log                              마지막 뷰어 실행의 시간 기록과 오류
 ~/.local/state/peek/                      뷰어마다 보여 주는 파일, 확대 비율, 선택해서 열기 설정, watch.log
 ~/.cache/peek/chrome/                     Linux: peek 전용 chrome-headless-shell
-<플러그인 폴더>/.release/<버전>/peek        릴리스 바이너리
+<플러그인 폴더>/.release/<버전>/peek        내려받은 바이너리
 ```
 
 ## 로드맵
