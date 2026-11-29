@@ -60,12 +60,13 @@ const intoView = (y) => { window.scrollTo(0, Math.max(0, y - window.innerHeight 
 // The element a DOM point lies in: the node itself, or a text node's parent.
 const elementOf = (node) => node.nodeType === 1 ? node : node.parentElement;
 // The document's height in CSS px. The root's scrollHeight is never less than the viewport, which is a tile tall, so
-// a page no taller than the viewport is as tall as the root element's box instead.
+// a page no taller than the viewport is as tall as the root element's box instead. At a page zoom the viewport is a
+// fractional height: WebKit rounds scrollHeight up and innerHeight down, a px apart.
 const docHeight = () => {
   const d = document.documentElement;
   if (!d) return 0;
   const h = d.scrollHeight;
-  return h > window.innerHeight ? h : Math.min(h, Math.ceil(d.getBoundingClientRect().height));
+  return h > window.innerHeight + 1 ? h : Math.min(h, Math.round(d.getBoundingClientRect().height));
 };
 "#;
 

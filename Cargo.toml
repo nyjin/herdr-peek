@@ -49,6 +49,10 @@ harness = false
 name = "mac_selection"
 harness = false
 
+[[test]]
+name = "mac_page_height"
+harness = false
+
 # On Linux Chrome may only be started from the main thread (`cdp::launch`), which the test harness does not give a
 # test either
 [[test]]
