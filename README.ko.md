@@ -124,7 +124,7 @@ herdr plugin uninstall nyjin.peek           # 제거
 - **응답하지 않는 브라우저**는 7일 동안 건너뜁니다. `peek chrome`은 그 브라우저를 다시 시도하고, 응답하면 건너뛰기 기록을 지웁니다. `~/.cache/peek/chrome/skip.json`을 지우면 기록이 모두 사라집니다.
 - **최소 설치 시스템:** Chrome에는 `libnss3` 같은 라이브러리가 필요합니다. peek이 빠진 라이브러리와 그것을 설치하는 `apt-get` 명령을 알려 줍니다.
 - **한글을 비롯한 CJK 글자**에는 CJK 글꼴이 필요합니다: `fonts-noto-cjk`.
-- **WSL:** WezTerm이나 Kitty 그래픽을 지원하는 다른 터미널을 쓰세요. Windows Terminal에서는 그림이 보이지 않습니다. 클립보드, 다크 모드 설정, 브라우저는 Windows의 것을 씁니다. peek은 `powershell.exe` 하나와 이야기하고, 주소는 `wslview`(없으면 `explorer.exe`)로 엽니다. 뷰어가 뜬 직후의 첫 복사는 PowerShell이 뜨는 동안 최대 10초 기다릴 수 있습니다.
+- **WSL:** WezTerm이나 Kitty 그래픽을 지원하는 다른 터미널을 쓰세요. Windows Terminal에서는 그림이 보이지 않습니다. 클립보드, 다크 모드 설정, 브라우저는 Windows의 것을 씁니다. peek은 `powershell.exe` 하나와 이야기하고, 주소는 `wslview`(없으면 `explorer.exe`)로 엽니다. WSL 뷰어의 첫 화면은 PowerShell이 뜨는 동안 잠시 기다립니다. 복사가 오래 기다리는 것은 Windows가 잠들었다 깬 직후, PowerShell이 다시 뜨는 동안뿐입니다.
 - **X11과 Wayland의 클립보드:**
   - 뷰어에서 복사한 것은 뷰어가 실행되는 동안만 남습니다. 클립보드 관리자가 있으면 그것이 이어서 보관합니다.
   - Wayland에서는 data-control 프로토콜을 지원하는 컴포지터가 필요합니다. 없으면 peek은 XWayland를 씁니다.

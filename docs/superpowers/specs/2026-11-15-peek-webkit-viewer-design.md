@@ -77,15 +77,16 @@ tests on Linux; CI runs `cargo test` on Ubuntu and macOS.
 | 2 services | `services/` | `resolve` (clicked text to candidates, rules below), `select` (select to open), `state` (state files, viewer bookkeeping, the zoom preference, the `/tmp` layout), `herdr` (the herdr CLI), `page` (page HTML: template, theme, CSP), `script` (peek's own page scripts), `theme` (the terminal's colours and Ghostty's font), `filekind`, `overlay` (the selection's strips), `widgets` (row 1 and the toast) |
 | 3 core | `core/` | the viewer's state and rules, with no platform call, global or clock: `Viewer` and its one entry `handle(Event, now) -> Vec<Effect>`; the sub-states (`document`, `tiles`, `lock`, `pointer`, `selection`, `last_row`, `row1`, `theme_state`, `history`, `choices`); the handlers by concern in `ext/` (`document`, `draw`, `relayout`, `screenshot`, `theme_ask`, `choices`, `find`, `jobs`, `hover`, `selection`, `links`) |
 | 4 entry | `main.rs`, `compose/`, `cli/`, `driver/` | `main.rs` (the subcommands only), `compose` (since 2026-11-29: the table of which adapter serves each trait by OS and access, and the platform put together from it), `cli/link` (`peek link`, `peek action`, one selection), `cli/watch` (the select-to-open watcher), `driver` (`peek viewer`: the main loop, its threads and the core's effects, through the traits only) |
-| adapters | `unix/`, `portable/`, `mac/` | each implements `base::platform`'s traits and imports only `base`. `unix/`: the terminal (`tty`: size, raw mode, resize and signals), shared memory for tiles (`shm`), locks, the herdr socket check. `portable/`: file change events on `notify` (`watch`), the opener (`$PEEK_OPEN`, `open` or `xdg-open`). `mac/` (macOS only): the hidden `WKWebView` (`webview`), the main loop, system values, the pasteboard |
+| adapters | `unix/`, `portable/`, `cdp/`, `linux/`, `wsl/`, `mac/` | each implements `base::platform`'s traits and imports only `base`; the composition module chooses them and injects what they need. `unix/`: the terminal (`tty`: size, raw mode, resize and signals), shared memory for tiles (`shm`), locks, the herdr socket check, OSC 52 copies (`osc52`). `portable/`: file change events on `notify` (`watch`), the command opener (`CommandOpener`, with the command the composition module chose), a main loop, plain system values. `cdp/`: headless Chrome over its CDP pipe. `linux/`: desktop settings, the X11 and Wayland clipboard. `wsl/`: the Windows clipboard, settings and browser through one `powershell.exe`. `mac/` (macOS only): the hidden `WKWebView` (`webview`), the main loop, system values, the pasteboard |
 
 Sections written before 2026-11-22 name the modules as they were then: `target` is now in `base::model`; `kitty` in
 `base::ansi`, `core::tiles` and `unix::shm`; `term` in `base::input`, `unix::tty` and `services::widgets`; `gesture`
 in `base::input`; `render` in `mac::webview` (its loops and band arithmetic in `core`); `viewer` in `core` and `driver`;
 `watch` in `portable::watch`; `watcher` in `cli::watch`; `link` in `cli::link`.
 
-Release download (a `peek-v<version>` tag never marked latest, checksum pinned in the repo) is future work; for now
-the binary is built in the checkout with `cargo build --release`.
+`bin/peek` runs the checkout's build (`target/release/peek`) when there is one, else the release binary for the
+plugin's version and platform (`peek-<os>-<arch>` of the GitHub release `v<version>`), fetched once into
+`.release/<version>/` and checked against its `.sha256` (since 2026-11-29; "peek on Linux, WSL and SSH" below).
 
 ## Flow
 

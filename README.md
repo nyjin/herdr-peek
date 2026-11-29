@@ -124,7 +124,7 @@ Releases (`vX.Y.Z`, made on every merge to `main`) carry `peek-macos-aarch64`, `
 - **A browser that does not answer** is skipped for seven days. `peek chrome` tries it again and forgets the skip when it answers; deleting `~/.cache/peek/chrome/skip.json` forgets every skip.
 - **Minimal systems:** Chrome needs libraries such as `libnss3`. peek names the missing ones and the `apt-get` line that installs them.
 - **Korean and other CJK text** need a CJK font: `fonts-noto-cjk`.
-- **WSL:** use WezTerm, or another terminal with Kitty graphics. Windows Terminal does not show the pictures. The clipboard, the dark setting and the browser are Windows': peek talks to one `powershell.exe`, and opens addresses with `wslview` (or `explorer.exe`). The first copy right after a viewer starts can wait up to 10 s while PowerShell starts.
+- **WSL:** use WezTerm, or another terminal with Kitty graphics. Windows Terminal does not show the pictures. The clipboard, the dark setting and the browser are Windows': peek talks to one `powershell.exe`, and opens addresses with `wslview` (or `explorer.exe`). A WSL viewer's first picture waits a moment while PowerShell starts; a copy waits longer only right after Windows slept, while PowerShell starts again.
 - **The X11 and Wayland clipboard:**
   - A copy made in the viewer lives while the viewer runs, unless a clipboard manager keeps it.
   - Wayland needs a compositor with the data-control protocol; without it, peek uses XWayland.

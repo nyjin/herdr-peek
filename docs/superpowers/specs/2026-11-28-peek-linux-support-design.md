@@ -241,9 +241,9 @@ pub struct Platform {
   `CommandOpener::argv` is gone: the table picks the command.
 - **`System::local_time`** becomes a default method calling a `base` helper (the libc call `mac/system.rs` makes
   today; `base::proc` already uses libc). The driver keeps calling it through `System`.
-- **Claude's temp folder** (`/private/tmp/claude-<uid>`, hard-coded in `cli/link.rs`'s `Context` and documented on
-  `services::resolve::Context::tmp_root`) is macOS's. On Linux it is under `/tmp`. The composition module supplies it
-  to `cli/link.rs` by OS, and the builder confirms the Linux path from Claude Code.
+- **Claude's temp folder** is `claude-<uid>` under `$CLAUDE_CODE_TMPDIR` when that is set and not empty (by its real
+  path), else under `/tmp`, on macOS by its real path `/private/tmp`. That is Claude Code's own rule, read from its
+  build. The composition module gives it to `cli/link.rs` (`compose::claude_tmp_root`, `compose::claude_tmpdir`).
 
 **peek's own copies across two processes:**
 
@@ -411,9 +411,10 @@ walker has none. The trial measured `find` both ways in Chrome.
 
 - **Clipboard:** text and PNG, over X11 and Wayland. The choice of crate or tool is the builder's. It must work with
   no `xclip` or `wl-clipboard` installed, or name what to install when it cannot.
-  - Linux has no change counter. `change_count` is derived from the text: it counts changes by comparing what it
-    read every 150 ms.
-  - `from_peek` is true while the clipboard holds exactly the text peek last copied.
+  - Linux has no change counter. `change_id` is derived from the text: it counts a change when the text read differs
+    from the last text counted, every 150 ms. A read with no text counts nothing, and `text` and `is_peek_copy`
+    answer from that same read. It is never `Err`.
+  - `is_peek_copy` is true while the clipboard holds exactly the text peek last copied (the mark file).
 - **System values:**
   - `dark`: GNOME's `color-scheme` (`gsettings`), else false. The terminal's background answer still comes first,
     as on macOS.
@@ -447,15 +448,16 @@ walker has none. The trial measured `find` both ways in Chrome.
   - A host that does not answer is ended, and the next request starts a fresh one.
   - A host that has stopped stops the watcher, with why in its log.
 
-  `from_peek` is as on desktop Linux. One short-lived `powershell.exe` per request costs 0.3–1 s, so a single
-  process is required.
+  `change_id` is the sequence number, and `Err` once the host has stopped. `is_peek_copy` is as on desktop Linux.
+  One short-lived `powershell.exe` per request costs 0.3–1 s, so a single process is required.
 - **herdr's copies reach the Windows clipboard** without peek doing anything. herdr in WSL writes them as OSC 52 to
   the terminal (herdr's `should_prefer_osc52`), and WezTerm puts them on the Windows clipboard.
 - **System values:**
   - `dark`: Windows' `AppsUseLightTheme`, read by the same PowerShell host (`DARK`), else false.
   - `double_click_ms`: Windows' setting, else 500.
   - `scales` and `dpr`: as on desktop Linux.
-- **Opener:** `wslview` when installed, else `explorer.exe`. A file target is translated with `wslpath -w` first.
+- **Opener:** `wslview` when installed, else `explorer.exe`. `wslview` takes a file target as the Linux path, and
+  translates it itself. For `explorer.exe` the target is translated with `wslpath -w` first.
 
 ### SSH
 
