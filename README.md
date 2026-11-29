@@ -2,6 +2,10 @@
 
 **English** | [한국어](README.ko.md)
 
+[![Release](https://img.shields.io/github/v/release/nyjin/herdr-peek)](https://github.com/nyjin/herdr-peek/releases/latest)
+[![CI](https://github.com/nyjin/herdr-peek/actions/workflows/release.yml/badge.svg)](https://github.com/nyjin/herdr-peek/actions/workflows/release.yml)
+[![License](https://img.shields.io/github/license/nyjin/herdr-peek)](LICENSE)
+
 Select a path in any herdr pane, and peek shows the file beside it, rendered like a web page. Markdown with its
 tables and images, source code highlighted at the line you pointed to, images and HTML pages: drawn in the pane with
 Kitty graphics, at the pane's full resolution.

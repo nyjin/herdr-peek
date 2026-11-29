@@ -2,6 +2,10 @@
 
 [English](README.md) | **한국어**
 
+[![Release](https://img.shields.io/github/v/release/nyjin/herdr-peek)](https://github.com/nyjin/herdr-peek/releases/latest)
+[![CI](https://github.com/nyjin/herdr-peek/actions/workflows/release.yml/badge.svg)](https://github.com/nyjin/herdr-peek/actions/workflows/release.yml)
+[![License](https://img.shields.io/github/license/nyjin/herdr-peek)](LICENSE)
+
 herdr pane에 보이는 경로를 선택하면, peek이 그 파일을 옆 pane에 웹 페이지처럼 렌더링해 보여 줍니다. 표와 그림이
 들어간 Markdown, 가리킨 줄로 이동한 소스 코드, 이미지와 HTML 페이지를 Kitty 그래픽으로 pane의 원래 해상도 그대로
 그립니다.
