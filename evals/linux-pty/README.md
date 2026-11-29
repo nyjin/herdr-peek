@@ -1,6 +1,6 @@
 # The Linux viewer in a pty
 
-The runs behind the Linux design's "Done when" 4 and 5 (`docs/superpowers/specs/2026-11-28-peek-linux-support-design.md`).
+The runs behind the Linux design's "Done when" 4 and 5 (the design record stays local, in the git-ignored `docs/`).
 They are in the Linux test image (`scripts/linux-test.Dockerfile`), on the release build. Nothing touches this
 machine's clipboard or Chrome cache.
 

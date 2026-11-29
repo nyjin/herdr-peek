@@ -36,7 +36,9 @@ is the plugin (`herdr-plugin.toml`).
   platform, fetched once into `.release/<version>/` (git-ignored) and checked against its `.sha256`.
 - `evals/`: the rendering spike and integration test records (`evals/linux-pty/`: the Linux viewer in a pty);
   `evals/screens/` stays local (git-ignored: real, partly private documents).
-- `docs/superpowers/specs/`, `docs/superpowers/plans/`: dated records. When behaviour changes, update the current
+- `assets/readme/`: the README's GIFs.
+- `docs/` (git-ignored, local only): `docs/superpowers/specs/`, `docs/superpowers/plans/`, dated records. When
+  behaviour changes, update the current
   design docs, not old plans: `docs/superpowers/specs/2026-11-15-peek-webkit-viewer-design.md`, and for Linux, WSL
   and SSH `docs/superpowers/specs/2026-11-28-peek-linux-support-design.md`.
 - History: peek lived in nyjin/herdr-skills (`herdr-plugins/peek`, earlier `herdr-plugins/glow-preview`) until

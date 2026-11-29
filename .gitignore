@@ -3,3 +3,6 @@ dist/
 node_modules/
 .worktrees/
 .release/
+
+# Design records and plans stay local
+docs/

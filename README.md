@@ -6,25 +6,25 @@ Select a path in any herdr pane, and peek shows the file beside it, rendered lik
 tables and images, source code highlighted at the line you pointed to, images and HTML pages: drawn in the pane with
 Kitty graphics, at the pane's full resolution.
 
-![Selecting a path an agent printed opens the rendered file in a pane beside it](docs/assets/readme/select-to-open.gif)
+![Selecting a path an agent printed opens the rendered file in a pane beside it](assets/readme/select-to-open.gif)
 
 peek never edits your files, never runs a page's scripts, and never stores what it reads from the clipboard.
 
-## Why peek
+## Read a file without leaving the conversation
 
 Coding agents print paths all day: "I wrote the guide in `docs/getting-started.md`", "the fix is at
 `app/server.py:35`". Reading one means leaving the conversation: opening an editor, `cat`-ing raw Markdown, or
 finding the file in a tree.
 
 With peek you select the path where the agent printed it. The file opens beside the conversation, rendered, and stays
-current while the agent keeps editing it. There is nothing else to install: macOS's own WebKit renders the page (a
-headless Chrome on Linux), so no glow, bat or Python is needed.
+current while the agent keeps editing it. macOS's own WebKit renders the page (a headless Chrome on Linux), so peek
+needs no glow, bat or Python.
 
 ## Features
 
 - **Select to open.** Drag over a path or double-click it in any pane: Claude Code, a shell, a log. No key to press.
 - **Ctrl+click a link.** A hyperlink a program printed opens in peek; a web address opens in your browser.
-- **Rendered, not raw.** Markdown with tables, task lists, footnotes and images; source code with highlighting and
+- **Rendered pages.** Markdown with tables, task lists, footnotes and images; source code with highlighting and
   line numbers; images and HTML files.
 - **Jumps to the line.** `app/server.py:35` opens at line 35 and marks it.
 - **Follows the file.** When the file is saved, the page is redrawn where you were reading.
@@ -33,7 +33,7 @@ headless Chrome on Linux), so no glow, bat or Python is needed.
 - **Links inside the page.** A link to a local file opens in the same viewer, and `← Back` returns.
 - **Copy and screenshots.** Select text on the page to copy it; `s` saves a screenshot and copies it.
 - **Your terminal's colours.** Pages take the terminal's background, text and link colours.
-- **macOS, Linux and WSL2**, and over SSH with what makes sense there.
+- **macOS, Linux and WSL2**, and over SSH with fewer features (see [Over SSH or at a console](#over-ssh-or-at-a-console)).
 
 ## Requirements
 
@@ -105,7 +105,7 @@ Clickable paths in plain text are requested in [herdr discussion #609](https://g
 
 ### Ctrl+click a link
 
-![Ctrl+clicking a file:line hyperlink opens the source at that line](docs/assets/readme/ctrl-click.gif)
+![Ctrl+clicking a file:line hyperlink opens the source at that line](assets/readme/ctrl-click.gif)
 
 herdr passes a click to a plugin only while you hold **Control** (on macOS too), and only on two kinds of text:
 
@@ -133,13 +133,13 @@ A path printed as plain text is not clickable: select it instead. Clicks also ne
 
 ### It follows the file
 
-![The agent saves the file and the page shows the new section](docs/assets/readme/follows-saves.gif)
+![The agent saves the file and the page shows the new section](assets/readme/follows-saves.gif)
 
 When the shown file is saved, by your agent or by you, the page is drawn again where you were reading.
 
 ### Find and the source view
 
-![Finding a word, stepping through matches, then switching to the source](docs/assets/readme/find-and-source.gif)
+![Finding a word, stepping through matches, then switching to the source](assets/readme/find-and-source.gif)
 
 `/` opens the find row: type, then `Enter` or `↓` for the next match, `Shift-Enter` or `↑` for the previous one, and
 `Esc` to close it. `Alt-c` matches case, `Alt-w` whole words and `Alt-r` regular expressions. `v` switches between
@@ -147,14 +147,14 @@ the rendered page and the source.
 
 ### Links inside the page
 
-![Following a link to another document, then going back](docs/assets/readme/links-and-back.gif)
+![Following a link to another document, then going back](assets/readme/links-and-back.gif)
 
 Hovering a link shows where it goes on the bottom row. A local file opens in the same viewer, a web address in your
 browser, and an `#anchor` scrolls. `← Back` (or `h`) returns.
 
 ### Copy and screenshots
 
-![Selecting text copies it; s saves a screenshot and copies it](docs/assets/readme/copy-and-screenshot.gif)
+![Selecting text copies it; s saves a screenshot and copies it](assets/readme/copy-and-screenshot.gif)
 
 Drag over the page, or double-click a word, and letting go copies the text as the page shows it (in the source view,
 the file's lines without line numbers). `s` saves a screenshot of the pane and copies it as a picture. The selection
@@ -162,7 +162,7 @@ stays until `Esc`, a click or another page.
 
 ### The top bar and keys
 
-![Hovering the top bar shows each item's name; More holds zoom and the screenshot](docs/assets/readme/top-bar.gif)
+![Hovering the top bar shows each item's name; More holds zoom and the screenshot](assets/readme/top-bar.gif)
 
 The top row holds the document's name, `⟳ Reload`, `⌕ Find`, `</> Source`, `↗ Browser` and `… More` (zoom, the
 screenshot, close). Hovering an item shows its name and key. In a narrow pane the bar shows the symbols only.
@@ -288,7 +288,7 @@ was called glow-preview: remove that one with `herdr plugin uninstall nyjin.glow
 ## Contributing
 
 `cargo test` runs the checks, and `scripts/test-linux.sh` runs them in a Linux container. How the code is laid out
-and how releases work is in [`CLAUDE.md`](CLAUDE.md); the designs are in [`docs/superpowers/specs/`](docs/superpowers/specs/).
+and how releases work is in [`CLAUDE.md`](CLAUDE.md).
 
 ## License
 
