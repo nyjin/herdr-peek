@@ -295,3 +295,22 @@ fn a_clipboard_that_cannot_be_seen_ends_the_poll() {
     assert_eq!(selected_text(&mut poll, &clip, true), Err("the host has stopped".to_string()), "on a tick");
     assert_eq!(clip.reads.get(), 0, "nothing read from a broken clipboard");
 }
+
+#[test]
+fn turning_select_to_open_on_says_why_its_watcher_cannot_run() {
+    use peek::cli::link::select_notice;
+    // what the last watcher wrote (`cli::watch`'s log): its last line decides
+    let unseen = "1700000000000 clipboard unavailable: select to open is not available here: no X11 or Wayland \
+                  clipboard: no display; exiting\n";
+    let on = select_notice(true, unseen);
+    assert!(on.starts_with("Select to open: on, but its watcher cannot run:"), "{on}");
+    assert!(on.contains("no X11 or Wayland clipboard: no display"), "{on}");
+    assert!(!on.contains("; exiting"), "{on}");
+    // a watcher that started (or ran and left otherwise), and no log at all, say what they always said
+    assert_eq!(select_notice(true, "1700000000000 started\n"), "Select to open: on");
+    let earlier = format!("{unseen}1700000000500 started\n");
+    assert_eq!(select_notice(true, &earlier), "Select to open: on", "only the last line counts");
+    assert_eq!(select_notice(true, ""), "Select to open: on");
+    assert_eq!(select_notice(false, unseen), "Select to open: off", "turning it off says only that");
+}
+

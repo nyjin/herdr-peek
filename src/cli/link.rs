@@ -88,8 +88,18 @@ pub fn toggle_select(available: bool) -> io::Result<()> {
     }
     let on = !state::select_enabled();
     state::set_select_enabled(on)?;
-    herdr::notify(if on { "Select to open: on" } else { "Select to open: off" });
+    herdr::notify(&select_notice(on, &crate::cli::watch::last_log()));
     Ok(())
+}
+
+/// What turning select to open `on` (or off) says, given the last watcher's log `watch_log`: on, and why its watcher
+/// cannot run when the last one left for that (`cli::watch::unavailable_reason`).
+pub fn select_notice(on: bool, watch_log: &str) -> String {
+    match (on, crate::cli::watch::unavailable_reason(watch_log)) {
+        (false, _) => "Select to open: off".into(),
+        (true, None) => "Select to open: on".into(),
+        (true, Some(why)) => format!("Select to open: on, but its watcher cannot run: {why}"),
+    }
 }
 
 fn not_in_herdr(var: &str) -> io::Error {

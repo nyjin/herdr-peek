@@ -123,6 +123,23 @@ pub fn unavailable(why: &str) {
     Log::open().unseen(why);
 }
 
+/// Why the last watcher could not see the clipboard, when `watch.log`'s text `log` ends with that (`Log::unseen`'s
+/// line); `None` when it ends otherwise (a watcher started, or left for another reason) or is empty.
+pub fn unavailable_reason(log: &str) -> Option<&str> {
+    let last = log.lines().rev().find(|l| !l.trim().is_empty())?;
+    let (_, text) = last.split_once(' ')?;
+    text.strip_prefix(UNSEEN_HEAD)?.strip_suffix(UNSEEN_TAIL)
+}
+
+/// The text of this machine's `watch.log` (empty when there is none).
+pub fn last_log() -> String {
+    fs::read_to_string(state::state_dir().join("watch.log")).unwrap_or_default()
+}
+
+/// The line `Log::unseen` writes, around its reason.
+const UNSEEN_HEAD: &str = "clipboard unavailable: ";
+const UNSEEN_TAIL: &str = "; exiting";
+
 /// Starts the watcher detached (stdin, stdout and stderr on `/dev/null`, its own process group) and returns; starts
 /// nothing where the session has no clipboard to watch (`compose::watcher_available`).
 pub fn spawn() -> io::Result<()> {
@@ -187,7 +204,7 @@ impl Log {
 
     /// The clipboard can no longer be seen, and the watcher leaves.
     fn unseen(&mut self, why: &str) {
-        self.line(&format!("clipboard unavailable: {why}; exiting"));
+        self.line(&format!("{UNSEEN_HEAD}{why}{UNSEEN_TAIL}"));
     }
 
     fn line(&mut self, text: &str) {
