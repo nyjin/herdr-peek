@@ -90,7 +90,7 @@ environment above, SSH included.
 // base: pure. Detection takes the values it needs; the composition root passes the real environment.
 pub enum Access { Local, Console, Wsl, Ssh } // Console: Linux at this machine without a display
 pub struct EnvFacts { /* the variables and marker files below, read by the composition root */ }
-pub fn detect(env: &EnvFacts) -> Access;
+pub fn detect(os: Os, f: &EnvFacts) -> Access;
 ```
 
 What an environment can do is which implementations it gets (see "Types" below), never flags kept elsewhere.
@@ -108,7 +108,10 @@ What an environment can do is which implementations it gets (see "Types" below),
 - Each process reads its own environment when it starts. Panes and the watcher inherit the herdr server's
   environment, so `Access` follows how that server was started: a server started at the desktop and attached later
   over SSH still counts as `Local`. That is accepted, and the README says so.
-- `PEEK_ACCESS=local|wsl|ssh` overrides detection, for tests and for corner cases.
+- `PEEK_ACCESS=local|wsl|ssh|console` overrides detection, for tests and for corner cases.
+- **On a Mac,** `PEEK_ACCESS=ssh` or `console` keeps WebKit and AppKit and takes that column's clipboard and opener
+  (OSC 52, no image copy, no watcher, the notification). WSL means nothing on a Mac: there it is the Mac's own
+  column.
 
 ### The mapping (the composition root's table)
 
@@ -232,9 +235,10 @@ pub struct Platform {
   may call it from another thread.
 - **`NotifyOpener`:** implements `Opener` over SSH and Console by showing the address in a herdr notification. It
   calls `services::herdr`, so it lives in the entry layer beside the composition module, not in an adapter folder.
-- **Openers:** one struct per opener: `open`, `xdg-open`, `wslview` then `explorer.exe`, and `CommandOpener` for
-  `$PEEK_OPEN`. Today's `CommandOpener::argv` branches on `cfg!(target_os)` (`portable/opener.rs`); that branch goes,
-  and the table picks the struct.
+- **Openers:** `CommandOpener` is one struct with a command line: `open` on macOS, `xdg-open` on a Linux desktop, or
+  `$PEEK_OPEN`'s words in every column. `wsl::WslOpener` is `wslview` when on `PATH`, else `explorer.exe`, which
+  exits 1 on success. Over SSH and Console the opener is `NotifyOpener`. The `cfg!(target_os)` branch in
+  `CommandOpener::argv` is gone: the table picks the command.
 - **`System::local_time`** becomes a default method calling a `base` helper (the libc call `mac/system.rs` makes
   today; `base::proc` already uses libc). The driver keeps calling it through `System`.
 - **Claude's temp folder** (`/private/tmp/claude-<uid>`, hard-coded in `cli/link.rs`'s `Context` and documented on
@@ -292,12 +296,22 @@ The rules of `tests/layers.rs` extend to the new folders:
 
 ### Which Chrome
 
+The candidates are tried in this order, and the first that starts and answers is used. One that fails or does not
+answer is skipped, with why in the viewer's log.
+
 1. `$PEEK_CHROME`, when set.
 2. An installed Chromium-family browser on `PATH`: `google-chrome`, `google-chrome-stable`, `chromium`,
    `chromium-browser`, `microsoft-edge`, `brave-browser`.
+   - **One that fails** is remembered in the cache's `skip.json` (its path, its modification time, when, and why), so
+     later viewers skip it at once.
+   - **A record ends** when the browser changes (an update), and after seven days.
+   - **`peek chrome`** probes every candidate with a shorter wait, records nothing, and clears the record of one that
+     answers now. Deleting `skip.json` clears them all.
    - peek starts it headless with a temporary profile of its own, so the user's profile and windows are untouched.
    - It never updates it: the browser updates itself.
-3. Otherwise peek's own `chrome-headless-shell` in `~/.cache/peek/chrome/<version>/`:
+3. Otherwise peek's own `chrome-headless-shell` in `~/.cache/peek/chrome/<version>/`
+   (`$XDG_CACHE_HOME/peek/chrome/<version>/` when that is set). Every cached version is a candidate, newest first,
+   so one that does not run falls back to an older one:
    - **When there is none,** peek downloads the latest Stable. It reads Chrome for Testing's
      `last-known-good-versions-with-downloads.json` (`channels.Stable.version`, and the `chrome-headless-shell` URL
      for `linux64` or `linux-arm64`), then downloads and unpacks the zip. Nothing in peek names a version.
@@ -309,6 +323,8 @@ The rules of `tests/layers.rs` extend to the new folders:
      - A lock file in the cache keeps two viewers from downloading at once.
      - Being offline only skips the check.
    - **The first viewer** waits for the download. Later viewers never wait for a check.
+   - **A viewer that finds another one downloading** (the cache's lock held) says
+     `peek: another viewer is downloading Chrome; waiting…`, then uses that copy.
 - **Before the driver starts:** the composition root makes sure a Chrome exists before it builds the platform and
   hands the terminal to the driver. On a failure (the download, missing libraries) it prints the message and waits
   for a key before exiting. So `WebView` needs no "not ready" state, and row 1, which the core draws only once the
@@ -354,13 +370,19 @@ peek: the download failed: <why>
 - **One Chrome per viewer process,** as on macOS each viewer has its own WKWebView.
   - It starts with `--headless`, `--remote-debugging-pipe` (CDP on file descriptors 3 and 4: no TCP port, nothing
     reachable from outside), `--hide-scrollbars`, `--no-first-run` and a temporary `--user-data-dir`.
+  - **`--use-mock-keychain` and `--password-store=basic`:** Chrome never asks the user's keychain (macOS) or keyring
+    (a Linux desktop).
+  - **Main thread only:** on Linux `launch` refuses any thread but the main one, because the child dies with the
+    thread that started it (`PR_SET_PDEATHSIG`).
   - It ends with the viewer, whatever the exit. The viewer quits by `process::exit`, and a panic in a loop block
     aborts, so no `Drop` runs. The child is therefore started with `PR_SET_PDEATHSIG` (SIGKILL), and it also exits
     when its CDP pipe closes.
 - **The sandbox:** Chrome starts with its sandbox first. Only if that start fails (some containers, AppArmor rules)
   does it start again with `--no-sandbox`. The viewer's log records which one ran.
-- **Page scripts off:** `Emulation.setScriptExecutionDisabled`, which matches WKWebView's
-  `allowsContentJavaScript = false`. peek's own evaluations still run (`Runtime.evaluate`).
+- **Page scripts off,** which matches WKWebView's `allowsContentJavaScript = false`:
+  - `--blink-settings=scriptEnabled=false` covers every frame, cross-origin ones included;
+  - `Emulation.setScriptExecutionDisabled` on the page's session is a second layer.
+  - peek's own evaluations still run (`Runtime.evaluate`).
 - **`WebView` on CDP:**
   - `load` is `Page.navigate` to the `file://` URL. `eval` is `Runtime.evaluate` with `returnByValue`; the reply
     goes back on the main loop.
@@ -395,7 +417,7 @@ walker has none. The trial measured `find` both ways in Chrome.
 - **System values:**
   - `dark`: GNOME's `color-scheme` (`gsettings`), else false. The terminal's background answer still comes first,
     as on macOS.
-  - `double_click_ms`: GTK's `gtk-double-click-time`, else 400.
+  - `double_click_ms`: GNOME's `org.gnome.desktop.peripherals.mouse double-click` (`gsettings`), else 400.
   - `scales`: `[1.0, 2.0]`.
   - `dpr`: the existing `Density` rule, from Ghostty's font size when Ghostty runs (it exists on Linux too).
   - **New, for terminals that do not tell their font size** (WezTerm, among others): today `Density::scale_for`
@@ -409,17 +431,28 @@ walker has none. The trial measured `find` both ways in Chrome.
 
 - **Clipboard:** the Windows clipboard, through one long-lived `powershell.exe` started on first use. It answers
   requests on its stdin and stdout:
-  - the clipboard's sequence number (`GetClipboardSequenceNumber`), which is a real change counter;
-  - the text;
-  - set text;
-  - set an image, from a PNG path translated with `wslpath -w`.
+  - the clipboard's sequence number (`GetClipboardSequenceNumber`), which is a real change counter (`SEQ`);
+  - the sequence number and the text in one answer (`LOOK`), so another program's copy between the two cannot open
+    a selection twice;
+  - the text (`GET`, for use by hand);
+  - set text (`SET`);
+  - set an image, from a PNG path translated with `wslpath -w` (`SETPNG`).
+
+  Text and paths are UTF-8 in base64, so every line is ASCII.
+
+- **The host's bounds:**
+  - A request the viewer makes waits 3 s at most; the watcher's waits 10 s.
+  - A fresh host's first answer has 10 s in both, because it carries PowerShell's start.
+  - An exited host is started again once, and that restart is earned back by an answer from a host not just started.
+  - A host that does not answer is ended, and the next request starts a fresh one.
+  - A host that has stopped stops the watcher, with why in its log.
 
   `from_peek` is as on desktop Linux. One short-lived `powershell.exe` per request costs 0.3–1 s, so a single
   process is required.
 - **herdr's copies reach the Windows clipboard** without peek doing anything. herdr in WSL writes them as OSC 52 to
   the terminal (herdr's `should_prefer_osc52`), and WezTerm puts them on the Windows clipboard.
 - **System values:**
-  - `dark`: Windows' `AppsUseLightTheme` (read through `reg.exe`), else false.
+  - `dark`: Windows' `AppsUseLightTheme`, read by the same PowerShell host (`DARK`), else false.
   - `double_click_ms`: Windows' setting, else 500.
   - `scales` and `dpr`: as on desktop Linux.
 - **Opener:** `wslview` when installed, else `explorer.exe`. A file target is translated with `wslpath -w` first.
@@ -429,6 +462,8 @@ walker has none. The trial measured `find` both ways in Chrome.
 - **No clipboard watch.** herdr writes its copies as OSC 52 to the user's own terminal, so they land on the user's
   machine, out of peek's reach.
 - **Copying text** from the viewer writes OSC 52 to the viewer's pane.
+  - Up to 100,000 bytes of base64 (`unix::osc52::MAX_BASE64`). Outer terminals drop a larger OSC 52 silently, so a
+    larger copy fails with `too large for OSC 52`, and the toast says so.
   - The builder must check that herdr passes a pane's OSC 52 on to the attached client.
   - If it does not, `copy_text` is `None` over SSH too, and the toast says copying is not available.
   - **Checked (2026-11-29, herdr 0.9.5):** it does.

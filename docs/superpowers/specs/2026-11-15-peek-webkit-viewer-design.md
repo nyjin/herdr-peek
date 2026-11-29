@@ -76,7 +76,7 @@ tests on Linux; CI runs `cargo test` on Ubuntu and macOS.
 | 1 base | `base/` | `model` (the state file's items and mode, a clicked string classified as a path or web address with `:line`, actions, the find query), `geom` (`Viewport`: rows, tiles and CSS px at the page zoom, a cell's centre), `input` (keys, SGR cell mouse reports, Kitty replies and OSC answers parsed; `Gestures`), `text` (terminal widths, cutting, the status row's text), `ansi` (Kitty graphics commands, mouse modes, the caret, the colour query, entering and leaving the terminal), `color`, `fsutil`, `proc`, `platform` (the traits an adapter implements) |
 | 2 services | `services/` | `resolve` (clicked text to candidates, rules below), `select` (select to open), `state` (state files, viewer bookkeeping, the zoom preference, the `/tmp` layout), `herdr` (the herdr CLI), `page` (page HTML: template, theme, CSP), `script` (peek's own page scripts), `theme` (the terminal's colours and Ghostty's font), `filekind`, `overlay` (the selection's strips), `widgets` (row 1 and the toast) |
 | 3 core | `core/` | the viewer's state and rules, with no platform call, global or clock: `Viewer` and its one entry `handle(Event, now) -> Vec<Effect>`; the sub-states (`document`, `tiles`, `lock`, `pointer`, `selection`, `last_row`, `row1`, `theme_state`, `history`, `choices`); the handlers by concern in `ext/` (`document`, `draw`, `relayout`, `screenshot`, `theme_ask`, `choices`, `find`, `jobs`, `hover`, `selection`, `links`) |
-| 4 entry | `main.rs`, `cli/`, `driver/` | `main.rs` (the subcommands; on macOS it puts the platform together), `cli/link` (`peek link`, `peek action`, one selection), `cli/watch` (the select-to-open watcher), `driver` (`peek viewer`: the main loop, its threads and the core's effects, through the traits only) |
+| 4 entry | `main.rs`, `compose/`, `cli/`, `driver/` | `main.rs` (the subcommands only), `compose` (since 2026-11-29: the table of which adapter serves each trait by OS and access, and the platform put together from it), `cli/link` (`peek link`, `peek action`, one selection), `cli/watch` (the select-to-open watcher), `driver` (`peek viewer`: the main loop, its threads and the core's effects, through the traits only) |
 | adapters | `unix/`, `portable/`, `mac/` | each implements `base::platform`'s traits and imports only `base`. `unix/`: the terminal (`tty`: size, raw mode, resize and signals), shared memory for tiles (`shm`), locks, the herdr socket check. `portable/`: file change events on `notify` (`watch`), the opener (`$PEEK_OPEN`, `open` or `xdg-open`). `mac/` (macOS only): the hidden `WKWebView` (`webview`), the main loop, system values, the pasteboard |
 
 Sections written before 2026-11-22 name the modules as they were then: `target` is now in `base::model`; `kitty` in
@@ -117,8 +117,10 @@ The clicked string is judged after stripping `file://`, a trailing `:line[:col]`
 2. Any other path: collect candidates from the four sources below all at once. The order does not affect the result.
    - Working folder: join onto the `foreground_cwd` of the clicked pane (not `cwd`; in a session that moved into a
      worktree, `cwd` points at the old location).
-   - scratchpad: join onto `/private/tmp/claude-<uid>/*/<session id>/scratchpad`. The session id is the pane's
-     `agent_session.value`. A leading `scratchpad/` is dropped before joining.
+   - scratchpad: join onto `<Claude's temp root>/*/<session id>/scratchpad`. The root is `claude-<uid>` under
+     `$CLAUDE_CODE_TMPDIR` when set, else under `/tmp` (on macOS by its real path, `/private/tmp`), as
+     `compose::claude_tmp_root` gives it. The session id is the pane's `agent_session.value`. A leading
+     `scratchpad/` is dropped before joining.
    - Transcript: absolute paths found in `~/.claude/projects/*/<session id>.jsonl` whose tail matches.
    - git: files (tracked and untracked, ignored files excluded) of the repository that `foreground_cwd` belongs to
      whose tail matches.
@@ -270,10 +272,11 @@ Changed 2026-11-20 (text selection and link hover; design: `2026-11-19-peek-text
 - A drag selects from the press to the pointer; a double-click selects a word (`Intl.Segmenter`, Korean included; at
   a word's end, that word). Releasing copies the rendered text as plain text, as Safari copies it (the source view:
   the file's lines without line numbers), with a pasteboard mark that select to open skips, and a toast
-  `● Copied to clipboard` stands for 2 s. The selection is drawn as small translucent images over the tiles in
-  herdr's own selection colour (since 2026-11-28: before, one image the pane's width for each row of the selection, up
-  to 693 KB each at 2x); `Esc` (when neither the find row nor the `…` row is open), a click and another page take it
-  away;
+  `● Copied to clipboard` stands for 2 s (since 2026-11-29: `✕ Copying is not available here` where the platform has
+  no text copy, and `✕ Copy failed: <why>` when the copy failed, as an OSC 52 copy too large for the outer terminal
+  does). The selection is drawn as small translucent images over the tiles in herdr's own selection colour (since
+  2026-11-28: before, one image the pane's width for each row of the selection, up to 693 KB each at 2x); `Esc`
+  (when neither the find row nor the `…` row is open), a click and another page take it away;
   zoom and a pane resize keep it. Its rectangles are asked for again after a resize, a zoom or late images; until the
   answer it is not drawn, but it is still there, and `Esc` or a click takes it away then too (changed 2026-11-21,
   behaviour decision 6 of the layered-core design: before, the emptied rectangle list read as no selection).
@@ -377,7 +380,8 @@ taller than a tile and a capture keeps the whole tile in view.
 
 ## Screenshot
 
-The current screen as PNG, also copied to the clipboard. A toast in the middle of the pane's last row (an inverted
+The current screen as PNG, also copied to the clipboard where pictures can be copied (since 2026-11-29: not over SSH
+or at a console, where the toast says saved only). A toast in the middle of the pane's last row (an inverted
 pill, like herdr's own "copied to clipboard") gives the path for 5 s, the middle of a long path cut so the file name
 stays; a click on it takes it away sooner. Row 1 would hide the bar, and the page picture covers text, so the page
 draws one row shorter while the toast stands. No herdr notification (user requests, 2026-11-17).
@@ -657,5 +661,31 @@ adapters behind traits.
   viewer's wiring was also run in a pty against the commit before; Checkpoint A, a scripted run in a herdr tab, is in
   `evals/results.md`.
 - Everything but `mac/` builds and tests on Linux (`scripts/test-linux.sh`). On Linux `peek viewer` and `peek watch`
-  still say they need macOS: a Linux viewer needs a web view, a main loop, system values and a clipboard behind the
-  same traits, and `main.rs` putting them together with the Unix and portable adapters.
+  still said they needed macOS then; since 2026-11-29 they run there ("peek on Linux, WSL and SSH" below), put
+  together by the composition module, not `main.rs`.
+
+## peek on Linux, WSL and SSH (2026-11-29)
+
+peek runs on Linux (x86_64 and aarch64), in WSL2 and over SSH. The design is
+`docs/superpowers/specs/2026-11-28-peek-linux-support-design.md`, kept current with what was built; the plan is
+`docs/superpowers/plans/2026-11-29-peek-linux-support.md`.
+
+**The structure:**
+
+- **`compose/` puts the platform together.** It is a table of `(Os, Access)` to the implementation each trait gets,
+  or none. `main.rs` only handles arguments.
+- **The new adapters:** `cdp/` (headless Chrome as the web view, on the portable main loop), `linux/` (desktop
+  settings, the X11 and Wayland clipboard) and `wsl/` (the Windows clipboard, settings and browser through one
+  `powershell.exe`), with OSC 52 copies in `unix/`.
+- **The clipboard traits** are split: `ClipboardWatcher` for select to open, with a fallible `change_id` whose `Err`
+  stops the watcher, and `CopyHandler<str>` and `CopyHandler<Png>`, each an `Option` in the `Platform`.
+
+**What a user of the macOS viewer sees change:**
+
+- **Copies a session cannot make** toast `✕ Copying is not available here`. A screenshot is then saved, not copied.
+- **Over SSH:** text copies go as OSC 52, addresses are shown in a herdr notification, and select to open is not
+  offered.
+- **`bin/peek`** runs the release binary when the checkout has no build.
+
+Locally on macOS the viewer behaves as before.
+

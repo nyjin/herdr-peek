@@ -1,10 +1,13 @@
-//! What peek needs from the platform, as traits an adapter implements (`mac/`, `unix/`, `portable/`), held together
-//! in one `Platform` of trait objects: the web view, the main loop, system values, the clipboard copies, file change
-//! events, the opener and the image transport. The select-to-open watcher gets its `ClipboardWatcher` on its own.
+//! What peek needs from the platform, as traits an adapter implements (`mac/`, `unix/`, `portable/`, `cdp/`,
+//! `linux/`, `wsl/`), held together in one `Platform` of trait objects: the web view, the main loop, system values,
+//! file change events, the opener, the terminal, the image transport, and the copies (`CopyHandler<str>` and
+//! `CopyHandler<Png>`, each absent where the session cannot make it). The select-to-open watcher gets its
+//! `ClipboardWatcher` on its own. The composition module (`compose`) picks which adapter serves each trait, or none.
 //!
-//! peek is also meant to run under WSL2 (herdr and peek in WSL, shown in WezTerm on Windows), so no trait assumes
-//! what only a native desktop has: a clipboard change counter (an adapter without one derives it by comparing the
-//! contents), a running keyring, or an `open` that reaches the user's browser (`$PEEK_OPEN` names another).
+//! peek runs on macOS, on Linux, in WSL2 and over SSH, so no trait assumes what only a native desktop has: a
+//! clipboard change counter (an adapter without one derives it by comparing the text), a clipboard of the user's at
+//! all (over SSH there is none to watch, and text copies go as OSC 52), or an opener that reaches the user's browser
+//! (over SSH the address is shown in a herdr notification).
 use crate::base::geom::Geometry;
 use std::any::Any;
 use std::io;
