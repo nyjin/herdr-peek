@@ -70,15 +70,17 @@ pub fn run(
     let Some(_lock) = try_lock(&lock_path(&socket))? else { return Ok(()) };
     let exe = std::env::current_exe()?;
     let built = modified(&exe);
-    let mut log = Log::open();
+    // the log is started afresh only once the clipboard is built (or could not be): until then it still ends in the
+    // last watcher's line, which turning select to open on reads (`unavailable_reason`)
     let clip = match build() {
         Ok(clip) => clip,
         Err(why) => {
-            log.unseen(&why);
+            Log::open().unseen(&why);
             return Ok(());
         }
     };
     let clip = &*clip;
+    let mut log = Log::open();
     log.line("started");
 
     let every = std::env::var("PEEK_WATCH_CHECK_MS")

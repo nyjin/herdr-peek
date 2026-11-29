@@ -47,5 +47,26 @@ fn main() {
     assert!(ran.is_ok(), "{ran:?}");
     assert!(!built, "the clipboard is built only after the lock is held");
     println!("test a_watcher_that_loses_the_race_builds_nothing ... ok");
-    println!("\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+    drop(_held);
+
+    // while a watcher builds its clipboard (seconds, for an X server that cannot be reached), `watch.log` still ends
+    // in the last watcher's line, which `peek action select-to-open` reads at that moment
+    let log = dir.path().join("state").join("watch.log");
+    let previous = "1700000000000 clipboard unavailable: select to open is not available here: no display; exiting\n";
+    std::fs::write(&log, previous).unwrap();
+    let mut seen = String::new();
+    let ran = peek::cli::watch::run(
+        || {
+            seen = std::fs::read_to_string(&log).unwrap_or_default();
+            Err("still no display".to_string())
+        },
+        |_| Ok(None),
+    );
+    assert!(ran.is_ok(), "{ran:?}");
+    assert_eq!(seen, previous, "the log is kept until the clipboard is built");
+    let after = std::fs::read_to_string(&log).unwrap();
+    assert!(after.contains("clipboard unavailable: still no display; exiting"), "{after}");
+    assert_eq!(after.lines().count(), 1, "then started afresh: {after}");
+    println!("test the_last_log_stays_while_the_clipboard_is_built ... ok");
+    println!("\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
 }
