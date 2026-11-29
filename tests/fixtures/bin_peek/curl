@@ -1,6 +1,8 @@
 #!/bin/sh
 # A stand-in for curl in tests/bin_peek.rs: `curl ... -o <file> <url>` copies $FAKE_SERVE/<the url's last part> to
-# <file>, or fails as curl -f does (exit 22) when there is no such file. Each call is logged to $FAKE_CALLS.
+# <file>, or fails as curl -f does (exit 22) when there is no such file. Each call is logged to $FAKE_CALLS, and its
+# arguments to $FAKE_CALLS.args.
+echo "$*" >>"$FAKE_CALLS.args"
 out=""
 url=""
 while [ $# -gt 0 ]; do

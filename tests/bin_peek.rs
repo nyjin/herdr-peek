@@ -138,6 +138,9 @@ fn downloads_checks_and_runs() {
         let calls = r.calls();
         assert_eq!(calls[..2], [format!("curl {base}/{asset}"), format!("curl {base}/{asset}.sha256")], "{os} {arch}");
         assert!(calls[2].starts_with(&format!("{check} ")), "{os} {arch} checks with {check}: {calls:?}");
+        // a network that drops packets cannot hang the run before it fails (and falls back to a kept version)
+        let args = fs::read_to_string(r.calls.with_extension("args")).unwrap();
+        assert!(args.lines().all(|l| l.contains("--connect-timeout 10")), "{args}");
         assert!(r.kept().is_file(), "kept for the next run");
         // the next run finds it kept
         let again = r.run(os, arch, &["link"]);

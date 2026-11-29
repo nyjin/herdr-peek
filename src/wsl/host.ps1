@@ -14,7 +14,10 @@
 # a reply is discarded ($null = ...), and the warning, progress and information streams are silenced. (peek skips a
 # line that is not a reply, so one that slips out cannot shift the replies after it.)
 #
-# By hand: powershell.exe -NoProfile -STA -File host.ps1, then type SEQ and press Enter.
+# By hand, from WSL (a file needs -ExecutionPolicy Bypass on a default Windows; peek itself passes the script as
+# -EncodedCommand, which the policy does not cover):
+#   powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "$(wslpath -w ~/herdr-peek/src/wsl/host.ps1)"
+# then type SEQ and press Enter.
 
 $ErrorActionPreference = 'Stop'
 $WarningPreference = 'SilentlyContinue'

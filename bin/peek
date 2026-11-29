@@ -31,7 +31,9 @@ part="$dir/.release/.part-$$"
 mkdir -p "$part" || fail "cannot make $part"
 trap 'rm -rf "$part"; exit 1' INT TERM HUP
 why=""
-if ! curl -fsSL -o "$part/peek" "$url" || ! curl -fsSL -o "$part/peek.sha256" "$url.sha256"; then
+# a network that drops packets fails within 10 s to connect, rather than hanging every run after an update
+if ! curl -fsSL --connect-timeout 10 -o "$part/peek" "$url" ||
+  ! curl -fsSL --connect-timeout 10 -o "$part/peek.sha256" "$url.sha256"; then
   why="the download of $url failed"
 else
   want=$(cut -d ' ' -f 1 <"$part/peek.sha256")
