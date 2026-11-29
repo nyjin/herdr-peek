@@ -1,7 +1,8 @@
 name: Check
 
-# Branches and pull requests: the tests on Linux (platform-neutral modules) and macOS (everything). Pushes to main
-# are tested by the release workflow.
+# Branches and pull requests: the tests on Linux (the platform-neutral modules, the cdp tests against the runner's
+# Chrome) and on macOS (everything, the mac_* WebKit tests included). Pushes to main are tested by the release
+# workflow.
 on:
   pull_request:
   push:
@@ -13,6 +14,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # both runners have Chrome: a cdp test that found none would hide a broken locator
+      PEEK_TESTS_REQUIRE_CHROME: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

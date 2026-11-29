@@ -4,7 +4,13 @@
   "plugins": [
     "@semantic-release/commit-analyzer",
     "@semantic-release/release-notes-generator",
-    ["@semantic-release/exec", { "prepareCmd": "scripts/set-version.sh ${nextRelease.version}" }],
+    [
+      "@semantic-release/exec",
+      {
+        "prepareCmd": "scripts/set-version.sh ${nextRelease.version}",
+        "successCmd": "echo released=true >> \"$GITHUB_OUTPUT\" && echo tag=${nextRelease.gitTag} >> \"$GITHUB_OUTPUT\""
+      }
+    ],
     [
       "@semantic-release/git",
       {

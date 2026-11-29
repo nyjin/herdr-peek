@@ -342,3 +342,12 @@ pub fn server(version: &'static str, zip: Vec<u8>, slow: bool) -> (String, Asked
     (format!("http://127.0.0.1:{bound}/feed.json"), asked)
 }
 
+/// A test that needs a real Chrome found none: it is skipped with a line saying so, unless
+/// `PEEK_TESTS_REQUIRE_CHROME=1` (CI on `ubuntu-latest`, which has Chrome), where a skip would hide a broken locator.
+pub fn no_chrome(test: &str) {
+    if std::env::var("PEEK_TESTS_REQUIRE_CHROME").is_ok_and(|v| v == "1") {
+        panic!("{test}: no Chrome found, and PEEK_TESTS_REQUIRE_CHROME=1");
+    }
+    println!("{test}: skipped, no Chrome found");
+}
+

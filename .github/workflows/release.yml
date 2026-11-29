@@ -1,8 +1,10 @@
 name: Release
 
-# Every push to main: test, then semantic-release decides the version from the Conventional Commits since the last
-# tag, writes it into Cargo.toml and herdr-plugin.toml, commits that back, tags vX.Y.Z and publishes a GitHub release
-# with the macOS arm64 binary (.releaserc.json, scripts/set-version.sh).
+# Every push to main: the tests on Linux, then semantic-release on macOS, which decides the version from the
+# Conventional Commits since the last tag. It writes the version into Cargo.toml and herdr-plugin.toml, commits that
+# back, tags vX.Y.Z, and publishes a GitHub release with the macOS arm64 binary (.releaserc.json,
+# scripts/set-version.sh). When a release was made, the Linux binaries are built from its tag, on each arch, and
+# uploaded to it. A failed Linux upload leaves the release with what it has; re-run that job.
 on:
   push:
     branches: [main]
@@ -17,8 +19,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    env:
+      # ubuntu-latest has Chrome: a cdp test that found none would hide a broken locator
+      PEEK_TESTS_REQUIRE_CHROME: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Tests
+        run: cargo test
+
   release:
+    needs: test-linux
     runs-on: macos-latest
+    outputs:
+      # written by semantic-release's successCmd, which runs only when it published a release
+      released: ${{ steps.semantic-release.outputs.released || 'false' }}
+      tag: ${{ steps.semantic-release.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +54,39 @@ jobs:
           node-version: 22
 
       - name: semantic-release
+        id: semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npx --yes -p semantic-release@24 -p @semantic-release/exec@6 -p @semantic-release/git@10 semantic-release
+
+  linux-assets:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    strategy:
+      # one arch failing does not stop the other: its job is re-run on its own
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 keeps the glibc requirement at 2.35 (Ubuntu 22.04, Debian 12 and later)
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: scripts/build-linux.sh "${{ matrix.arch }}"
+
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+        # --clobber: a re-run after a partial upload replaces what is there
+        run: gh release upload "$TAG" "dist/peek-linux-$ARCH" "dist/peek-linux-$ARCH.sha256" --clobber

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 fn main() {
     if find_for_tests().is_none() {
-        println!("cdp_webview: skipped, no Chrome found");
+        common::no_chrome("cdp_webview");
         return;
     }
     common::main_thread_tests(

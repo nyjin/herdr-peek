@@ -21,7 +21,7 @@ fn main() {
 
 fn launches_and_answers_browser_get_version() {
     let Some(chrome) = find_for_tests() else {
-        eprintln!("cdp_chrome: skipped, no Chrome found");
+        common::no_chrome("cdp_chrome");
         return;
     };
     let profile = tempfile::tempdir().unwrap();
