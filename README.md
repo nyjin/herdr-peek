@@ -6,19 +6,12 @@ Select a path in any herdr pane, and peek shows the file beside it, rendered lik
 tables and images, source code highlighted at the line you pointed to, images and HTML pages: drawn in the pane with
 Kitty graphics, at the pane's full resolution.
 
+When your coding agent prints a path, you read the file there, beside the conversation, and the page follows the
+agent's edits. macOS's own WebKit renders it (a headless Chrome on Linux), so peek needs no glow, bat or Python.
+
 ![Selecting a path an agent printed opens the rendered file in a pane beside it](assets/readme/select-to-open.gif)
 
 peek never edits your files, never runs a page's scripts, and never stores what it reads from the clipboard.
-
-## Read a file without leaving the conversation
-
-Coding agents print paths all day: "I wrote the guide in `docs/getting-started.md`", "the fix is at
-`app/server.py:35`". Reading one means leaving the conversation: opening an editor, `cat`-ing raw Markdown, or
-finding the file in a tree.
-
-With peek you select the path where the agent printed it. The file opens beside the conversation, rendered, and stays
-current while the agent keeps editing it. macOS's own WebKit renders the page (a headless Chrome on Linux), so peek
-needs no glow, bat or Python.
 
 ## Features
 
@@ -64,15 +57,10 @@ standard Kitty graphics (on by default since herdr 0.9.5):
 
 | Terminal | Shows peek's pages |
 |---|---|
-| Ghostty | yes, in daily use; code takes Ghostty's `font-family` |
+| Ghostty | yes, in daily use |
 | WezTerm | yes, with a nightly build and `enable_kitty_graphics = true` (see [Limitations](#limitations)) |
 | kitty | expected (it has Kitty graphics); not checked yet |
 | Windows Terminal, Terminal.app | no: they have no Kitty graphics |
-
-### Also needed
-
-- `curl`, which downloads peek's binary on the first run.
-- On Linux, a Chromium-family browser, or none: peek then downloads its own (see [Linux and WSL](#linux-and-wsl)).
 
 ## Install, update, remove
 
@@ -81,15 +69,12 @@ git clone https://github.com/nyjin/herdr-peek && cd herdr-peek
 herdr plugin link "$PWD"
 ```
 
-- **No Rust needed.** The first run downloads the binary for your platform (about 7 MB) from the GitHub release of
-  the plugin's version, checks it against its `.sha256`, and keeps it in `.release/<version>/` in the plugin folder.
+- **No Rust needed.** The first run downloads the binary for your platform (about 7 MB) with `curl` from the GitHub
+  release of the plugin's version, checks it against its `.sha256`, and keeps it in `.release/<version>/` in the plugin folder.
 - **Update** with `git pull` in the checkout. The next run fetches the new version's binary once and removes the old
-  one. A release's Linux binaries arrive a few minutes after the release; until then the kept older binary runs, with
-  a one-line notice.
+  one.
 - **Remove** with `herdr plugin uninstall nyjin.peek`, then delete the checkout. What peek leaves elsewhere is in
   [Files peek writes](#files-peek-writes).
-- **Build it yourself** with `cargo build --release` in the checkout. A build in the checkout always wins over a
-  release binary.
 
 ## Quick start
 
@@ -131,7 +116,6 @@ It also has these consequences:
   cannot see.
 
 The copied text is checked in memory and never stored. `~/.local/state/peek/watch.log` lists only what was opened.
-Clickable paths in plain text are requested in [herdr discussion #609](https://github.com/herdrdev/herdr/discussions/609).
 
 ### Ctrl+click a link
 
@@ -141,11 +125,9 @@ herdr passes a click to a plugin only while you hold **Control** (on macOS too),
 
 - a hyperlink (OSC 8, a terminal hyperlink) that a program printed, whatever its target: `file:///Users/me/a.md`, `docs/a.md`,
   `src/app.rs:42`. It opens in peek.
-- a web address (`http://`, `https://`) printed as plain text. It opens in your browser, GitHub pull requests, Jira
-  and Confluence included.
+- a web address (`http://`, `https://`) printed as plain text. It opens in your browser.
 
-A path printed as plain text is not clickable: select it instead. Clicks also need herdr's mouse capture
-(`ui.mouse_capture`, on by default).
+A path printed as plain text is not clickable: select it instead.
 
 ### What gets shown
 
@@ -225,7 +207,7 @@ command = "nyjin.peek:toggle-view"
 
 Pages take the terminal's colours: background, text, links, find marks, and source highlighting in its 16 colours.
 Under Ghostty, code uses Ghostty's `font-family`. After changing the terminal's theme or the system appearance, press
-`r`. When the terminal does not answer, pages use Catppuccin Mocha or Latte.
+`r`.
 
 ## Linux and WSL
 
@@ -247,7 +229,6 @@ Under Ghostty, code uses Ghostty's `font-family`. After changing the terminal's 
 - Folders open nothing yet.
 - Mermaid diagrams and math show as code.
 - Select to open has the limits in [Why selecting works through the clipboard](#why-selecting-works-through-the-clipboard).
-- A browser that does not answer is skipped for seven days; `peek chrome` tries it again.
 - `/tmp` may be emptied on restart: copy the screenshots you want to keep.
 - WezTerm shows the pages only in a nightly build (20261129 checked) with `enable_kitty_graphics = true` in
   `~/.wezterm.lua`, which is off by default. The 20240203 release shows an empty pane.
@@ -276,7 +257,8 @@ Check that your terminal shows them in [herdr and terminals](#herdr-and-terminal
 <summary><b>On Linux, the viewer says Chrome could not start</b></summary>
 
 Run `peek chrome`: it names the browser peek tries, the libraries it misses with the `apt-get` line that installs
-them, and downloads one when there is none.
+them, and downloads one when there is none. A browser that did not answer is skipped for seven days, and
+`peek chrome` tries it again.
 </details>
 
 <details>
@@ -284,18 +266,6 @@ them, and downloads one when there is none.
 
 peek opens web addresses with `wslview`, else `explorer.exe`, so WSL's Windows interop must work: `explorer.exe .`
 in a WSL shell opens a Windows folder window.
-
-Programs other than peek that open addresses with `xdg-open` (herdr itself, for example) find none in WSL, and
-Ubuntu 26.04 has no `wslu` package. A small script hands their addresses to Windows; start herdr again after adding
-it:
-
-```sh
-mkdir -p ~/.local/bin
-printf '#!/bin/sh\nexec explorer.exe "$1"\n' > ~/.local/bin/xdg-open
-chmod +x ~/.local/bin/xdg-open
-```
-
-`~/.local/bin` must be on herdr's `PATH`.
 </details>
 
 ## Files peek writes

@@ -6,19 +6,13 @@ herdr pane에 보이는 경로를 선택하면, peek이 그 파일을 옆 pane�
 들어간 Markdown, 가리킨 줄로 이동한 소스 코드, 이미지와 HTML 페이지를 Kitty 그래픽으로 pane의 원래 해상도 그대로
 그립니다.
 
+에이전트가 출력한 경로를 그 자리에서 선택하면 대화 옆에서 바로 읽을 수 있고, 에이전트가 파일을 고치면 페이지도
+따라 바뀝니다. macOS에 들어 있는 WebKit이 페이지를 그리므로(Linux에서는 headless Chrome) glow, bat, Python 같은
+도구가 필요 없습니다.
+
 ![에이전트가 출력한 경로를 선택하면 옆 pane에 렌더링된 파일이 열립니다](assets/readme/select-to-open.gif)
 
 peek은 파일을 고치지 않고, 페이지의 스크립트를 실행하지 않으며, 클립보드에서 읽은 내용을 저장하지 않습니다.
-
-## 대화를 떠나지 않고 파일 읽기
-
-코딩 에이전트는 하루 종일 경로를 출력합니다. "가이드를 `docs/getting-started.md`에 썼습니다", "수정한 곳은
-`app/server.py:35`입니다" 같은 식입니다. 그 파일을 읽으려면 대화에서 벗어나야 합니다. 편집기를 열거나, 날것의
-Markdown을 `cat`으로 보거나, 파일 트리에서 찾아야 합니다.
-
-peek에서는 에이전트가 출력한 경로를 그 자리에서 선택하기만 하면 됩니다. 파일이 대화 옆에 렌더링되어 열리고, 에이전트가
-파일을 계속 고치는 동안 최신 내용을 보여 줍니다. macOS에 들어 있는 WebKit이 페이지를 그리므로(Linux에서는 headless
-Chrome) glow, bat, Python 같은 도구가 필요 없습니다.
 
 ## 기능
 
@@ -66,15 +60,10 @@ peek은 herdr 터미널 클라이언트(`herdr` 0.9.3 이상)용 플러그인입
 
 | 터미널 | peek 페이지 표시 |
 |---|---|
-| Ghostty | 됨, 매일 사용. 코드는 Ghostty의 `font-family`를 따름 |
+| Ghostty | 됨, 매일 사용 |
 | WezTerm | 됨. nightly 빌드와 `enable_kitty_graphics = true`가 필요([한계](#한계) 참고) |
 | kitty | 될 것으로 예상(Kitty 그래픽 지원). 아직 확인 전 |
 | Windows Terminal, Terminal.app | 안 됨: Kitty 그래픽이 없음 |
-
-### 그 밖에 필요한 것
-
-- 첫 실행에서 peek 바이너리를 내려받을 `curl`.
-- Linux에서는 Chromium 계열 브라우저. 없으면 peek이 직접 내려받습니다([Linux와 WSL](#linux와-wsl) 참고).
 
 ## 설치, 업데이트, 제거
 
@@ -84,14 +73,11 @@ herdr plugin link "$PWD"
 ```
 
 - **Rust가 없어도 됩니다.** 첫 실행에서 플러그인 버전의 GitHub 릴리스에 있는 내 플랫폼용 바이너리(약 7 MB)를
-  내려받아 `.sha256`으로 확인하고, 플러그인 폴더의 `.release/<버전>/`에 둡니다.
+  `curl`로 내려받아 `.sha256`으로 확인하고, 플러그인 폴더의 `.release/<버전>/`에 둡니다.
 - **업데이트**는 체크아웃에서 `git pull`을 하면 됩니다. 다음 실행에서 새 버전의 바이너리를 한 번 받고 예전 것은
-  지웁니다. 릴리스의 Linux 바이너리는 릴리스보다 몇 분 늦게 올라옵니다. 그동안에는 남아 있던 이전 바이너리가 안내 한
-  줄과 함께 실행됩니다.
+  지웁니다.
 - **제거**는 `herdr plugin uninstall nyjin.peek` 뒤에 체크아웃 폴더를 지우면 됩니다. peek이 다른 곳에 남기는 것은
   [peek이 쓰는 파일](#peek이-쓰는-파일)에 있습니다.
-- **직접 빌드하려면** 체크아웃에서 `cargo build --release`를 실행합니다. 체크아웃에 빌드가 있으면 릴리스 바이너리 대신
-  그 빌드를 씁니다.
 
 ## 빠른 시작
 
@@ -130,8 +116,6 @@ herdr는 일반 텍스트로 출력된 경로를 클릭할 수 있게 해 주지
   볼 수 없습니다.
 
 복사된 글자는 메모리에서만 확인하고 저장하지 않습니다. `~/.local/state/peek/watch.log`에는 연 파일만 남습니다.
-일반 텍스트 경로를 클릭할 수 있게 해 달라는 요청은 [herdr discussion #609](https://github.com/herdrdev/herdr/discussions/609)에
-있습니다.
 
 ### 링크 Ctrl+클릭
 
@@ -141,11 +125,9 @@ herdr는 **Control**을 누른 채 클릭할 때만(macOS에서도), 그리고 �
 
 - 프로그램이 출력한 하이퍼링크(OSC 8, 터미널 하이퍼링크). 대상이 무엇이든(`file:///Users/me/a.md`, `docs/a.md`, `src/app.rs:42`)
   peek에서 열립니다.
-- 일반 텍스트로 출력된 웹 주소(`http://`, `https://`). GitHub 풀 리퀘스트, Jira, Confluence를 포함해 브라우저에서
-  열립니다.
+- 일반 텍스트로 출력된 웹 주소(`http://`, `https://`). 브라우저에서 열립니다.
 
-일반 텍스트로 출력된 경로는 클릭할 수 없으니 선택하세요. 클릭에는 herdr의 마우스 캡처(`ui.mouse_capture`, 기본으로
-켜져 있음)도 필요합니다.
+일반 텍스트로 출력된 경로는 클릭할 수 없으니 선택하세요.
 
 ### 보여 주는 방식
 
@@ -225,7 +207,6 @@ command = "nyjin.peek:toggle-view"
 
 페이지는 터미널의 색을 따릅니다. 배경, 글자, 링크, 찾기 표시가 터미널의 색을 쓰고, 소스 강조 표시는 터미널의 16색을 씁니다.
 Ghostty에서는 코드에 Ghostty의 `font-family`를 씁니다. 터미널 테마나 시스템의 밝기 설정을 바꿨다면 `r`을 누르세요.
-터미널이 답하지 않으면 Catppuccin Mocha나 Latte를 씁니다.
 
 ## Linux와 WSL
 
@@ -246,7 +227,6 @@ Ghostty에서는 코드에 Ghostty의 `font-family`를 씁니다. 터미널 테�
 - 폴더는 아직 열지 않습니다.
 - Mermaid 다이어그램과 수식은 코드로 보입니다.
 - 선택해서 열기의 한계는 [왜 클립보드로 동작하나](#왜-클립보드로-동작하나)에 있습니다.
-- 답하지 않는 브라우저는 7일 동안 건너뜁니다. `peek chrome`으로 다시 시도합니다.
 - `/tmp`는 재시작할 때 비워질 수 있으니, 남길 스크린샷은 복사해 두세요.
 - WezTerm은 nightly 빌드(20261129에서 확인)에서 `~/.wezterm.lua`에 `enable_kitty_graphics = true`를 넣어야
   페이지가 보입니다. 이 설정은 기본으로 꺼져 있습니다. 정식판 20240203에서는 빈 pane만 보입니다.
@@ -275,7 +255,7 @@ Ghostty에서는 코드에 Ghostty의 `font-family`를 씁니다. 터미널 테�
 <summary><b>Linux에서 Chrome을 시작하지 못했다고 나옵니다</b></summary>
 
 `peek chrome`을 실행하세요. peek이 시도하는 브라우저와 빠진 라이브러리, 그것을 설치할 `apt-get` 명령을 알려 주고,
-브라우저가 없으면 내려받습니다.
+브라우저가 없으면 내려받습니다. 답하지 않은 브라우저는 7일 동안 건너뛰며, `peek chrome`으로 다시 시도합니다.
 </details>
 
 <details>
@@ -283,18 +263,6 @@ Ghostty에서는 코드에 Ghostty의 `font-family`를 씁니다. 터미널 테�
 
 peek은 웹 주소를 `wslview`로, 없으면 `explorer.exe`로 엽니다. 그래서 WSL의 Windows 연동이 동작해야 합니다. WSL
 셸에서 `explorer.exe .`를 실행해 Windows 폴더 창이 열리면 됩니다.
-
-peek이 아닌 프로그램(예: herdr 자체)이 `xdg-open`으로 주소를 열려고 하면, WSL에는 `xdg-open`이 없어 열리지
-않습니다. Ubuntu 26.04에는 `wslu` 패키지도 없습니다. 다음 스크립트를 두면 그 주소를 Windows로 넘깁니다. 스크립트를
-둔 뒤 herdr를 다시 시작하세요.
-
-```sh
-mkdir -p ~/.local/bin
-printf '#!/bin/sh\nexec explorer.exe "$1"\n' > ~/.local/bin/xdg-open
-chmod +x ~/.local/bin/xdg-open
-```
-
-herdr의 `PATH`에 `~/.local/bin`이 들어 있어야 합니다.
 </details>
 
 ## peek이 쓰는 파일
