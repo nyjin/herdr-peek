@@ -70,9 +70,14 @@ impl Root {
 
     /// `run`, with `path` as the whole `PATH`.
     fn run_on(&self, path: &str, os: &str, arch: &str, args: &[&str]) -> Output {
-        Command::new(self.root.join("bin/peek"))
-            .args(args)
-            .env_clear()
+        let mut cmd = Command::new(self.root.join("bin/peek"));
+        cmd.env_clear();
+        // a user's shell runs under a UTF-8 locale, where macOS's /bin/sh (bash 3.2) takes the bytes of a `…` right
+        // after `$name` as part of the name; Linux's /bin/sh (dash) reads bytes, and may not have the locale
+        if cfg!(target_os = "macos") {
+            cmd.env("LC_ALL", "en_US.UTF-8");
+        }
+        cmd.args(args)
             .env("PATH", path)
             .env("FAKE_SERVE", &self.serve)
             .env("FAKE_CALLS", &self.calls)

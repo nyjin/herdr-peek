@@ -25,7 +25,8 @@ esac
 command -v "${sum%% *}" >/dev/null || fail "no ${sum%% *} to check the download"
 
 url="https://github.com/nyjin/herdr-peek/releases/download/v$version/peek-$platform"
-echo "peek: downloading peek $version for $platform…" >&2
+# braces: under a UTF-8 locale macOS's /bin/sh takes the bytes of `…` after a bare `$platform` as part of the name
+echo "peek: downloading peek ${version} for ${platform}…" >&2
 # a folder of this run's own, so two runs fetching at once never mix their files; only a checked binary is kept
 part="$dir/.release/.part-$$"
 mkdir -p "$part" || fail "cannot make $part"
