@@ -34,14 +34,45 @@ Chrome) glow, bat, Python 같은 도구가 필요 없습니다.
 - **페이지 안의 링크.** 로컬 파일로 가는 링크는 같은 뷰어에서 열리고, `← Back`으로 돌아옵니다.
 - **복사와 스크린샷.** 페이지의 글자를 선택하면 복사되고, `s`는 스크린샷을 저장하면서 복사합니다.
 - **터미널의 색.** 페이지가 터미널의 배경색, 글자색, 링크 색을 따릅니다.
-- **macOS, Linux, WSL2**(Windows Subsystem for Linux 2)에서 동작하고, SSH에서는 일부 기능만 지원합니다([SSH나
-  콘솔에서](#ssh나-콘솔에서) 참고).
+- **macOS, Linux, WSL2**(Windows Subsystem for Linux 2)에서 동작하고, SSH에서는 일부 기능만 지원합니다([지원
+  환경](#지원-환경) 참고).
 
-## 필요한 것
+## 지원 환경
 
-- herdr 0.9.3 이상과 Kitty 그래픽을 지원하는 터미널(Ghostty, WezTerm, kitty). pane에 그림을 보이려면 herdr의
-  표준 Kitty 그래픽이 필요하며, herdr 0.9.5부터 기본으로 켜져 있습니다.
-- Apple silicon의 macOS, 또는 glibc 2.35 이상인 x86_64나 aarch64의 Linux(Ubuntu 22.04, Debian 12 이후)와 WSL2.
+### 운영체제와 접속 방식
+
+peek이 할 수 있는 일은 herdr 서버가 도는 컴퓨터와, 내가 그 컴퓨터 앞에 있는지에 따라 달라집니다.
+
+| | macOS | Linux 데스크톱 | Windows의 WSL2 | SSH 접속, 또는 화면 없는 Linux |
+|---|---|---|---|---|
+| 컴퓨터 | Apple silicon | x86_64, aarch64. glibc 2.35 이상(Ubuntu 22.04, Debian 12 이후) | x86_64, aarch64 | 왼쪽 중 어느 것이든 |
+| 페이지를 그리는 엔진 | 시스템의 WebKit | headless Chrome | headless Chrome | Mac은 WebKit, Linux는 headless Chrome |
+| 선택해서 열기 | 됨 | 됨(X11. Wayland는 data-control이 있어야 하고, 없으면 XWayland) | 됨(Windows 클립보드) | 안 됨 |
+| 글자 복사 | 됨 | 됨 | 됨, Windows 클립보드로 | 됨, OSC 52로 내 터미널에(약 75 KB까지) |
+| 스크린샷 복사 | 됨 | 됨 | 됨, Windows 클립보드로 | 안 됨: 파일로만 저장 |
+| 웹 주소를 여는 곳 | 기본 브라우저 | 기본 브라우저(`xdg-open`) | Windows 브라우저(`wslview`, 없으면 `explorer.exe`) | herdr 알림. 내 컴퓨터에서 열기 |
+| 확인한 환경 | macOS 15, 매일 사용 | 컨테이너 안의 Debian 12(Xvfb 위 X11) | 실제 Windows에서는 아직 확인 전 | macOS, Debian 12 |
+
+어느 열에 해당하는지는 herdr 서버가 시작할 때의 환경으로 정합니다. 데스크톱에서 시작한 서버에 나중에 SSH로 붙어도
+로컬로 봅니다. 이때 복사한 내용은 그 데스크톱의 클립보드로 갑니다. `PEEK_ACCESS=local|wsl|ssh|console`로 판단을
+바꿀 수 있습니다.
+
+### herdr와 터미널
+
+peek은 herdr 터미널 클라이언트(`herdr` 0.9.3 이상)용 플러그인입니다. herdr 데스크톱 앱용 mod가 아닙니다.
+
+그림은 herdr를 띄운 터미널을 거쳐 화면에 나옵니다. 그래서 그 터미널이 Kitty 그래픽을 지원하고, herdr의 표준 Kitty
+그래픽이 켜져 있어야 합니다(herdr 0.9.5부터 기본으로 켜짐).
+
+| 터미널 | peek 페이지 표시 |
+|---|---|
+| Ghostty | 됨, 매일 사용. 코드는 Ghostty의 `font-family`를 따름 |
+| WezTerm | 될 것으로 예상(Kitty 그래픽 지원). 아직 확인 전 |
+| kitty | 될 것으로 예상(Kitty 그래픽 지원). 아직 확인 전 |
+| Windows Terminal, Terminal.app | 안 됨: Kitty 그래픽이 없음 |
+
+### 그 밖에 필요한 것
+
 - 첫 실행에서 peek 바이너리를 내려받을 `curl`.
 - Linux에서는 Chromium 계열 브라우저. 없으면 peek이 직접 내려받습니다([Linux와 WSL](#linux와-wsl) 참고).
 
@@ -205,23 +236,9 @@ Ghostty에서는 코드에 Ghostty의 `font-family`를 씁니다. 터미널 테�
   peek이 쓸 Chrome을 알려 주고, 없으면 내려받습니다.
 - **최소 설치 시스템:** Chrome에 `libnss3` 같은 라이브러리가 없으면, peek이 빠진 것과 설치할 `apt-get` 명령을
   알려 줍니다. 한글, 중국어, 일본어를 보려면 CJK(한중일) 글꼴 `fonts-noto-cjk`가 필요합니다.
-- **WSL:** WezTerm처럼 Kitty 그래픽을 지원하는 터미널을 쓰세요. Windows Terminal에서는 그림이 보이지 않습니다.
-  클립보드, 다크 모드, 브라우저는 Windows의 것을 씁니다.
+- **WSL:** Kitty 그래픽을 지원하는 터미널을 쓰세요([herdr와 터미널](#herdr와-터미널) 참고). 클립보드, 다크 모드, 브라우저는 Windows의 것을 씁니다.
 - **X11과 Wayland:** 뷰어에서 복사한 내용은 클립보드 관리자가 붙잡지 않는 한 뷰어가 떠 있는 동안만 남습니다.
   Wayland에서는 data-control 프로토콜을 지원하는 컴포지터가 필요하고, 없으면 XWayland를 씁니다.
-
-## SSH나 콘솔에서
-
-herdr 서버가 SSH 너머에서 돌거나, 화면이 없는 Linux 컴퓨터에서 돌면, 그 컴퓨터의 클립보드와 브라우저는 내 것이
-아닙니다.
-
-- **선택해서 열기가 없습니다.** 그 액션을 실행하면 여기서는 쓸 수 없다고 알려 줍니다.
-- **복사한 글자**는 OSC 52로 내 터미널에 갑니다(약 75 KB까지).
-- **스크린샷**은 저장만 하고 복사하지 않습니다.
-- **웹 주소**는 herdr 알림으로 보여 주니, 내 컴퓨터에서 여세요.
-
-어느 경우인지는 herdr 서버가 시작할 때의 환경으로 정합니다. 데스크톱에서 시작해 나중에 SSH로 붙은 서버는 로컬로
-봅니다. `PEEK_ACCESS=local|wsl|ssh|console`로 바꿀 수 있습니다.
 
 ## 한계
 
@@ -248,8 +265,7 @@ herdr 서버가 SSH 너머에서 돌거나, 화면이 없는 Linux 컴퓨터에�
 <details>
 <summary><b>뷰어는 열리는데 그림이 안 보입니다</b></summary>
 
-터미널이 Kitty 그래픽(Ghostty, WezTerm, kitty)을, herdr가 표준 Kitty 그래픽(0.9.5부터 기본으로 켜짐)을 지원해야
-합니다. Windows Terminal에서는 보이지 않습니다.
+쓰는 터미널이 [herdr와 터미널](#herdr와-터미널)의 표에서 "됨"인지 확인하세요.
 </details>
 
 <details>

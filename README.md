@@ -33,14 +33,44 @@ needs no glow, bat or Python.
 - **Links inside the page.** A link to a local file opens in the same viewer, and `← Back` returns.
 - **Copy and screenshots.** Select text on the page to copy it; `s` saves a screenshot and copies it.
 - **Your terminal's colours.** Pages take the terminal's background, text and link colours.
-- **macOS, Linux and WSL2**, and over SSH with fewer features (see [Over SSH or at a console](#over-ssh-or-at-a-console)).
+- **macOS, Linux and WSL2**, and over SSH with fewer features (see [Supported platforms](#supported-platforms)).
 
-## Requirements
+## Supported platforms
 
-- herdr 0.9.3 or later, in a terminal with Kitty graphics: Ghostty, WezTerm or kitty. Pictures in panes need herdr's
-  standard Kitty graphics, which herdr 0.9.5 turns on by default.
-- macOS on Apple silicon, or Linux on x86_64 or aarch64 with glibc 2.35 or later (Ubuntu 22.04, Debian 12 and later),
-  WSL2 included.
+### Operating systems and how you connect
+
+What peek can do depends on the machine the herdr server runs on, and on whether you sit at that machine.
+
+| | macOS | Linux desktop | WSL2 on Windows | Over SSH, or Linux without a display |
+|---|---|---|---|---|
+| Machines | Apple silicon | x86_64, aarch64; glibc 2.35 or later (Ubuntu 22.04, Debian 12 and later) | x86_64, aarch64 | any of the left |
+| Pages drawn by | the system's WebKit | headless Chrome | headless Chrome | WebKit on a Mac, headless Chrome on Linux |
+| Select to open | yes | yes (X11; Wayland with data-control, else XWayland) | yes (the Windows clipboard) | no |
+| Copying text | yes | yes | yes, to the Windows clipboard | yes, through OSC 52 to your own terminal (up to about 75 KB) |
+| Copying a screenshot | yes | yes | yes, to the Windows clipboard | no: it is saved to a file |
+| Web addresses open in | your browser | your browser (`xdg-open`) | the Windows browser (`wslview`, else `explorer.exe`) | a herdr notification, to open on your machine |
+| Checked on | macOS 15, in daily use | Debian 12 in a container (X11 on Xvfb) | not yet on a real Windows machine | macOS and Debian 12 |
+
+Which column applies is read from the herdr server's environment when it starts. A server started at the desktop and
+attached to later over SSH still counts as local: copies go to the desktop's clipboard. `PEEK_ACCESS=local|wsl|ssh|console`
+overrides the detection.
+
+### herdr and terminals
+
+peek is a plugin for herdr's terminal client, `herdr` 0.9.3 or later. It is not a mod for the herdr desktop app.
+
+Pictures reach your screen through the terminal that shows herdr, so that terminal needs Kitty graphics, and herdr its
+standard Kitty graphics (on by default since herdr 0.9.5):
+
+| Terminal | Shows peek's pages |
+|---|---|
+| Ghostty | yes, in daily use; code takes Ghostty's `font-family` |
+| WezTerm | expected (it has Kitty graphics); not checked yet |
+| kitty | expected (it has Kitty graphics); not checked yet |
+| Windows Terminal, Terminal.app | no: they have no Kitty graphics |
+
+### Also needed
+
 - `curl`, which downloads peek's binary on the first run.
 - On Linux, a Chromium-family browser, or none: peek then downloads its own (see [Linux and WSL](#linux-and-wsl)).
 
@@ -206,23 +236,10 @@ Under Ghostty, code uses Ghostty's `font-family`. After changing the terminal's 
   `peek chrome` says which Chrome peek uses, and downloads one when there is none.
 - **Minimal systems:** when Chrome lacks libraries such as `libnss3`, peek names them with the `apt-get` line that
   installs them. Korean, Chinese and Japanese text need a CJK font: `fonts-noto-cjk`.
-- **WSL:** use WezTerm or another terminal with Kitty graphics; Windows Terminal does not show the pictures. The
+- **WSL:** use a terminal with Kitty graphics (see [herdr and terminals](#herdr-and-terminals)). The
   clipboard, dark mode and the browser are Windows'.
 - **X11 and Wayland:** a copy made in the viewer lives while the viewer runs, unless a clipboard manager keeps it.
   Wayland needs a compositor with the data-control protocol; without it, peek uses XWayland.
-
-## Over SSH or at a console
-
-When the herdr server runs over SSH, or on a Linux machine without a display, that machine's clipboard and browser
-are not yours:
-
-- **No select to open.** Its action says it is not available here.
-- **Copied text** goes to your own terminal as OSC 52, up to about 75 KB.
-- **Screenshots** are saved, not copied.
-- **Web addresses** are shown in a herdr notification, for you to open on your machine.
-
-This is read from the herdr server's environment when it starts: a server started at the desktop and attached later
-over SSH still counts as local. `PEEK_ACCESS=local|wsl|ssh|console` overrides it.
 
 ## Limitations
 
@@ -249,8 +266,7 @@ Start with the logs: `viewer.log` in `/tmp/peek-<uid>/<project>/<session>/` for 
 <details>
 <summary><b>The viewer opens but shows no picture</b></summary>
 
-The terminal needs Kitty graphics (Ghostty, WezTerm, kitty), and herdr its standard Kitty graphics (on by default
-since 0.9.5). Windows Terminal cannot show them.
+Check that your terminal shows them in [herdr and terminals](#herdr-and-terminals).
 </details>
 
 <details>
