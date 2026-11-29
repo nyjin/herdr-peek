@@ -35,6 +35,9 @@ jobs:
   release:
     needs: test-linux
     runs-on: macos-latest
+    env:
+      # macos-latest has the Chrome app: a cdp test that found none would hide a broken locator
+      PEEK_TESTS_REQUIRE_CHROME: "1"
     outputs:
       # written by semantic-release's successCmd, which runs only when it published a release
       released: ${{ steps.semantic-release.outputs.released || 'false' }}

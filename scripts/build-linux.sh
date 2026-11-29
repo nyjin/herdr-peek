@@ -13,7 +13,7 @@ esac
   exit 1
 }
 cd "$(dirname "$0")/.."
-cargo build --release
+cargo build --release --locked
 mkdir -p dist
 cp "${CARGO_TARGET_DIR:-target}/release/peek" "dist/peek-linux-$arch"
 (cd dist && sha256sum "peek-linux-$arch" > "peek-linux-$arch.sha256")

@@ -30,15 +30,26 @@ echo "peek: downloading peek $version for $platform…" >&2
 part="$dir/.release/.part-$$"
 mkdir -p "$part" || fail "cannot make $part"
 trap 'rm -rf "$part"; exit 1' INT TERM HUP
+why=""
 if ! curl -fsSL -o "$part/peek" "$url" || ! curl -fsSL -o "$part/peek.sha256" "$url.sha256"; then
-  rm -rf "$part"
-  fail "the download of $url failed"
+  why="the download of $url failed"
+else
+  want=$(cut -d ' ' -f 1 <"$part/peek.sha256")
+  got=$($sum "$part/peek" | cut -d ' ' -f 1)
+  [ -n "$want" ] && [ "$want" = "$got" ] || why="the download's SHA-256 does not match peek-$platform.sha256"
 fi
-want=$(cut -d ' ' -f 1 <"$part/peek.sha256")
-got=$($sum "$part/peek" | cut -d ' ' -f 1)
-if [ -z "$want" ] || [ "$want" != "$got" ]; then
+if [ -n "$why" ]; then
   rm -rf "$part"
-  fail "the download's SHA-256 does not match peek-$platform.sha256"
+  # a version kept before (checked when it was fetched) runs meanwhile: a release's Linux binaries arrive minutes
+  # after it; it stays until the new one is fetched
+  for old in "$dir/.release"/*/peek; do
+    if [ -x "$old" ]; then
+      echo "peek: $why; running the kept peek $(basename "$(dirname "$old")") meanwhile" >&2
+      trap - INT TERM HUP
+      exec "$old" "$@"
+    fi
+  done
+  fail "$why"
 fi
 chmod +x "$part/peek" && mkdir -p "$dir/.release/$version" && mv "$part/peek" "$kept"
 rm -rf "$part"

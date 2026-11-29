@@ -222,3 +222,26 @@ fn a_missing_checksum_tool_is_named() {
     assert!(r.calls().is_empty(), "nothing fetched without a way to check it: {:?}", r.calls());
 }
 
+#[test]
+fn a_failed_download_runs_the_kept_older_version() {
+    // the minutes between a release and its Linux assets: the version kept before still runs, with a notice, and stays
+    // (it is pruned only once the new one is fetched)
+    for served in [None, Some("0000")] {
+        let r = root();
+        program(&r.root.join(".release/1.2.2/peek"), "old peek");
+        if let Some(sum) = served {
+            r.serve("peek-linux-aarch64", Some(sum));
+        }
+        let out = r.run("Linux", "aarch64", &["link", "a b"]);
+        assert!(out.status.success(), "{served:?}: {}", stderr(&out));
+        assert_eq!(stdout(&out), "old peek link a b\n", "{served:?}");
+        let err = stderr(&out);
+        // one notice, last, after the download line (and curl's own error line, when it failed)
+        let notices: Vec<&str> = err.lines().filter(|l| l.contains("running the kept peek 1.2.2 meanwhile")).collect();
+        assert_eq!(notices.len(), 1, "{served:?}: {err}");
+        assert_eq!(err.lines().last(), Some(notices[0]), "{served:?}: {err}");
+        let left: Vec<_> = fs::read_dir(r.root.join(".release")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["1.2.2"], "{served:?}: the older one stays, nothing else is kept");
+    }
+}
+
