@@ -114,7 +114,8 @@ fn ready_checks_marker_and_ready_state() {
     assert_ne!(args(&ready(8)), args(&s));
     assert!(s.contains("location.search === a.search"));
     assert!(s.contains("document.readyState === 'complete'"));
-    assert!(s.contains("scrollHeight"));
+    // the page's height as `docHeight` measures it (`cdp_webview` checks it in Chrome)
+    assert!(s.contains("[ready, docHeight(),"), "{s}");
     // the marked source line gives the top hint
     assert!(s.contains("querySelector(DOM.hit)") && s.contains(r#""hit":"tr.hit""#), "{s}");
 }
@@ -253,7 +254,7 @@ fn inline_scripts_take_their_values_as_json() {
     assert_eq!(args(&scroll_probe(f64::NAN)), json!({"top": 0.0}));
     let w = width_probe();
     assert_replies_json(&w);
-    assert!(w.contains("[window.innerWidth, document.documentElement.scrollHeight]"), "{w}");
+    assert!(w.contains("[window.innerWidth, docHeight()]"), "{w}");
 }
 
 #[test]

@@ -203,6 +203,12 @@ impl Viewport {
         (self.doc_h * self.css_scale() / self.g.cell_h as f64).ceil() as u64
     }
 
+    /// The rows a draw may show: the document's, but at least the first tile's, which is captured whole, the page's
+    /// background below its end, so a page shorter than the pane still fills it. Scrolling stops at `doc_rows`.
+    pub fn drawn_rows(&self) -> u64 {
+        self.doc_rows().max(self.tile_rows() as u64)
+    }
+
     /// The raster the pane's picture has in the terminal (`raster`). The layout does not follow it: rows, the web view's
     /// frame, hit tests, the selection and its strips stay at the pane's own cell size.
     pub fn raster(&self) -> Raster {

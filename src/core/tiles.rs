@@ -56,10 +56,10 @@ impl Tiles {
         self.retaken.clear();
     }
 
-    /// The draw of `view_rows` rows from `vp.view_top` (never past the document's end) at terminal row `first_row`.
+    /// The draw of `view_rows` rows from `vp.view_top` (never past `vp.drawn_rows`) at terminal row `first_row`.
     /// When it places, the placed images are recorded as on screen.
     pub fn plan(&mut self, vp: &Viewport, view_rows: u32, first_row: u16) -> DrawPlan {
-        let rows = (view_rows as u64).min(vp.doc_rows().saturating_sub(vp.view_top)).max(1) as u32;
+        let rows = (view_rows as u64).min(vp.drawn_rows().saturating_sub(vp.view_top)).max(1) as u32;
         let place = geom::layout(vp.view_top, rows, vp.tile_rows(), first_row, self.generation);
         if let Some(tile) = place.iter().map(|(t, _)| *t).find(|t| !self.ready.contains(t)) {
             let evict = self.make_room(vp, view_rows, None, 1);

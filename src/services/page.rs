@@ -197,7 +197,7 @@ padding: .4em 0; }}
 
 const IMAGE_CSS: &str = "\
 body.image { display: flex; justify-content: center; align-items: flex-start; box-sizing: border-box; \
-min-height: 100vh; padding: 1em; }
+padding: 1em; }
 body.image img { max-width: 100%; height: auto; }
 ";
 

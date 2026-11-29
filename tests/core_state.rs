@@ -119,10 +119,13 @@ fn draw_plan_captures_the_first_missing_tile_then_places_all() {
     assert!(tiles.ready.is_empty() && tiles.placed.is_empty());
     assert_eq!(tiles.generation, generation);
     tiles.ready.extend(shown.iter().copied());
-    // the view never reaches past the document: a short one shows its rows only
+    // a document shorter than the pane fills it from its first tile, the page's background below its end, and
+    // takes no tile past that one
     let short = viewport(100.0, 0);
+    assert!(short.doc_rows() < rows as u64);
     let plan = tiles.plan(&short, rows, FIRST_ROW);
-    assert_eq!(plan.place.iter().map(|(_, p)| p.rows).sum::<u32>(), short.doc_rows() as u32);
+    assert!(plan.place.iter().all(|(tile, _)| *tile == 0));
+    assert_eq!(plan.place.iter().map(|(_, p)| p.rows).sum::<u32>(), rows);
 }
 
 #[test]

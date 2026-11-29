@@ -1,10 +1,11 @@
 //! The web view on headless Chrome (`cdp::webview::CdpWebView`) against a real Chrome: scripts, snapshots at the
 //! pane's density, a tile filled below its band, `find` with page scripts off, a page under a folder named with a
-//! space and Korean, and the selection's rectangles. Skipped, with a line saying so, when no Chrome is found. On
-//! Linux Chrome may only be started from the main thread, so this file runs without the test harness.
+//! space and Korean, the selection's rectangles, and the page's height, where scrolling ends. Skipped, with a line
+//! saying so, when no Chrome is found. On Linux Chrome may only be started from the main thread, so this file runs
+//! without the test harness.
 mod common;
 
-use peek::base::geom::{self, Band};
+use peek::base::geom::{self, Band, Geometry, Viewport, STRIP_RESERVE_BYTES};
 use peek::base::model::{FindQuery, SelOp};
 use peek::base::platform::{ImageTransport, MainLoop, Payload, Sink, WebView};
 use peek::cdp::launch::{find_for_tests, launch};
@@ -32,6 +33,7 @@ fn main() {
             ("cdp_scripts_stay_off_in_a_cross_origin_frame", cdp_scripts_stay_off_in_a_cross_origin_frame),
             ("cdp_loads_a_page_under_a_korean_folder", cdp_loads_a_page_under_a_korean_folder),
             ("cdp_selection_rects_over_three_lines", cdp_selection_rects_over_three_lines),
+            ("cdp_scroll_ends_at_the_page_end", cdp_scroll_ends_at_the_page_end),
         ],
         Duration::from_secs(60),
     );
@@ -300,6 +302,36 @@ fn cdp_scripts_stay_off_in_a_cross_origin_frame() {
     v.wait(500);
     let asked = asked.lock().unwrap().clone();
     assert!(!asked.iter().any(|p| p == "/ran"), "the frame's script ran: {asked:?}");
+}
+
+/// The last view top is the page's last rows on the pane's last row, also for a page shorter than the web view: the
+/// view is a tile tall, so a page between the pane and a tile in height is where `scrollHeight` (never less than the
+/// view) would give the tile's height. Cells of 9 x 20 px, as herdr reports them; the budget makes a tile 30 rows.
+fn cdp_scroll_ends_at_the_page_end() {
+    let v = start();
+    let dir = tempfile::tempdir().unwrap();
+    let g = Geometry { cols: 40, rows: 10, cell_w: 9, cell_h: 20 };
+    let (scroll_rows, tile_row_bytes) = (9u32, 40 * 9 * 3 * 20);
+    let budget = STRIP_RESERVE_BYTES + 120 * tile_row_bytes;
+    // pages of 15 rows (taller than the pane, shorter than a tile) and of 31 (just over a tile)
+    for dpr in [1.0, 2.0] {
+        let mut vp = Viewport { g, dpr, zoom: 100, doc_h: 0.0, view_top: 0, cell_h_pt: None, budget };
+        assert_eq!(vp.tile_rows(), 30);
+        let (w, h) = vp.frame_pt();
+        v.web.set_frame(w, h);
+        v.web.set_dpr(dpr);
+        for rows in [15u64, 31] {
+            let css = vp.rows_to_css(rows);
+            // a doctype, as peek's own pages have (`page`): in quirks mode the root is as tall as the viewport
+            let html = format!("<!doctype html><body style='margin:0'><div style='height:{css}px'></div></body>");
+            v.open(dir.path(), &format!("p{rows}-{dpr}.html"), &html);
+            let ready = script::decode::<script::ReadyReply>(v.eval(&script::ready(7))).expect("a ready reply");
+            let width = script::decode::<script::WidthReply>(v.eval(&script::width_probe())).expect("a width reply");
+            assert_eq!((ready.1, width.1), (css, css), "the page's height, {rows} rows at dpr {dpr}");
+            vp.doc_h = ready.1;
+            assert_eq!(vp.max_top(scroll_rows), rows - scroll_rows as u64, "{rows} rows at dpr {dpr}");
+        }
+    }
 }
 
 /// The trailing-skips page of `mac_selection`: a script ending a `div` (text after it) and one ending the body.

@@ -59,6 +59,14 @@ const unmark = () => { CSS.highlights.delete('peek-find'); CSS.highlights.delete
 const intoView = (y) => { window.scrollTo(0, Math.max(0, y - window.innerHeight / 2)); return y - window.scrollY; };
 // The element a DOM point lies in: the node itself, or a text node's parent.
 const elementOf = (node) => node.nodeType === 1 ? node : node.parentElement;
+// The document's height in CSS px. The root's scrollHeight is never less than the viewport, which is a tile tall, so
+// a page no taller than the viewport is as tall as the root element's box instead.
+const docHeight = () => {
+  const d = document.documentElement;
+  if (!d) return 0;
+  const h = d.scrollHeight;
+  return h > window.innerHeight ? h : Math.min(h, Math.ceil(d.getBoundingClientRect().height));
+};
 "#;
 
 /// A script's reply as `T`: `None` when there is none (the script failed) or it is not a `T`. A script's own `null` is
@@ -186,10 +194,10 @@ const RESTORE: &str = r#"  const e = document.getElementsByTagName('*')[a[0]];
   return JSON.stringify(Math.max(0, Math.round(r.top + window.scrollY + a[1] * r.height)));"#;
 
 /// The top hint puts the marked source line a third of the way down the viewport.
-const READY: &str = r#"  const d = document.documentElement, hit = document.querySelector(DOM.hit);
+const READY: &str = r#"  const hit = document.querySelector(DOM.hit);
   const ready = location.search === a.search && document.readyState === 'complete';
   const y = hit ? hit.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3 : 0;
-  return JSON.stringify([ready, d ? d.scrollHeight : 0, Math.max(0, Math.round(y))]);"#;
+  return JSON.stringify([ready, docHeight(), Math.max(0, Math.round(y))]);"#;
 
 /// The selection: `window.peekSel = { anchor, range }`, a point and a `Range` that only this script touches. Points
 /// come in document px; the point ops scroll their point into the viewport and take `caretRangeFromPoint` there;
@@ -373,7 +381,7 @@ return JSON.stringify(tr ? tr.id.slice(DOM.lineId.length) : null);"#;
 const ELEMENT_TOP: &str = r#"const e = document.getElementById(a.id);
 return JSON.stringify(e ? e.getBoundingClientRect().top + window.scrollY : -1);"#;
 
-const WIDTH_PROBE: &str = "return JSON.stringify([window.innerWidth, document.documentElement.scrollHeight]);";
+const WIDTH_PROBE: &str = "return JSON.stringify([window.innerWidth, docHeight()]);";
 
 fn call(body: &str, args: &Value) -> String {
     format!("(function (a) {{\n{}{body}\n}})({args})", *HELPERS)
@@ -442,7 +450,8 @@ pub fn restore(anchor_json: &str) -> String {
     }
 }
 
-/// `[ready, scrollHeight, topHint]`: ready when the page URL carries `?peek=<marker>` and `readyState` is complete.
+/// `[ready, height, topHint]`, the height `docHeight`'s: ready when the page URL carries `?peek=<marker>` and
+/// `readyState` is complete.
 pub fn ready(marker: u64) -> String {
     call(READY, &json!({ "search": format!("?peek={marker}") }))
 }
