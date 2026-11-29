@@ -49,7 +49,7 @@ What peek can do depends on the machine the herdr server runs on, and on whether
 | Copying text | yes | yes | yes, to the Windows clipboard | yes, through OSC 52 to your own terminal (up to about 75 KB) |
 | Copying a screenshot | yes | yes | yes, to the Windows clipboard | no: it is saved to a file |
 | Web addresses open in | your browser | your browser (`xdg-open`) | the Windows browser (`wslview`, else `explorer.exe`) | a herdr notification, to open on your machine |
-| Checked on | macOS 15, in daily use | Debian 12 in a container (X11 on Xvfb) | not yet on a real Windows machine | macOS and Debian 12 |
+| Checked on | macOS 15, in daily use | Debian 12 in a container (X11 on Xvfb) | Ubuntu 26.04 on Windows, WezTerm nightly | macOS and Debian 12 |
 
 Which column applies is read from the herdr server's environment when it starts. A server started at the desktop and
 attached to later over SSH still counts as local: copies go to the desktop's clipboard. `PEEK_ACCESS=local|wsl|ssh|console`
@@ -65,7 +65,7 @@ standard Kitty graphics (on by default since herdr 0.9.5):
 | Terminal | Shows peek's pages |
 |---|---|
 | Ghostty | yes, in daily use; code takes Ghostty's `font-family` |
-| WezTerm | expected (it has Kitty graphics); not checked yet |
+| WezTerm | yes, with a nightly build and `enable_kitty_graphics = true` (see [Limitations](#limitations)) |
 | kitty | expected (it has Kitty graphics); not checked yet |
 | Windows Terminal, Terminal.app | no: they have no Kitty graphics |
 
@@ -237,7 +237,8 @@ Under Ghostty, code uses Ghostty's `font-family`. After changing the terminal's 
 - **Minimal systems:** when Chrome lacks libraries such as `libnss3`, peek names them with the `apt-get` line that
   installs them. Korean, Chinese and Japanese text need a CJK font: `fonts-noto-cjk`.
 - **WSL:** use a terminal with Kitty graphics (see [herdr and terminals](#herdr-and-terminals)). The
-  clipboard, dark mode and the browser are Windows'.
+  clipboard and the browser are Windows'. Windows' dark mode applies when the terminal does not report its
+  background colour.
 - **X11 and Wayland:** a copy made in the viewer lives while the viewer runs, unless a clipboard manager keeps it.
   Wayland needs a compositor with the data-control protocol; without it, peek uses XWayland.
 
@@ -248,6 +249,8 @@ Under Ghostty, code uses Ghostty's `font-family`. After changing the terminal's 
 - Select to open has the limits in [Why selecting works through the clipboard](#why-selecting-works-through-the-clipboard).
 - A browser that does not answer is skipped for seven days; `peek chrome` tries it again.
 - `/tmp` may be emptied on restart: copy the screenshots you want to keep.
+- WezTerm shows the pages only in a nightly build (20261129 checked) with `enable_kitty_graphics = true` in
+  `~/.wezterm.lua`, which is off by default. The 20240203 release shows an empty pane.
 
 ## Troubleshooting
 
@@ -276,6 +279,25 @@ Run `peek chrome`: it names the browser peek tries, the libraries it misses with
 them, and downloads one when there is none.
 </details>
 
+<details>
+<summary><b>On WSL, a web address opens nothing</b></summary>
+
+peek opens web addresses with `wslview`, else `explorer.exe`, so WSL's Windows interop must work: `explorer.exe .`
+in a WSL shell opens a Windows folder window.
+
+Programs other than peek that open addresses with `xdg-open` (herdr itself, for example) find none in WSL, and
+Ubuntu 26.04 has no `wslu` package. A small script hands their addresses to Windows; start herdr again after adding
+it:
+
+```sh
+mkdir -p ~/.local/bin
+printf '#!/bin/sh\nexec explorer.exe "$1"\n' > ~/.local/bin/xdg-open
+chmod +x ~/.local/bin/xdg-open
+```
+
+`~/.local/bin` must be on herdr's `PATH`.
+</details>
+
 ## Files peek writes
 
 ```text
@@ -288,23 +310,14 @@ them, and downloads one when there is none.
 <plugin folder>/.release/<version>/peek   the release binary
 ```
 
-## Upgrading from 0.6.x
+## Roadmap
 
-Up to 0.6.x, peek fetched GitHub pull requests through the GitHub API with a token (`peek auth github`) and kept a
-cache. Pull request addresses now open in the browser, and `peek auth` is gone. Remove what an earlier version left:
-
-```sh
-while security delete-generic-password -s peek >/dev/null 2>&1; do :; done   # the tokens in the Keychain
-rm -rf ~/.cache/peek/links                                                     # the fetched pages
-```
-
-peek lived in [nyjin/herdr-skills](https://github.com/nyjin/herdr-skills) until 2026-11-17, and up to 0.3.0 there it
-was called glow-preview: remove that one with `herdr plugin uninstall nyjin.glow-preview`.
+- **Web pages inside peek.** Today a web address opens in your browser. Showing it in the viewer, as a local file is
+  shown, is being considered.
 
 ## Contributing
 
-`cargo test` runs the checks, and `scripts/test-linux.sh` runs them in a Linux container. How the code is laid out
-and how releases work is in [`CLAUDE.md`](CLAUDE.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

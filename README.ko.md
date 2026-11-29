@@ -51,7 +51,7 @@ peek이 할 수 있는 일은 herdr 서버가 도는 컴퓨터와, 내가 그 �
 | 글자 복사 | 됨 | 됨 | 됨, Windows 클립보드로 | 됨, OSC 52로 내 터미널에(약 75 KB까지) |
 | 스크린샷 복사 | 됨 | 됨 | 됨, Windows 클립보드로 | 안 됨: 파일로만 저장 |
 | 웹 주소를 여는 곳 | 기본 브라우저 | 기본 브라우저(`xdg-open`) | Windows 브라우저(`wslview`, 없으면 `explorer.exe`) | herdr 알림. 내 컴퓨터에서 열기 |
-| 확인한 환경 | macOS 15, 매일 사용 | 컨테이너 안의 Debian 12(Xvfb 위 X11) | 실제 Windows에서는 아직 확인 전 | macOS, Debian 12 |
+| 확인한 환경 | macOS 15, 매일 사용 | 컨테이너 안의 Debian 12(Xvfb 위 X11) | Windows의 Ubuntu 26.04, WezTerm nightly | macOS, Debian 12 |
 
 어느 열에 해당하는지는 herdr 서버가 시작할 때의 환경으로 정합니다. 데스크톱에서 시작한 서버에 나중에 SSH로 붙어도
 로컬로 봅니다. 이때 복사한 내용은 그 데스크톱의 클립보드로 갑니다. `PEEK_ACCESS=local|wsl|ssh|console`로 판단을
@@ -67,7 +67,7 @@ peek은 herdr 터미널 클라이언트(`herdr` 0.9.3 이상)용 플러그인입
 | 터미널 | peek 페이지 표시 |
 |---|---|
 | Ghostty | 됨, 매일 사용. 코드는 Ghostty의 `font-family`를 따름 |
-| WezTerm | 될 것으로 예상(Kitty 그래픽 지원). 아직 확인 전 |
+| WezTerm | 됨. nightly 빌드와 `enable_kitty_graphics = true`가 필요([한계](#한계) 참고) |
 | kitty | 될 것으로 예상(Kitty 그래픽 지원). 아직 확인 전 |
 | Windows Terminal, Terminal.app | 안 됨: Kitty 그래픽이 없음 |
 
@@ -236,7 +236,8 @@ Ghostty에서는 코드에 Ghostty의 `font-family`를 씁니다. 터미널 테�
   peek이 쓸 Chrome을 알려 주고, 없으면 내려받습니다.
 - **최소 설치 시스템:** Chrome에 `libnss3` 같은 라이브러리가 없으면, peek이 빠진 것과 설치할 `apt-get` 명령을
   알려 줍니다. 한글, 중국어, 일본어를 보려면 CJK(한중일) 글꼴 `fonts-noto-cjk`가 필요합니다.
-- **WSL:** Kitty 그래픽을 지원하는 터미널을 쓰세요([herdr와 터미널](#herdr와-터미널) 참고). 클립보드, 다크 모드, 브라우저는 Windows의 것을 씁니다.
+- **WSL:** Kitty 그래픽을 지원하는 터미널을 쓰세요([herdr와 터미널](#herdr와-터미널) 참고). 클립보드와 브라우저는 Windows의 것을 씁니다. Windows의 다크 모드는 터미널이 배경색을 알려 주지 않을 때만
+  따릅니다.
 - **X11과 Wayland:** 뷰어에서 복사한 내용은 클립보드 관리자가 붙잡지 않는 한 뷰어가 떠 있는 동안만 남습니다.
   Wayland에서는 data-control 프로토콜을 지원하는 컴포지터가 필요하고, 없으면 XWayland를 씁니다.
 
@@ -247,6 +248,8 @@ Ghostty에서는 코드에 Ghostty의 `font-family`를 씁니다. 터미널 테�
 - 선택해서 열기의 한계는 [왜 클립보드로 동작하나](#왜-클립보드로-동작하나)에 있습니다.
 - 답하지 않는 브라우저는 7일 동안 건너뜁니다. `peek chrome`으로 다시 시도합니다.
 - `/tmp`는 재시작할 때 비워질 수 있으니, 남길 스크린샷은 복사해 두세요.
+- WezTerm은 nightly 빌드(20261129에서 확인)에서 `~/.wezterm.lua`에 `enable_kitty_graphics = true`를 넣어야
+  페이지가 보입니다. 이 설정은 기본으로 꺼져 있습니다. 정식판 20240203에서는 빈 pane만 보입니다.
 
 ## 문제 해결
 
@@ -275,6 +278,25 @@ Ghostty에서는 코드에 Ghostty의 `font-family`를 씁니다. 터미널 테�
 브라우저가 없으면 내려받습니다.
 </details>
 
+<details>
+<summary><b>WSL에서 웹 주소가 열리지 않습니다</b></summary>
+
+peek은 웹 주소를 `wslview`로, 없으면 `explorer.exe`로 엽니다. 그래서 WSL의 Windows 연동이 동작해야 합니다. WSL
+셸에서 `explorer.exe .`를 실행해 Windows 폴더 창이 열리면 됩니다.
+
+peek이 아닌 프로그램(예: herdr 자체)이 `xdg-open`으로 주소를 열려고 하면, WSL에는 `xdg-open`이 없어 열리지
+않습니다. Ubuntu 26.04에는 `wslu` 패키지도 없습니다. 다음 스크립트를 두면 그 주소를 Windows로 넘깁니다. 스크립트를
+둔 뒤 herdr를 다시 시작하세요.
+
+```sh
+mkdir -p ~/.local/bin
+printf '#!/bin/sh\nexec explorer.exe "$1"\n' > ~/.local/bin/xdg-open
+chmod +x ~/.local/bin/xdg-open
+```
+
+herdr의 `PATH`에 `~/.local/bin`이 들어 있어야 합니다.
+</details>
+
 ## peek이 쓰는 파일
 
 ```text
@@ -287,23 +309,14 @@ Ghostty에서는 코드에 Ghostty의 `font-family`를 씁니다. 터미널 테�
 <플러그인 폴더>/.release/<버전>/peek        릴리스 바이너리
 ```
 
-## 0.6.x에서 올라올 때
+## 로드맵
 
-0.6.x까지 peek은 토큰(`peek auth github`)으로 GitHub API를 불러 풀 리퀘스트를 가져오고 캐시에 보관했습니다. 이제
-풀 리퀘스트 주소는 브라우저에서 열리고 `peek auth`는 없어졌습니다. 예전 버전이 남긴 것은 다음으로 지웁니다.
-
-```sh
-while security delete-generic-password -s peek >/dev/null 2>&1; do :; done   # 키체인에 저장한 토큰
-rm -rf ~/.cache/peek/links                                                     # 가져온 페이지
-```
-
-peek은 2026-11-17까지 [nyjin/herdr-skills](https://github.com/nyjin/herdr-skills)에 있었고, 거기서 0.3.0까지는
-glow-preview라는 이름이었습니다. 그것은 `herdr plugin uninstall nyjin.glow-preview`로 지웁니다.
+- **peek 안에서 웹 페이지 보기.** 지금은 웹 주소를 브라우저에서 엽니다. 로컬 파일처럼 뷰어 안에서 보여 주는 방식을
+  검토하고 있습니다.
 
 ## 기여
 
-`cargo test`가 검사를 돌리고, `scripts/test-linux.sh`가 같은 검사를 Linux 컨테이너에서 돌립니다. 코드 구성과 릴리스
-방식은 [`CLAUDE.md`](CLAUDE.md)에 있습니다.
+[CONTRIBUTING.md](CONTRIBUTING.md)를 보세요.
 
 ## 라이선스
 
