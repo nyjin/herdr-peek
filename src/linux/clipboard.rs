@@ -78,6 +78,11 @@ impl ClipboardWatcher for DesktopClipboard {
         Ok(seen.id)
     }
 
+    /// None yet: the lists come with their adapters.
+    fn marker(&self) -> Option<String> {
+        None
+    }
+
     /// The text `change_id` read last.
     fn text(&self) -> Option<String> {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).read.clone()

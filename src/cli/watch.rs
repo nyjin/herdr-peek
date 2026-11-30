@@ -3,7 +3,10 @@
 //!
 //! herdr gives plugins no selection event, but `copy_on_select` puts a selection on the clipboard. The watcher
 //! looks at the clipboard's change id every 150 ms and, after a change, hands the text to the select handler it
-//! was given (`cli::link::run_select`). The text stays in memory: only opened paths and errors reach `watch.log`.
+//! was given (`cli::link::run_select`). It reads a change's text only after its type names show no "do not record"
+//! marker, and drops it when the clipboard changed or gained a marker meanwhile (`selected_text`). While select to
+//! open is off it asks the clipboard nothing. The text stays in memory: only opened paths and errors reach
+//! `watch.log`.
 //!
 //! herdr reads a plugin command's stdout and stderr to the end, so the watcher is started with both on
 //! `/dev/null`, in a process group of its own, by `peek watch --spawn`; that returns at once, from a `[[startup]]`
@@ -36,30 +39,61 @@ const TAKEOVER: Duration = Duration::from_secs(2);
 /// Tells a clipboard change from the previous look; what was there when it started does not count. `Err`: the
 /// clipboard can no longer be seen (`ClipboardWatcher::change_id`).
 pub struct Poll {
-    last: u64,
+    /// The change id of the last look; `None` until a look takes one, and again while select to open is off.
+    last: Option<u64>,
+    /// The last text handed out, for an adapter whose copies are offered again (`ClipboardWatcher::reoffers`).
+    last_text: Option<String>,
 }
 
 impl Poll {
+    /// A poll whose baseline is the clipboard now.
     pub fn new(clip: &dyn ClipboardWatcher) -> Result<Self, String> {
-        Ok(Poll { last: clip.change_id()? })
+        Ok(Poll { last: Some(clip.change_id()?), last_text: None })
     }
 
+    /// A poll with no baseline: its first look takes one, so nothing copied before it counts.
+    pub fn paused() -> Self {
+        Poll { last: None, last_text: None }
+    }
+
+    /// Whether the change id moved since the last look (the first look of a paused poll only takes the baseline).
     pub fn changed(&mut self, clip: &dyn ClipboardWatcher) -> Result<bool, String> {
         let now = clip.change_id()?;
-        let changed = now != self.last;
-        self.last = now;
+        let changed = self.last.is_some_and(|last| last != now);
+        self.last = Some(now);
         Ok(changed)
     }
 }
 
-/// The text to look for a path in, once per clipboard change: always looks at the change id (so a change is used up
-/// even when nothing reads it), then reads the text only when something changed, `enabled` is on and the change is
-/// not peek's own copy. `Err`: the clipboard can no longer be seen.
+/// The text to look for a path in, once per clipboard change, or `None`. The order is the privacy rule:
+/// - while `enabled` is off, nothing is asked of the clipboard, and the baseline is dropped: turning select to open
+///   on takes a fresh one, so what was copied meanwhile does not count;
+/// - a change whose copy is marked "do not record" (`ClipboardWatcher::marker`) is skipped without its text being
+///   read, and so is peek's own copy;
+/// - after the read, the change id and the marker are looked at again: a copy that landed meanwhile, or a marker
+///   that appeared, drops the text unused (the newer change is seen on the next look);
+/// - where copies are offered again (`ClipboardWatcher::reoffers`), the text last used is no new selection.
+///
+/// `Err`: the clipboard can no longer be seen.
 pub fn selected_text(poll: &mut Poll, clip: &dyn ClipboardWatcher, enabled: bool) -> Result<Option<String>, String> {
-    if !poll.changed(clip)? || !enabled || clip.is_peek_copy() {
+    if !enabled {
+        poll.last = None;
         return Ok(None);
     }
-    Ok(clip.text())
+    if !poll.changed(clip)? || clip.marker().is_some() || clip.is_peek_copy() {
+        return Ok(None);
+    }
+    let Some(text) = clip.text() else { return Ok(None) };
+    if Some(clip.change_id()?) != poll.last || clip.marker().is_some() {
+        return Ok(None);
+    }
+    if clip.reoffers() {
+        if poll.last_text.as_deref() == Some(text.as_str()) {
+            return Ok(None);
+        }
+        poll.last_text = Some(text.clone());
+    }
+    Ok(Some(text))
 }
 
 /// Runs until the herdr server behind `$HERDR_SOCKET_PATH` goes away, handing each selection to `on_select`, which
@@ -99,13 +133,13 @@ pub fn run(
         .ok()
         .and_then(|ms| ms.parse().ok())
         .map_or(CHECK_EVERY, Duration::from_millis);
-    let mut poll = match Poll::new(clip) {
-        Ok(poll) => poll,
-        Err(why) => {
-            log.unseen(&why);
-            return Ok(());
-        }
-    };
+    // the first look takes the baseline (nothing while select to open is off), so a copy made right after the start
+    // counts
+    let mut poll = Poll::paused();
+    if let Err(why) = selected_text(&mut poll, clip, state::select_enabled()) {
+        log.unseen(&why);
+        return Ok(());
+    }
     let mut misses = 0;
     let mut next_check = Instant::now() + every;
     loop {

@@ -175,27 +175,56 @@ fn a_decomposed_korean_name_opens_by_its_composed_spelling() {
     assert_eq!(fs::canonicalize(found).unwrap(), fs::canonicalize(&path).unwrap());
 }
 
-/// A clipboard whose change id and text the test sets; it counts its text reads.
+/// A clipboard whose change id, text and marker the test sets; it counts every call the watcher makes.
 struct FakeClipboard {
     id: Cell<u64>,
     text: RefCell<Option<String>>,
+    marker: RefCell<Option<String>>,
     reads: Cell<usize>,
+    /// Calls to `change_id`, `marker` and `is_peek_copy` (text reads are `reads`).
+    looks: Cell<usize>,
     peek: Cell<bool>,
+    /// Whether the same text can come back as a new change (`ClipboardWatcher::reoffers`).
+    reoffers: Cell<bool>,
+    /// What lands on the clipboard while the next `text()` runs: a new change, or a marker on the same change.
+    on_read: Cell<OnRead>,
     /// Why the clipboard can no longer be seen, once it cannot.
     broken: RefCell<Option<String>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum OnRead {
+    Nothing,
+    NewChange,
+    Marker,
+}
+
 impl FakeClipboard {
     fn new(id: u64, text: &str) -> Self {
-        let text = RefCell::new(Some(text.into()));
-        let broken = RefCell::new(None);
-        FakeClipboard { id: Cell::new(id), text, reads: Cell::new(0), peek: Cell::new(false), broken }
+        FakeClipboard {
+            id: Cell::new(id),
+            text: RefCell::new(Some(text.into())),
+            marker: RefCell::new(None),
+            reads: Cell::new(0),
+            looks: Cell::new(0),
+            peek: Cell::new(false),
+            reoffers: Cell::new(false),
+            on_read: Cell::new(OnRead::Nothing),
+            broken: RefCell::new(None),
+        }
     }
 
     fn copy(&self, text: &str) {
         self.id.set(self.id.get() + 1);
         *self.text.borrow_mut() = Some(text.into());
+        *self.marker.borrow_mut() = None;
         self.peek.set(false);
+    }
+
+    /// A copy its app marked "do not record" with `marker`.
+    fn copy_marked(&self, text: &str, marker: &str) {
+        self.copy(text);
+        *self.marker.borrow_mut() = Some(marker.into());
     }
 
     /// A copy peek made itself (carrying peek's mark).
@@ -203,24 +232,124 @@ impl FakeClipboard {
         self.copy(text);
         self.peek.set(true);
     }
+
+    /// Every call the watcher made, text reads included.
+    fn calls(&self) -> usize {
+        self.looks.get() + self.reads.get()
+    }
+
+    fn text_calls(&self) -> usize {
+        self.reads.get()
+    }
 }
 
 impl ClipboardWatcher for FakeClipboard {
     fn change_id(&self) -> Result<u64, String> {
+        self.looks.set(self.looks.get() + 1);
         match self.broken.borrow().clone() {
             Some(why) => Err(why),
             None => Ok(self.id.get()),
         }
     }
 
+    fn marker(&self) -> Option<String> {
+        self.looks.set(self.looks.get() + 1);
+        self.marker.borrow().clone()
+    }
+
     fn text(&self) -> Option<String> {
         self.reads.set(self.reads.get() + 1);
-        self.text.borrow().clone()
+        let text = self.text.borrow().clone();
+        match self.on_read.replace(OnRead::Nothing) {
+            OnRead::Nothing => {}
+            OnRead::NewChange => self.id.set(self.id.get() + 1),
+            OnRead::Marker => *self.marker.borrow_mut() = Some("org.nspasteboard.ConcealedType".into()),
+        }
+        text
     }
 
     fn is_peek_copy(&self) -> bool {
+        self.looks.set(self.looks.get() + 1);
         self.peek.get()
     }
+
+    fn reoffers(&self) -> bool {
+        self.reoffers.get()
+    }
+}
+
+#[test]
+fn off_reads_nothing() {
+    let clip = FakeClipboard::new(1, "docs/a.md");
+    let mut poll = Poll::paused();
+    clip.copy("docs/b.md");
+    assert_eq!(selected_text(&mut poll, &clip, false), Ok(None));
+    assert_eq!(clip.calls(), 0, "no change_id, marker, text or is_peek_copy call while off");
+}
+
+#[test]
+fn turning_on_takes_a_fresh_baseline() {
+    let clip = FakeClipboard::new(1, "docs/a.md");
+    let mut poll = Poll::paused();
+    clip.copy("docs/b.md"); // made while off
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None), "baseline only");
+    assert_eq!(clip.text_calls(), 0);
+    clip.copy("docs/c.md");
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(Some("docs/c.md".into())));
+}
+
+#[test]
+fn a_marked_change_is_skipped_unread() {
+    let clip = FakeClipboard::new(1, "x");
+    let mut poll = Poll::new(&clip).unwrap();
+    clip.copy_marked("not-a-real-secret", "org.nspasteboard.ConcealedType");
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
+    assert_eq!(clip.text_calls(), 0);
+}
+
+#[test]
+fn a_change_during_the_read_is_dropped() {
+    let clip = FakeClipboard::new(1, "x");
+    let mut poll = Poll::new(&clip).unwrap();
+    clip.copy("docs/a.md");
+    clip.on_read.set(OnRead::NewChange); // another copy lands while text() runs
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
+    // the newer change is seen on the next look
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(Some("docs/a.md".into())));
+}
+
+#[test]
+fn a_marker_appearing_during_the_read_drops_the_text() {
+    let clip = FakeClipboard::new(1, "x");
+    let mut poll = Poll::new(&clip).unwrap();
+    clip.copy("docs/a.md");
+    clip.on_read.set(OnRead::Marker); // the same change gains a marker while text() runs
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None), "and it is not read again");
+}
+
+#[test]
+fn the_same_text_again_is_no_change_where_copies_are_offered_again() {
+    let clip = FakeClipboard::new(1, "x");
+    clip.reoffers.set(true);
+    let mut poll = Poll::new(&clip).unwrap();
+    clip.copy("docs/a.md");
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(Some("docs/a.md".into())));
+    clip.copy("docs/a.md"); // a clipboard manager offers it again
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
+    clip.copy("docs/b.md");
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(Some("docs/b.md".into())));
+}
+
+#[test]
+fn the_same_text_copied_again_opens_again_elsewhere() {
+    // macOS and Windows count copies: selecting the same path twice is two selections
+    let clip = FakeClipboard::new(1, "x");
+    let mut poll = Poll::new(&clip).unwrap();
+    clip.copy("docs/a.md");
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(Some("docs/a.md".into())));
+    clip.copy("docs/a.md");
+    assert_eq!(selected_text(&mut poll, &clip, true), Ok(Some("docs/a.md".into())));
 }
 
 #[test]

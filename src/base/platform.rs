@@ -149,18 +149,26 @@ pub trait ImageTransport {
     fn discard(&self, payload: &Payload);
 }
 
-/// The system clipboard as the select-to-open watcher sees it.
+/// The system clipboard as the select-to-open watcher sees it. The watcher (`cli::watch::selected_text`) orders the
+/// calls: the change id, then the marker, then peek's own copy, then the text, then the id and the marker again.
 pub trait ClipboardWatcher {
-    /// A number that changes with every write to the clipboard. Cheap, and reads no contents where the system has a
-    /// counter (macOS, Windows); an adapter without one derives it by comparing the text. `Err` says why the
+    /// A number that changes with every write to the clipboard. Cheap, and reads no contents: macOS and Windows count
+    /// writes, and on Linux the watcher counts the owner changes X11 or Wayland announce. `Err` says why the
     /// clipboard can no longer be seen at all (WSL's PowerShell host has stopped), and the watcher stops on it; a
     /// look that merely failed is no error.
     fn change_id(&self) -> Result<u64, String>;
-    /// The clipboard's text, read only when the feature wants it. An adapter that reads the text for `change_id`
-    /// answers with that read, as it does `is_peek_copy`, so one look sees one clipboard.
+    /// The "do not record" type name this change carries, read without the content; `None` when unmarked. Password
+    /// managers mark their copies so for programs that watch the clipboard; the lists are the adapters'.
+    fn marker(&self) -> Option<String>;
+    /// The clipboard's text, read only when the feature wants it, and at most once per change.
     fn text(&self) -> Option<String>;
     /// Whether the clipboard holds peek's own copy (on macOS it carries `PEEK_COPY_TYPE`).
     fn is_peek_copy(&self) -> bool;
+    /// Whether the same copy can come back as a new change without anyone copying (a clipboard manager taking it over
+    /// as the new owner, on X11 and Wayland): then a text equal to the last one used is no new selection.
+    fn reoffers(&self) -> bool {
+        false
+    }
 }
 
 /// Copies one kind of content to the clipboard: text (`str`) or an image (`Png`). An environment that cannot copy a

@@ -77,6 +77,11 @@ impl ClipboardWatcher for WinClipboard {
         Ok(look.id)
     }
 
+    /// None yet: the lists come with their adapters.
+    fn marker(&self) -> Option<String> {
+        None
+    }
+
     /// The text at this change, read once (`LOOK`).
     fn text(&self) -> Option<String> {
         let mut look = self.look();

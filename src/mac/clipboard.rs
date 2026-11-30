@@ -14,6 +14,11 @@ impl ClipboardWatcher for Pasteboard {
         Ok(autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount()) as u64)
     }
 
+    /// None yet: the lists come with their adapters.
+    fn marker(&self) -> Option<String> {
+        None
+    }
+
     fn text(&self) -> Option<String> {
         autoreleasepool(|_| {
             let text = NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString })?;

@@ -119,6 +119,9 @@ impl peek::base::platform::ClipboardWatcher for Still {
     fn change_id(&self) -> Result<u64, String> {
         Ok(0)
     }
+    fn marker(&self) -> Option<String> {
+        None
+    }
     fn text(&self) -> Option<String> {
         None
     }
