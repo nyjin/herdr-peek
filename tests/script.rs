@@ -261,8 +261,9 @@ fn inline_scripts_take_their_values_as_json() {
 fn find_and_selection_skip_the_same_nodes() {
     // Behaviour decision 2: one list for both walks over the page's text. Find no longer matches the source view's
     // note row ("Highlighting stops at line ..."), which selection already passed over.
-    assert_eq!(SKIP, "script, style, noscript, template, td.n, tr.note");
-    assert!(SKIP.ends_with(&format!("td.{}, tr.{}", dom::NUM, dom::NOTE)), "the source view's own names");
+    // and drawn diagrams, whose text is a drawing's, not the document's
+    assert_eq!(SKIP, "script, style, noscript, template, td.n, tr.note, [data-drawn]");
+    assert!(SKIP.contains(&format!("td.{}, tr.{}", dom::NUM, dom::NOTE)), "the source view's own names");
     let (find_js, sel_js) = (find(&q("x", false, false, false), 0), selection(SelOp::Rects));
     for s in [&find_js, &sel_js] {
         assert_eq!(s.matches(SKIP).count(), 1, "the one list, from the helpers: {s}");

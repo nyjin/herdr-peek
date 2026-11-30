@@ -32,8 +32,8 @@ pub mod dom {
 }
 
 /// The elements whose text the walks over the page's text pass over, find and selection alike: what is never shown,
-/// the source view's line numbers, and its note row, which is no line of the file.
-pub const SKIP: &str = "script, style, noscript, template, td.n, tr.note";
+/// the source view's line numbers, its note row, which is no line of the file, and drawn diagrams.
+pub const SKIP: &str = "script, style, noscript, template, td.n, tr.note, [data-drawn]";
 
 /// What every script starts with: `DOM`, the source view's selectors (from `dom`), `SKIP`, and the snippets several
 /// scripts share.

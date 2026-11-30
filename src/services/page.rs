@@ -395,7 +395,7 @@ fn thousands(n: usize) -> String {
 }
 
 /// `file://` URL of an absolute path: every byte outside `A-Za-z0-9-._~/` percent-encoded.
-fn file_url(path: &Path) -> String {
+pub(crate) fn file_url(path: &Path) -> String {
     let mut url = String::from("file://");
     for &b in path.as_os_str().as_bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
