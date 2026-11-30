@@ -58,7 +58,13 @@ impl Viewer {
     /// How the shown item's page is built: the theme, the font size for the cell size and zoom, the view, and the
     /// source line to mark.
     pub fn page_options(&self, line: Option<u32>) -> PageOptions {
-        PageOptions { theme: self.theme.theme.clone(), font_px: self.vp.font_px(), mode: self.doc.mode, line }
+        PageOptions {
+            theme: self.theme.theme.clone(),
+            font_px: self.vp.font_px(),
+            mode: self.doc.mode,
+            line,
+            renderers: None,
+        }
     }
 
     /// Row 1: the find row while finding, the zoom row while `…` is open, else the bar; the cursor stands in the find

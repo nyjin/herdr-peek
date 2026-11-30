@@ -4,7 +4,8 @@ mod common;
 
 use common::write_file;
 use peek::base::model::Mode;
-use peek::services::page::{browser_page, build, build_capped, page_url, Doc, PageOptions};
+use peek::services::page::{browser_page, build, build_capped, build_page, page_url, Built, Doc, PageOptions};
+use peek::services::renderers::{cache_svgs, renderer, svg_key, Kind};
 use peek::services::theme::{take_answer, PageTheme, TermColors};
 use std::path::Path;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 const CSP: &str = "default-src 'none'; img-src * data: file:; style-src 'unsafe-inline'; font-src data: file:";
 
 fn opts(dark: bool, mode: Mode, line: Option<u32>) -> PageOptions {
-    PageOptions { theme: Arc::new(PageTheme::builtin(dark)), font_px: 15.0, mode, line }
+    PageOptions { theme: Arc::new(PageTheme::builtin(dark)), font_px: 15.0, mode, line, renderers: None }
 }
 
 fn rendered() -> PageOptions {
@@ -341,4 +342,192 @@ fn html_file_find_marks_follow_the_theme() {
     let path = write_file(t.path(), "a.html", b"<!doctype html><html><head></head><body>x</body></html>");
     let page = page_of(&path, &terminal_opts());
     assert!(page.contains("rgba(249, 226, 175, .35)"), "{page}");
+}
+
+// Diagrams and math (spec "Drawing diagrams in the page"): each test sets the renderers' states with folders in a
+// renderer cache of its own.
+
+/// `kind` ready in `cache`: its pinned version's folder with every file (empty stand-ins).
+fn ready(cache: &Path, kind: Kind) {
+    let r = renderer(kind);
+    for f in r.files {
+        write_file(&cache.join(kind.id()).join(r.version), f.local, b"");
+    }
+}
+
+/// `kind` ticked but not ready in `cache`: an older version's folder.
+fn pending(cache: &Path, kind: Kind) {
+    std::fs::create_dir_all(cache.join(kind.id()).join("0.0.1")).unwrap();
+}
+
+/// The page of `md` (written as `doc.md`, or as `name` when given) with the renderer cache `cache`.
+fn built(dir: &Path, name: &str, md: &str, cache: &Path, o: PageOptions) -> Built {
+    let o = PageOptions { renderers: Some(cache.to_path_buf()), ..o };
+    build_page(&Doc::File(write_file(dir, name, md)), &o).unwrap()
+}
+
+const TWO_MERMAID: &str = "# T\n\n```mermaid\ngraph TD; A-->B\n```\n\ntext\n\n```mermaid\ngraph TD; C-->D\n```\n";
+
+#[test]
+fn off_renderer_keeps_code_and_hints_once() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    let b = built(&t.root, "doc.md", TWO_MERMAID, &cache.root, rendered());
+    assert_eq!(b.html.matches("<pre>").count(), 2, "{}", b.html);
+    assert_eq!(b.html.matches("turn on its renderer").count(), 1, "{}", b.html);
+    assert!(b.html.contains(r#"Mermaid diagram: turn on its renderer with &quot;peek: diagrams&quot;"#), "{}", b.html);
+    assert!(!b.html.contains(r#"class="peek-diagram""#));
+    assert!(b.draws.is_empty());
+    assert_eq!(b.uses, [Kind::Mermaid]);
+}
+
+#[test]
+fn ready_renderer_wraps_blocks_and_draws() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    ready(&cache.root, Kind::Mermaid);
+    let b = built(&t.root, "doc.md", TWO_MERMAID, &cache.root, rendered());
+    assert_eq!(b.html.matches(r#"<div class="peek-diagram" data-renderer="mermaid" data-key=""#).count(), 2, "{}", b.html);
+    assert!(b.html.contains("A--&gt;B"), "the code stays in the container until it is drawn");
+    assert!(!b.html.contains(r#"class="peek-hint""#));
+    assert_eq!(b.draws, [Kind::Mermaid]);
+    assert_eq!(b.keys.len(), 2);
+}
+
+#[test]
+fn pending_renderer_says_updating() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    pending(&cache.root, Kind::Mermaid);
+    let b = built(&t.root, "doc.md", TWO_MERMAID, &cache.root, rendered());
+    assert_eq!(b.html.matches("Mermaid renderer updating").count(), 1, "{}", b.html);
+    assert!(!b.html.contains("turn on its renderer"));
+    assert!(b.draws.is_empty());
+}
+
+#[test]
+fn cached_svg_is_inlined_and_not_drawn_again() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    ready(&cache.root, Kind::Mermaid);
+    let md = "```mermaid\ngraph TD; A-->B\n```\n";
+    let key = svg_key(Kind::Mermaid, renderer(Kind::Mermaid).version, true, "graph TD; A-->B\n");
+    cache_svgs(&cache.root, &[(key.clone(), r#"<svg id="c"/>"#.to_string())]).unwrap();
+    let b = built(&t.root, "doc.md", md, &cache.root, rendered());
+    let div = format!(r#"<div class="peek-diagram" data-renderer="mermaid" data-key="{key}" data-drawn=""><svg id="c"/></div>"#);
+    assert!(b.html.contains(&div), "{}", b.html);
+    assert!(b.draws.is_empty());
+    assert_eq!(b.uses, [Kind::Mermaid]);
+}
+
+#[test]
+fn the_theme_is_part_of_the_cache_key() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    ready(&cache.root, Kind::Mermaid);
+    let md = "```mermaid\ngraph TD; A-->B\n```\n";
+    let key = svg_key(Kind::Mermaid, renderer(Kind::Mermaid).version, true, "graph TD; A-->B\n");
+    cache_svgs(&cache.root, &[(key, r#"<svg id="c"/>"#.to_string())]).unwrap();
+    let b = built(&t.root, "doc.md", md, &cache.root, opts(false, Mode::Rendered, None));
+    assert!(!b.html.contains(r#"<svg id="c"/>"#), "a dark drawing on a light page");
+    assert_eq!(b.draws, [Kind::Mermaid]);
+}
+
+#[test]
+fn wasm_is_allowed_only_where_a_wasm_renderer_runs() {
+    let wasm = format!("{CSP}; script-src 'wasm-unsafe-eval'");
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    ready(&cache.root, Kind::Graphviz);
+    ready(&cache.root, Kind::Mermaid);
+    let dot = "```dot\ndigraph { a -> b }\n```\n";
+    let b = built(&t.root, "dot.md", dot, &cache.root, rendered());
+    assert!(b.html.contains(&format!(r#"content="{wasm}""#)), "{}", b.html);
+    let b = built(&t.root, "mermaid.md", TWO_MERMAID, &cache.root, rendered());
+    assert!(b.html.contains(&format!(r#"content="{CSP}""#)) && !b.html.contains("wasm-unsafe-eval"));
+    // every Graphviz block cached: nothing compiles WebAssembly
+    let key = svg_key(Kind::Graphviz, renderer(Kind::Graphviz).version, true, "digraph { a -> b }\n");
+    cache_svgs(&cache.root, &[(key, "<svg/>".to_string())]).unwrap();
+    let b = built(&t.root, "dot.md", dot, &cache.root, rendered());
+    assert!(!b.html.contains("wasm-unsafe-eval"), "{}", b.html);
+    assert!(b.draws.is_empty());
+}
+
+#[test]
+fn dollars_in_prose_and_code_stay_text() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    let md = "It costs $5 and $10.\n\nRun `echo $HOME` with $PATH set.\n";
+    for state in ["off", "ready"] {
+        if state == "ready" {
+            ready(&cache.root, Kind::Math);
+        }
+        let b = built(&t.root, "doc.md", md, &cache.root, rendered());
+        assert!(!b.html.contains(r#"class="peek-math""#) && !b.html.contains(r#"class="peek-hint""#), "{state}: {}", b.html);
+        assert!(b.html.contains("It costs $5 and $10."), "{state}: {}", b.html);
+        assert!(b.html.contains("<code>echo $HOME</code> with $PATH set."), "{state}: {}", b.html);
+        assert!(b.draws.is_empty() && b.uses.is_empty(), "{state}");
+    }
+}
+
+#[test]
+fn inline_math_becomes_a_container() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    let md = "Area is $x^2$ here.\n";
+    let b = built(&t.root, "doc.md", md, &cache.root, rendered());
+    assert!(b.html.contains("Area is $x^2$ here."), "{}", b.html);
+    assert!(!b.html.contains(r#"class="peek-math""#) && !b.html.contains(r#"class="peek-hint""#), "{}", b.html);
+    ready(&cache.root, Kind::Math);
+    let b = built(&t.root, "doc.md", md, &cache.root, rendered());
+    assert!(b.html.contains(r#"<span class="peek-math" data-renderer="math" data-display="false">x^2</span>"#), "{}", b.html);
+    assert_eq!(b.draws, [Kind::Math]);
+}
+
+#[test]
+fn display_math_hints_when_off() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    let b = built(&t.root, "doc.md", "Then\n\n$$\\int x$$\n\nand $$y$$.\n", &cache.root, rendered());
+    assert_eq!(b.html.matches("Math: turn on its renderer").count(), 1, "{}", b.html);
+    assert!(b.html.contains("$$\\int x$$"), "{}", b.html);
+}
+
+#[test]
+fn browser_copy_has_no_containers() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    ready(&cache.root, Kind::Mermaid);
+    let o = PageOptions { renderers: Some(cache.root.clone()), ..rendered() };
+    let page = browser_page(&Doc::File(write_file(&t.root, "doc.md", TWO_MERMAID)), &o).unwrap();
+    assert!(!page.contains(r#"class="peek-diagram""#) && !page.contains(r#"class="peek-hint""#), "{page}");
+    assert!(page.contains(r#"<code class="language-mermaid">"#));
+    let page = browser_page(&Doc::File(write_file(&t.root, "m.md", "So $x$ and $$y$$.\n")), &o).unwrap();
+    assert!(page.contains("So $x$ and $$y$$."), "{page}");
+}
+
+#[test]
+fn diagram_file_renders_and_toggles() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    ready(&cache.root, Kind::D2);
+    let b = built(&t.root, "a.d2", "x -> y\n", &cache.root, rendered());
+    assert_eq!(b.html.matches(r#"<div class="peek-diagram" data-renderer="d2""#).count(), 1, "{}", b.html);
+    assert_eq!(b.draws, [Kind::D2]);
+    assert!(b.html.contains("wasm-unsafe-eval"));
+    let b = built(&t.root, "a.d2", "x -> y\n", &cache.root, opts(true, Mode::Source, None));
+    assert!(b.html.contains(r#"<tr id="L1">"#) && !b.html.contains(r#"class="peek-diagram""#), "{}", b.html);
+    assert!(b.draws.is_empty());
+}
+
+#[test]
+fn diagram_file_without_its_renderer_hints() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    let b = built(&t.root, "a.mmd", "graph TD; A-->B\n", &cache.root, rendered());
+    assert!(b.html.contains(r#"<tr id="L1">"#), "today's text view: {}", b.html);
+    assert!(b.html.contains("Mermaid diagram: turn on its renderer"), "{}", b.html);
+    assert_eq!(b.uses, [Kind::Mermaid]);
+    pending(&cache.root, Kind::Mermaid);
+    let b = built(&t.root, "a.mmd", "graph TD; A-->B\n", &cache.root, rendered());
+    assert!(b.html.contains(r#"<tr id="L1">"#) && b.html.contains("Mermaid renderer updating"), "{}", b.html);
+}
+
+#[test]
+fn math_is_drawn_every_time() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    ready(&cache.root, Kind::Math);
+    std::fs::create_dir_all(cache.root.join("svg")).unwrap();
+    let b = built(&t.root, "doc.md", "```math\nx^2\n```\n", &cache.root, rendered());
+    assert!(b.html.contains(r#"<div class="peek-diagram" data-renderer="math">"#), "{}", b.html);
+    assert!(!b.html.contains("data-key"), "{}", b.html);
+    assert_eq!(b.draws, [Kind::Math]);
 }

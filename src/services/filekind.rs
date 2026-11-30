@@ -2,6 +2,7 @@
 //!
 //! Source and plain text are told apart by whether syntect has a syntax for the file, so the syntax set lives here
 //! and `page` highlights with the same one.
+use crate::services::renderers::Kind;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -16,6 +17,8 @@ pub enum FileKind {
     Svg,
     Html,
     Text,
+    /// A diagram file of its own (`.mmd`, `.dot`, `.d2`): drawn by its renderer, the whole file one block.
+    Diagram(Kind),
 }
 
 /// How much of a file is read to tell text from binary.
@@ -43,6 +46,9 @@ pub fn kind_of(path: &Path) -> FileKind {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "avif" | "heic" => FileKind::Image,
         "svg" => FileKind::Svg,
         "html" | "htm" | "xhtml" => FileKind::Html,
+        "mmd" | "mermaid" => FileKind::Diagram(Kind::Mermaid),
+        "dot" | "gv" => FileKind::Diagram(Kind::Graphviz),
+        "d2" => FileKind::Diagram(Kind::D2),
         _ if syntax_for(path).is_some() => FileKind::Source,
         _ => FileKind::Text,
     }

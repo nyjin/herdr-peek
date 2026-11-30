@@ -1,12 +1,18 @@
-//! The page the viewer loads: markdown, source, image, SVG or HTML in peek's template (theme,
-//! font size, CSP, find highlight styles). (Task 3)
+//! The page the viewer loads: markdown, source, image, SVG, HTML or a diagram file in peek's template (theme,
+//! font size, CSP, find highlight styles).
+//!
+//! Diagrams (spec "Drawing diagrams in the page"): a fenced block of a known format and math become containers the
+//! renderer draws in when it is ready (`services::diagrams` reads them), or the drawing itself when the drawings cache
+//! holds it; a format not ticked stays code with one hint line above its first block. The build reports which
+//! renderers the page must run (`Built::draws`) and which formats it has (`Built::uses`).
 use crate::base::color::Rgb;
 use crate::base::model::Mode;
 use crate::base::text::esc;
 use crate::services::filekind::{kind_of, syntax_for, FileKind, SYNTAXES};
+use crate::services::renderers::{self, renderer, Kind, State, States};
 use crate::services::script::dom;
 use crate::services::theme::{css_code_fonts, PageTheme};
-use pulldown_cmark::{html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::{Captures, Regex};
 use std::fmt::Write as _;
 use std::fs;
@@ -33,11 +39,30 @@ pub struct PageOptions {
     pub mode: Mode,
     /// Line to mark and scroll to (source view).
     pub line: Option<u32>,
+    /// The diagram renderers' cache (`renderers::cache_dir`); `None` reads every renderer as not ticked.
+    pub renderers: Option<PathBuf>,
+}
+
+/// A built page, and what its diagrams need.
+#[derive(Clone, Debug)]
+pub struct Built {
+    pub html: String,
+    /// The ready renderers with a block to draw (not cached), in `Kind::ALL` order: the core runs these.
+    pub draws: Vec<Kind>,
+    /// Every format with a block or a hint on the page, in `Kind::ALL` order: a change of its renderer reopens it.
+    pub uses: Vec<Kind>,
+    /// The renderers' states the page was built with.
+    pub states: States,
+    /// The drawings cache keys of the page's containers: only drawings of these are cached.
+    pub keys: Vec<String>,
 }
 
 /// Every page of peek's own template carries this policy. HTML files keep their own page and do without it: it
 /// would block their linked stylesheets. Page scripts are off either way.
 const CSP: &str = "default-src 'none'; img-src * data: file:; style-src 'unsafe-inline'; font-src data: file:";
+
+/// What a page that runs a WebAssembly renderer (Graphviz, D2) adds to `CSP`: compiling WebAssembly, nothing more.
+const CSP_WASM: &str = "; script-src 'wasm-unsafe-eval'";
 
 /// Source past this line is plain text: syntect on a huge file would hold the page for seconds.
 const HIGHLIGHT_LINES: usize = 20_000;
@@ -49,24 +74,30 @@ const SOURCE_LINES: usize = 50_000;
 const MARKDOWN_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS)
-    .union(Options::ENABLE_FOOTNOTES);
+    .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_MATH);
 
 static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 pub fn build(doc: &Doc, opts: &PageOptions) -> io::Result<String> {
-    build_capped(doc, opts, SOURCE_LINES)
+    build_page(doc, opts).map(|b| b.html)
+}
+
+/// The viewer's page and what its diagrams need.
+pub fn build_page(doc: &Doc, opts: &PageOptions) -> io::Result<Built> {
+    page(doc, opts, false, SOURCE_LINES)
 }
 
 /// `build` with the source view cut off after `cap` lines (`SOURCE_LINES` for `build`).
 pub fn build_capped(doc: &Doc, opts: &PageOptions, cap: usize) -> io::Result<String> {
-    page(doc, opts, false, cap)
+    page(doc, opts, false, cap).map(|b| b.html)
 }
 
 /// The same page for a browser: absolute `file://` references instead of a base inside the viewer's pages folder.
 /// A `<base>` would send the page's own `#...` links to the document's folder.
 pub fn browser_page(doc: &Doc, opts: &PageOptions) -> io::Result<String> {
     // a browser has no trouble with a long table: its copy shows the whole file
-    page(doc, opts, true, usize::MAX)
+    page(doc, opts, true, usize::MAX).map(|b| b.html)
 }
 
 /// `file://` URL of a page file, percent-encoded, with `?peek=<marker>` so readiness can tell loads apart.
@@ -75,24 +106,217 @@ pub fn page_url(path: &Path, marker: u64) -> String {
     format!("{}?peek={marker}", file_url(&path))
 }
 
-fn page(doc: &Doc, opts: &PageOptions, absolute: bool, cap: usize) -> io::Result<String> {
+fn page(doc: &Doc, opts: &PageOptions, absolute: bool, cap: usize) -> io::Result<Built> {
     let Doc::File(path) = doc;
     let path = std::path::absolute(path)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
     let folder = folder_url(path.parent().unwrap_or(Path::new("/")));
-    match (kind_of(&path), opts.mode) {
+    // the browser copy shows every block as code, with no hint: it runs no renderer
+    let mut d = Diagrams::new(opts, absolute);
+    let html = match (kind_of(&path), opts.mode) {
         (FileKind::Image, _) | (FileKind::Svg, Mode::Rendered) => {
             fs::metadata(&path)?;
             let body = format!(r#"<img src="{}" alt="{}">"#, file_url(&path), esc(&name));
-            Ok(template(opts, &name, "", IMAGE_CSS, "image", &body))
+            template(opts, &name, "", IMAGE_CSS, "image", &body, "")
         }
         (FileKind::Markdown, Mode::Rendered) => {
             let text = read_text(&path)?;
-            let (head, body) = references(absolute, &folder, false, |base| markdown(&text, base));
-            Ok(template(opts, &name, &head, PROSE_CSS, "prose", &body))
+            let (head, body) = references(absolute, &folder, false, |base| markdown(&text, base, &mut d));
+            template(opts, &name, &head, PROSE_CSS, "prose", &body, d.csp())
         }
-        (FileKind::Html, Mode::Rendered) => Ok(html_file_page(&read_text(&path)?, &folder, opts, absolute)),
-        _ => Ok(source_page(&read_text(&path)?, syntax_for(&path), &name, opts, cap)),
+        (FileKind::Html, Mode::Rendered) => html_file_page(&read_text(&path)?, &folder, opts, absolute),
+        (FileKind::Diagram(kind), Mode::Rendered) if !absolute => {
+            let text = read_text(&path)?;
+            match d.state(kind) {
+                State::Ready => {
+                    let body = d.file_block(kind, &text);
+                    template(opts, &name, "", PROSE_CSS, "prose", &body, d.csp())
+                }
+                _ => {
+                    let hint = d.hint(kind, "p");
+                    source_page(&text, syntax_for(&path), &name, opts, cap, &hint)
+                }
+            }
+        }
+        _ => source_page(&read_text(&path)?, syntax_for(&path), &name, opts, cap, ""),
+    };
+    Ok(d.built(html))
+}
+
+/// The diagrams of one page build: the renderers' states, and what the page has and must run.
+struct Diagrams<'a> {
+    cache: Option<&'a Path>,
+    states: States,
+    dark: bool,
+    /// The browser copy: every block stays code, with no hint.
+    plain: bool,
+    draws: [bool; 4],
+    uses: [bool; 4],
+    hinted: [bool; 4],
+    keys: Vec<String>,
+}
+
+impl<'a> Diagrams<'a> {
+    fn new(opts: &'a PageOptions, plain: bool) -> Diagrams<'a> {
+        let cache = opts.renderers.as_deref();
+        let states = match cache {
+            Some(cache) if !plain => States::read(cache),
+            _ => States::OFF,
+        };
+        Diagrams {
+            cache,
+            states,
+            dark: opts.theme.dark,
+            plain,
+            draws: [false; 4],
+            uses: [false; 4],
+            hinted: [false; 4],
+            keys: Vec::new(),
+        }
+    }
+
+    fn state(&self, kind: Kind) -> State {
+        self.states.get(kind)
+    }
+
+    fn built(self, html: String) -> Built {
+        let pick = |set: [bool; 4]| Kind::ALL.into_iter().filter(|k| set[*k as usize]).collect::<Vec<_>>();
+        Built { html, draws: pick(self.draws), uses: pick(self.uses), states: self.states, keys: self.keys }
+    }
+
+    /// The policy's addition: WebAssembly only where a WebAssembly renderer will run.
+    fn csp(&self) -> &'static str {
+        if Kind::ALL.iter().any(|k| k.wasm() && self.draws[*k as usize]) {
+            CSP_WASM
+        } else {
+            ""
+        }
+    }
+
+    /// The hint line above the first block of `kind` that is not ready, as a `tag` element (`p`, or `span` inside a
+    /// paragraph); empty for a ready renderer or once given.
+    fn hint(&mut self, kind: Kind, tag: &str) -> String {
+        let i = kind as usize;
+        self.uses[i] = true;
+        let text = match self.state(kind) {
+            State::Ready => return String::new(),
+            State::Off if kind == Kind::Math => format!("Math: turn on its renderer with \"peek: diagrams\""),
+            State::Off => format!("{} diagram: turn on its renderer with \"peek: diagrams\"", kind.label()),
+            State::Pending => format!("{} renderer updating", kind.label()),
+        };
+        if std::mem::replace(&mut self.hinted[i], true) {
+            return String::new();
+        }
+        format!("<{tag} class=\"peek-hint\">{}</{tag}>\n", esc(&text))
+    }
+
+    /// The events of a Markdown document with its diagram blocks and math made into containers (or hints).
+    fn events<'e>(&mut self, events: Vec<Event<'e>>) -> Vec<Event<'e>> {
+        if self.plain {
+            return events.into_iter().map(dollars_back).collect();
+        }
+        let mut out = Vec::with_capacity(events.len());
+        let mut it = events.into_iter();
+        while let Some(ev) = it.next() {
+            match ev {
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) if Kind::for_fence(&info).is_some() => {
+                    let kind = Kind::for_fence(&info).unwrap();
+                    let mut block = vec![Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))];
+                    let mut text = String::new();
+                    for e in it.by_ref() {
+                        let end = matches!(e, Event::End(TagEnd::CodeBlock));
+                        if let Event::Text(t) = &e {
+                            text.push_str(t);
+                        }
+                        block.push(e);
+                        if end {
+                            break;
+                        }
+                    }
+                    out.extend(self.block(kind, &text, block));
+                }
+                Event::InlineMath(_) | Event::DisplayMath(_) => out.extend(self.math(ev)),
+                ev => out.push(ev),
+            }
+        }
+        out
+    }
+
+    /// A fenced block of `kind` (`code`: its events, as the HTML writer shows it as code).
+    fn block<'e>(&mut self, kind: Kind, text: &str, code: Vec<Event<'e>>) -> Vec<Event<'e>> {
+        let i = kind as usize;
+        self.uses[i] = true;
+        if self.state(kind) != State::Ready {
+            let hint = self.hint(kind, "p");
+            return std::iter::once(Event::Html(hint.into())).chain(code).collect();
+        }
+        if kind == Kind::Math {
+            // math is never cached: its stylesheet arrives with its library
+            self.draws[i] = true;
+            let open = format!("<div class=\"peek-diagram\" data-renderer=\"{}\">", kind.id());
+            return wrap(open, code);
+        }
+        let key = renderers::svg_key(kind, renderer(kind).version, self.dark, text);
+        self.keys.push(key.clone());
+        let id = kind.id();
+        if let Some(svg) = self.cache.and_then(|c| renderers::cached_svg(c, &key)) {
+            let div = format!("<div class=\"peek-diagram\" data-renderer=\"{id}\" data-key=\"{key}\" data-drawn=\"\">{svg}</div>\n");
+            return vec![Event::Html(div.into())];
+        }
+        self.draws[i] = true;
+        wrap(format!("<div class=\"peek-diagram\" data-renderer=\"{id}\" data-key=\"{key}\">"), code)
+    }
+
+    /// Inline or display math: a container when math is ready, else its text with the dollar signs put back (and,
+    /// above the first display math, the hint: a stray pair of dollar signs in prose must not add one).
+    fn math<'e>(&mut self, ev: Event<'e>) -> Vec<Event<'e>> {
+        let (text, display) = match &ev {
+            Event::InlineMath(t) => (t.clone(), false),
+            Event::DisplayMath(t) => (t.clone(), true),
+            _ => return vec![ev],
+        };
+        self.uses[Kind::Math as usize] = true;
+        if self.state(Kind::Math) == State::Ready {
+            self.draws[Kind::Math as usize] = true;
+            let span = format!(
+                "<span class=\"peek-math\" data-renderer=\"math\" data-display=\"{display}\">{}</span>",
+                esc(&text)
+            );
+            return vec![Event::InlineHtml(span.into())];
+        }
+        let hint = if display { self.hint(Kind::Math, "span") } else { String::new() };
+        let mut out = Vec::new();
+        if !hint.is_empty() {
+            out.push(Event::InlineHtml(hint.into()));
+        }
+        out.push(dollars_back(ev));
+        out
+    }
+
+    /// A diagram file's page body, the whole file one block (its renderer is ready).
+    fn file_block(&mut self, kind: Kind, text: &str) -> String {
+        let code = vec![
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(kind.id().into()))),
+            Event::Text(text.into()),
+            Event::End(TagEnd::CodeBlock),
+        ];
+        let mut out = String::new();
+        html::push_html(&mut out, self.block(kind, text, code).into_iter());
+        out
+    }
+}
+
+/// `code` inside the container `open`.
+fn wrap<'e>(open: String, code: Vec<Event<'e>>) -> Vec<Event<'e>> {
+    std::iter::once(Event::Html(open.into())).chain(code).chain(std::iter::once(Event::Html("</div>\n".into()))).collect()
+}
+
+/// Math shown as the text it was written as, its dollar signs back.
+fn dollars_back(ev: Event<'_>) -> Event<'_> {
+    match ev {
+        Event::InlineMath(t) => Event::Text(format!("${t}$").into()),
+        Event::DisplayMath(t) => Event::Text(format!("$${t}$$").into()),
+        ev => ev,
     }
 }
 
@@ -117,12 +341,13 @@ fn references<T>(absolute: bool, base: &str, own_base: bool, body: impl FnOnce(O
     (tag, body(None))
 }
 
-fn template(opts: &PageOptions, title: &str, head: &str, css: &str, class: &str, body: &str) -> String {
+/// `extra_csp`: what the page adds to `CSP` (`CSP_WASM`, or nothing).
+fn template(opts: &PageOptions, title: &str, head: &str, css: &str, class: &str, body: &str, extra_csp: &str) -> String {
     let p = &*opts.theme;
     format!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n\
-         <meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">\n{head}<title>{title}</title>\n\
-         <style>\n{common}{css}{find}</style></head>\n<body class=\"{class}\">{body}</body></html>\n",
+         <meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}{extra_csp}\">\n{head}<title>{title}</title>\n\
+         <style>\n{common}{css}{DIAGRAM_CSS}{find}</style></head>\n<body class=\"{class}\">{body}</body></html>\n",
         title = esc(title),
         common = common_css(p, opts.font_px),
         find = find_css(p),
@@ -195,14 +420,23 @@ padding: .4em 0; }}
     )
 });
 
+/// The hint line, the containers and a renderer's error.
+const DIAGRAM_CSS: &str = "\
+.peek-hint { display: block; color: var(--overlay0); font-size: .85em; font-style: italic; margin: .8em 0 .3em; \
+font-family: -apple-system, sans-serif; }
+.peek-diagram { margin: .8em 0; overflow-x: auto; }
+.peek-diagram > svg { max-width: 100%; }
+.peek-diagram-error { display: block; color: var(--subtext0); font-size: .85em; white-space: pre-wrap; margin: .3em 0; }
+";
+
 const IMAGE_CSS: &str = "\
 body.image { display: flex; justify-content: center; align-items: flex-start; box-sizing: border-box; \
 padding: 1em; }
 body.image img { max-width: 100%; height: auto; }
 ";
 
-fn markdown(text: &str, absolute_base: Option<&str>) -> String {
-    let events = with_heading_ids(Parser::new_ext(text, MARKDOWN_OPTIONS).collect());
+fn markdown(text: &str, absolute_base: Option<&str>, d: &mut Diagrams) -> String {
+    let events = d.events(with_heading_ids(Parser::new_ext(text, MARKDOWN_OPTIONS).collect()));
     let mut out = String::with_capacity(text.len() * 3 / 2);
     match absolute_base {
         None => html::push_html(&mut out, events.into_iter()),
@@ -318,7 +552,15 @@ fn html_file_page(text: &str, folder: &str, opts: &PageOptions, absolute: bool) 
 
 /// Line numbers and code in a table, one row per line (`id="L<n>"`, the marked line `class="hit"`); highlighted
 /// with syntect up to `HIGHLIGHT_LINES`, plain text after that, and cut off after `cap` lines.
-fn source_page(text: &str, syntax: Option<&SyntaxReference>, title: &str, opts: &PageOptions, cap: usize) -> String {
+/// `hint`: HTML above the table (a diagram file's hint line), or nothing.
+fn source_page(
+    text: &str,
+    syntax: Option<&SyntaxReference>,
+    title: &str,
+    opts: &PageOptions,
+    cap: usize,
+    hint: &str,
+) -> String {
     let builtin = if opts.theme.dark { "base16-ocean.dark" } else { "base16-ocean.light" };
     let theme: &Theme = opts.theme.syntax.as_ref().unwrap_or(&THEMES.themes[builtin]);
     let mut hl = syntax.map(|s| HighlightLines::new(s, theme));
@@ -369,8 +611,8 @@ fn source_page(text: &str, syntax: Option<&SyntaxReference>, title: &str, opts: 
         write!(rows, r#"<tr id="{id}{n}"{hit}><td class="{num}">{n}</td>"#).unwrap();
         write!(rows, r#"<td class="{code}">{cell}</td></tr>"#).unwrap();
     }
-    let body = format!(r#"<table class="{}"><tbody>{rows}</tbody></table>"#, dom::SOURCE);
-    template(opts, title, "", &SOURCE_CSS, "source", &body)
+    let body = format!(r#"{hint}<table class="{}"><tbody>{rows}</tbody></table>"#, dom::SOURCE);
+    template(opts, title, "", &SOURCE_CSS, "source", &body, "")
 }
 
 fn highlight_line(h: &mut HighlightLines, line: &str, out: &mut String) -> Result<(), syntect::Error> {

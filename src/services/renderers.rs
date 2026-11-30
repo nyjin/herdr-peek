@@ -469,3 +469,73 @@ pub fn hold(cache: &Path, r: &Renderer) -> Option<File> {
     file.lock_shared().ok()?;
     Some(file)
 }
+
+// The drawings cache (spec "The SVG cache is required"): each drawn block's HTML, as the adapter placed it, under
+// `<cache>/svg/<key>.svg`. Math is never cached.
+
+/// The drawings cache's bound: above it, the least recently used drawings go first.
+const SVG_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A drawing's key: the sha256 (hex) of the renderer, its version, the adapters' revision, the theme and the text.
+pub fn svg_key(kind: Kind, version: &str, dark: bool, text: &str) -> String {
+    let rev = crate::services::diagrams::ADAPTER_REVISION;
+    let mut h = Sha256::new();
+    h.update(format!("{}\0{version}\0{rev}\0{}\0", kind.id(), if dark { "dark" } else { "light" }));
+    h.update(text.as_bytes());
+    format!("{:x}", h.finalize())
+}
+
+/// Whether `key` is a key `svg_key` makes (and so a file name in the cache, never a path).
+pub fn is_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn svg_dir(cache: &Path) -> PathBuf {
+    cache.join("svg")
+}
+
+/// The cached drawing of `key`, its use noted (its modification time) for the pruning.
+pub fn cached_svg(cache: &Path, key: &str) -> Option<String> {
+    if !is_key(key) {
+        return None;
+    }
+    let path = svg_dir(cache).join(format!("{key}.svg"));
+    let text = fs::read_to_string(&path).ok()?;
+    if let Ok(f) = File::options().append(true).open(&path) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+    Some(text)
+}
+
+/// Keep `drawn` (`[(key, html)]`) in the cache, then prune it to its bound, least recently used first. Entries whose
+/// key is no key are left out.
+pub fn cache_svgs(cache: &Path, drawn: &[(String, String)]) -> io::Result<()> {
+    let dir = svg_dir(cache);
+    for (key, html) in drawn.iter().filter(|(k, _)| is_key(k)) {
+        crate::base::fsutil::write_atomic(&dir.join(format!("{key}.svg")), html.as_bytes())?;
+    }
+    prune_svgs(&dir, SVG_BYTES);
+    Ok(())
+}
+
+/// The drawings in `dir` beyond `bound` bytes in all, the least recently used removed first.
+fn prune_svgs(dir: &Path, bound: u64) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file().then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort();
+    for (_, len, path) in files {
+        if total <= bound {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
+    }
+}
