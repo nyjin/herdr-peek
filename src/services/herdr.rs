@@ -82,6 +82,20 @@ pub fn open_viewer(source: &str) -> io::Result<String> {
         .ok_or_else(|| bad_reply("plugin pane open", &result))
 }
 
+/// Opens the plugin's pane `entrypoint` with `placement` (and a size, where the placement takes one), focused.
+pub fn open_plugin_pane(entrypoint: &str, placement: &str, width: Option<u16>, height: Option<u16>) -> io::Result<()> {
+    let (w, h) = (width.map(|w| w.to_string()), height.map(|h| h.to_string()));
+    let mut args = vec!["plugin", "pane", "open", "--plugin", PLUGIN_ID, "--entrypoint", entrypoint, "--placement", placement];
+    if let Some(w) = &w {
+        args.extend(["--width", w]);
+    }
+    if let Some(h) = &h {
+        args.extend(["--height", h]);
+    }
+    args.push("--focus");
+    run(&args).map(|_| ())
+}
+
 /// A herdr notification; failures are ignored.
 pub fn notify(body: &str) {
     let _ = try_notify(body);

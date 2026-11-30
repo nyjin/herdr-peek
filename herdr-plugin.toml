@@ -12,6 +12,13 @@ title = "peek"
 placement = "split"
 command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/peek\" viewer"]
 
+# The diagram renderers' screen (src/cli/diagrams.rs). The action opens it as a popup, or as an overlay on a herdr that
+# knows no popup; the pane itself keeps the default placement, so an older herdr still loads this manifest.
+[[panes]]
+id = "diagrams"
+title = "peek: diagrams"
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/peek\" diagrams"]
+
 # Select to open: a watcher reads the clipboard herdr's copy_on_select writes. It starts detached and returns, so the
 # hook ends at once (src/cli/watch.rs).
 [[startup]]
@@ -27,6 +34,11 @@ command = ["bin/peek", "watch", "--ensure"]
 id = "open-link"
 title = "peek: open the clicked path or link"
 command = ["bin/peek", "link"]
+
+[[actions]]
+id = "diagrams"
+title = "peek: diagrams"
+command = ["bin/peek", "diagrams", "--open"]
 
 [[actions]]
 id = "select-to-open"

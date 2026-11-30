@@ -451,3 +451,22 @@ fn select_to_open_action_toggles_and_says_so() {
     assert!(notes[0].ends_with("Select to open: off"), "{notes:?}");
     assert!(notes[1].ends_with("Select to open: on"), "{notes:?}");
 }
+
+#[test]
+fn diagrams_open_falls_back_to_overlay() {
+    let mut f = fixture();
+    // an older herdr knows no popup placement
+    f.set("FAKE_REFUSE_POPUP", "1");
+    let out = f.peek(&["diagrams", "--open"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let opens = f.opens();
+    assert_eq!(opens.len(), 2, "{opens:?}");
+    let value = |call: &Vec<String>, flag: &str| call.iter().position(|a| a == flag).map(|i| call[i + 1].clone());
+    assert_eq!(value(&opens[0], "--entrypoint").as_deref(), Some("diagrams"));
+    assert_eq!(value(&opens[0], "--placement").as_deref(), Some("popup"));
+    assert_eq!(value(&opens[0], "--width").as_deref(), Some("64"));
+    assert_eq!(value(&opens[0], "--height").as_deref(), Some("14"));
+    assert_eq!(value(&opens[1], "--placement").as_deref(), Some("overlay"));
+    assert_eq!(value(&opens[1], "--width"), None);
+    assert!(opens.iter().all(|c| c.contains(&"--focus".to_string())));
+}

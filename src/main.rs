@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 const USAGE: &str =
     "Usage: peek link | action <name> | viewer [<file>] | watch [--spawn | --ensure] | select <text> | chrome\n       \
-     | diagrams --install <name>... | diagrams --remove <name>... (names: mermaid, graphviz, d2, math)";
+     | diagrams [--open | --install <name>... | --remove <name>...] (names: mermaid, graphviz, d2, math)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,6 +33,9 @@ fn main() -> ExitCode {
         Some("watch") if args.len() == 1 => peek::compose::watch(),
         // Which Chrome the Linux viewer would use, downloading one when there is none.
         Some("chrome") if args.len() == 1 => peek::compose::chrome_command(),
+        // The diagram renderers' screen, and the herdr action that opens it in a popup.
+        Some("diagrams") if args.len() == 1 => peek::cli::diagrams::screen(),
+        Some("diagrams") if args.len() == 2 && args[1] == "--open" => peek::cli::diagrams::open(),
         // Turn diagram renderers on or off.
         Some("diagrams") if args.len() > 2 && matches!(args[1].as_str(), "--install" | "--remove") => {
             match peek::cli::diagrams::kinds(&args[2..]) {

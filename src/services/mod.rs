@@ -3,6 +3,7 @@
 pub mod filekind;
 pub mod herdr;
 pub mod overlay;
+pub mod diagram_screen;
 pub mod diagrams;
 pub mod page;
 pub mod renderers;
