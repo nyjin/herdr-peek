@@ -4,9 +4,12 @@
 //! The state folder holds, per source pane `<source>` (a pane id, `/` written as `_`): `<source>.json` (the
 //! `ViewState`), `<source>.viewer` (the viewer's pane id) and, while `peek link` checks for a viewer,
 //! `<source>.lock`. `zoom` holds the zoom preference, `select` the select-to-open switch, `watch-*.lock` and
-//! `watch.log` belong to the clipboard watcher (`cli::watch`).
+//! `watch.log` belong to the clipboard watcher (`cli::watch`). `diagrams.json` records the diagrams screen's offer,
+//! and `keys.json` the outcome of writing peek's default key into each herdr config file (`services::herdr_keys`).
 use crate::base::fsutil::{private_dir, write_atomic};
 use crate::base::model::ViewState;
+use crate::services::herdr_keys::KeyOutcome;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -140,4 +143,36 @@ pub fn select_enabled() -> bool {
 
 pub fn set_select_enabled(on: bool) -> io::Result<()> {
     write_atomic(&state_dir().join("select"), if on { b"on" } else { b"off" })
+}
+
+/// `keys.json`: for each herdr config file, by its real path, what writing peek's default key into it came to.
+fn keys_record(dir: &Path) -> PathBuf {
+    dir.join("keys.json")
+}
+
+/// `config`'s real path: its folder with links resolved, joined with its name, so a file not yet created has one.
+fn real_config(config: &Path) -> String {
+    let real = match (config.parent().and_then(|p| fs::canonicalize(p).ok()), config.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => config.to_path_buf(),
+    };
+    real.to_string_lossy().into_owned()
+}
+
+fn key_outcomes(dir: &Path) -> BTreeMap<String, KeyOutcome> {
+    fs::read(keys_record(dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// What writing peek's default key into the herdr config file `config` came to, in state folder `dir`; `None` when
+/// it was never tried.
+pub fn key_outcome(dir: &Path, config: &Path) -> Option<KeyOutcome> {
+    key_outcomes(dir).get(&real_config(config)).copied()
+}
+
+/// Records `outcome` for the herdr config file `config` in state folder `dir`.
+pub fn set_key_outcome(dir: &Path, config: &Path, outcome: KeyOutcome) -> io::Result<()> {
+    let mut all = key_outcomes(dir);
+    all.insert(real_config(config), outcome);
+    fs::create_dir_all(dir)?;
+    write_atomic(&keys_record(dir), &serde_json::to_vec_pretty(&all)?)
 }

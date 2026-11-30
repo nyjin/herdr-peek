@@ -2,6 +2,7 @@
 //! state. They build on `base`.
 pub mod filekind;
 pub mod herdr;
+pub mod herdr_keys;
 pub mod overlay;
 pub mod diagram_screen;
 pub mod diagrams;

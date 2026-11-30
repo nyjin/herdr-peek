@@ -102,6 +102,22 @@ pub fn open_diagrams() -> io::Result<()> {
     open_plugin_pane("diagrams", "popup", Some(64), Some(14)).or_else(|_| open_plugin_pane("diagrams", "overlay", None, None))
 }
 
+/// `herdr config check`: herdr's verdict on the config file it reads (the one `herdr_keys::config_path` names).
+/// `Err` with herdr's diagnostics when it found issues (it exits 1 and prints them on stdout).
+pub fn config_check() -> io::Result<()> {
+    let out = output_within(&mut command(&["config", "check"]), TIMEOUT)?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    Err(io::Error::other(format!("herdr config check failed: {}", said.trim())))
+}
+
+/// `herdr server reload-config`: the running server reads its config again.
+pub fn reload_config() -> io::Result<()> {
+    run(&["server", "reload-config"]).map(drop)
+}
+
 /// A herdr notification; failures are ignored.
 pub fn notify(body: &str) {
     let _ = try_notify(body);

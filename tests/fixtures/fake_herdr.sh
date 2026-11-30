@@ -11,6 +11,7 @@
 #                      then answers a new pane id and remembers it next to the log
 #                      (refused, exit 1, when $FAKE_REFUSE_POPUP is set and the placement is popup)
 #   notification show fails (exit 1, a message on stderr) when $FAKE_NOTIFY_FAILS is set
+#   config check       fails (exit 1, issues on stdout) when $FAKE_CONFIG_CHECK_FAILS is set
 # Anything else (notification show, or peek's PEEK_OPEN pointed here) is only logged.
 us=$(printf '\037')
 line=""
@@ -36,6 +37,13 @@ case "$1 $2 $3" in
     ;;
   "pane read "*)
     cat "${FAKE_SCREENS:-/nonexistent}/$(printf '%s' "$3" | tr ':' '_')" 2>/dev/null
+    ;;
+  "config check "*)
+    if [ -n "${FAKE_CONFIG_CHECK_FAILS:-}" ]; then
+      echo "config: issues found"
+      exit 1
+    fi
+    echo "config: ok"
     ;;
   "notification show "*)
     if [ -n "${FAKE_NOTIFY_FAILS:-}" ]; then
