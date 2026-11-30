@@ -55,7 +55,7 @@ Everything in the repository is English: code, comments, UI strings, docs, commi
 - **Before committing:** run `cargo test`.
 - **CI** (`.github/workflows/check.yml`) runs it on Linux and macOS for branches and pull requests, with
   `PEEK_TESTS_REQUIRE_CHROME=1`: there a cdp test that finds no Chrome fails instead of skipping.
-- **On Linux locally:** `scripts/test-linux.sh [cargo test args]` runs it on the `colima` Docker context, in the image
+- **On Linux locally:** `scripts/test-linux.sh [cargo test args]` runs it on the current Docker context, in the image
   `scripts/linux-test.Dockerfile` describes (`rust:1-bookworm` with Chromium, CJK fonts, Xvfb and xclip).
 
 ## Releases

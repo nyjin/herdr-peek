@@ -28,7 +28,7 @@ runs.
 ## Tests
 
 - Run `cargo test` before every commit. On macOS it includes the WebKit tests (`tests/mac_*`); Linux skips them.
-- `scripts/test-linux.sh [cargo test args]` runs the tests in a Linux container (Docker on the `colima` context).
+- `scripts/test-linux.sh [cargo test args]` runs the tests in a Linux container, on the current Docker context.
 - CI runs `cargo test` on Linux and macOS for every branch and pull request.
 - A fix comes with a test that fails before it. Test at the boundary, with the smallest input that crosses it.
 

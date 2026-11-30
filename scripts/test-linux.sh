@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # `cargo test` on Linux: `scripts/test-linux.sh [cargo test args…]`, in the image `scripts/linux-test.Dockerfile`
-# describes (`rust:1-bookworm` with Chromium, CJK fonts, Xvfb and xclip), on the `colima` Docker context, named on the
-# command so the current Docker context stays as it is. The arguments go to `cargo test` as they are
-# (`--test main_loop`, a filter). Prints the test summary; on failure the whole output, and exits non-zero.
+# describes (`rust:1-bookworm` with Chromium, CJK fonts, Xvfb and xclip), on the current Docker context (`docker context
+# ls`). The arguments go to `cargo test` as they are (`--test main_loop`, a filter). Prints the test summary; on failure the whole output, and exits non-zero.
 #
 # The image is tagged `peek-linux-test:<hash of the Dockerfile>` and built only when no image has that tag, so it is
 # built again exactly when the Dockerfile changed.
@@ -27,9 +26,9 @@ esac
 
 dockerfile="$top/scripts/linux-test.Dockerfile"
 image="peek-linux-test:$(git hash-object "$dockerfile" | cut -c1-12)"
-if ! docker --context colima image inspect "$image" >/dev/null 2>&1; then
+if ! docker image inspect "$image" >/dev/null 2>&1; then
     echo "test-linux: building $image" >&2
-    docker --context colima build -q -t "$image" -f "$dockerfile" "$top/scripts" >/dev/null
+    docker build -q -t "$image" -f "$dockerfile" "$top/scripts" >/dev/null
 fi
 
 volume="peek-target-$(printf '%s' "${top##*/}" | tr -c 'A-Za-z0-9_.-' '-')"
@@ -40,7 +39,7 @@ trap 'rm -f "$log"' EXIT
 status=0
 # cargo's stderr (`Running ...`) joins its stdout inside the container: Docker carries the two streams apart, and
 # merged here they can split a `test result:` line, which the total below would then miss.
-docker --context colima run --rm \
+docker run --rm \
     "${mounts[@]}" \
     -v "$volume:/target" \
     -v peek-cargo:/usr/local/cargo/registry \
