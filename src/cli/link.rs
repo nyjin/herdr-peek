@@ -106,7 +106,8 @@ fn not_in_herdr(var: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{var} is not set: peek link runs from a herdr link handler"))
 }
 
-fn context(pane: &herdr::PaneInfo, tmp_root: &Path) -> Context {
+/// Where a path shown in `pane` is looked for.
+pub fn context(pane: &herdr::PaneInfo, tmp_root: &Path) -> Context {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     Context {
         // foreground_cwd, not cwd: a session that moved into a worktree still has its old cwd.
@@ -118,14 +119,16 @@ fn context(pane: &herdr::PaneInfo, tmp_root: &Path) -> Context {
     }
 }
 
-fn label(path: &Path, home: &Path) -> String {
+/// `path` as the viewer names it: under the home folder as `~/…`.
+pub fn label(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
         Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
         _ => path.display().to_string(),
     }
 }
 
-fn show(source: &str, items: Vec<Item>) -> io::Result<()> {
+/// Shows `items` in `source`'s viewer, opening one beside `source` when it has none.
+pub fn show(source: &str, items: Vec<Item>) -> io::Result<()> {
     let prev = state::read_state(source);
     let st = ViewState {
         seq: next_seq(prev.as_ref()),

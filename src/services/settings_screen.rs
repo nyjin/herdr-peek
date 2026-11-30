@@ -165,8 +165,8 @@ impl Screen {
     pub fn cursor_line(&self) -> usize {
         let general = self.general_lines().len();
         match self.stops[self.cursor] {
-            // the header, the key row and its two lines come first
-            Stop::Select => 4,
+            // the header, the key row, its two lines and a blank line come first
+            Stop::Select => 5,
             // the General section, a blank line and the Diagrams header
             Stop::Renderer(i) => general + 2 + i,
         }
@@ -200,6 +200,7 @@ impl Screen {
             format!("{name}{}{key}", " ".repeat(gap)),
             "    Lists the paths in the focused pane; pick one to open it.".to_string(),
             format!("    {how}"),
+            String::new(),
         ];
         if self.general.select_available {
             let tick = if self.select_ticked { 'x' } else { ' ' };

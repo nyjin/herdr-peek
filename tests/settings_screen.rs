@@ -15,9 +15,11 @@ fn screen(general: General, start: Start) -> Screen {
     Screen::new(general, states(), [None, None, None, None], start)
 }
 
-/// The General section's lines, from its header to the blank line after it.
+/// The General section's lines, from its header to the blank line before the Diagrams header.
 fn general_lines(s: &Screen) -> Vec<String> {
-    s.lines().into_iter().take_while(|l| !l.is_empty()).collect()
+    let lines = s.lines();
+    let end = lines.iter().position(|l| l == "Diagrams").unwrap() - 1;
+    lines[..end].to_vec()
 }
 
 #[test]
@@ -28,6 +30,7 @@ fn the_general_section_says_what_each_setting_does() {
         "[•] Open a path on screen                          key: prefix+f",
         "    Lists the paths in the focused pane; pick one to open it.",
         "    To change the key, edit [[keys.command]] in herdr's config.toml.",
+        "",
         "[x] Select to open",
         "    Opens a path you select in a pane. peek reads the text of each",
         "    new copy to check it, skips copies password managers mark, and",

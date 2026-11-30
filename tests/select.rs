@@ -8,7 +8,7 @@ mod common;
 use peek::base::platform::ClipboardWatcher;
 use peek::cli::watch::{selected_text, Poll};
 use peek::services::resolve::Context;
-use peek::services::select::{forms, path_shaped, resolve, source_pane, usable, Screen};
+use peek::services::select::{forms, path_shaped, paths_on_screen, resolve, source_pane, usable, Screen, PICK_MAX};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::PathBuf;
@@ -443,3 +443,43 @@ fn turning_select_to_open_on_says_why_its_watcher_cannot_run() {
     assert_eq!(select_notice(false, unseen), "Select to open: off", "turning it off says only that");
 }
 
+
+#[test]
+fn paths_on_screen_lists_files_bottom_first() {
+    let repo = Repo::new();
+    let a = repo.file("docs/a.md", b"# a\n");
+    let b = repo.file("src/b.rs", b"fn main() {}\n");
+    let screen = "$ ls\ndocs/a.md\nerror at (src/b.rs:12), see above\n$ ";
+    assert_eq!(paths_on_screen(screen, &repo.ctx()), vec![(b, Some(12)), (a, None)]);
+}
+
+#[test]
+fn paths_on_screen_merges_duplicates() {
+    let repo = Repo::new();
+    let a = repo.file("docs/a.md", b"# a\n");
+    let b = repo.file("docs/b.md", b"# b\n");
+    let screen = "docs/a.md\ndocs/b.md\n\"docs/a.md\" docs/a.md";
+    assert_eq!(paths_on_screen(screen, &repo.ctx()), vec![(a, None), (b, None)], "the lowest showing counts");
+}
+
+#[test]
+fn paths_on_screen_skips_words_and_web_addresses() {
+    let repo = Repo::new();
+    repo.file("LICENSE", b"text\n");
+    repo.file("peek", b"text\n");
+    repo.file("a.md", b"# a\n");
+    repo.file("bin.dat", b"\x00\x01\x02");
+    let screen = "peek LICENSE https://x.y/a.md bin.dat missing/c.md";
+    assert_eq!(paths_on_screen(screen, &repo.ctx()), Vec::new());
+}
+
+#[test]
+fn pick_list_keeps_the_newest_twenty() {
+    let repo = Repo::new();
+    let names: Vec<String> = (1..=30).map(|i| format!("notes/n{i:02}.md")).collect();
+    let files: Vec<PathBuf> = names.iter().map(|n| repo.file(n, b"# n\n")).collect();
+    let found = paths_on_screen(&names.join("\n"), &repo.ctx());
+    assert_eq!(found.len(), PICK_MAX);
+    let newest: Vec<(PathBuf, Option<u32>)> = files.iter().rev().take(PICK_MAX).map(|f| (f.clone(), None)).collect();
+    assert_eq!(found, newest, "the bottom twenty, the lowest first");
+}

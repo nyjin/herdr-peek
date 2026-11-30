@@ -30,6 +30,13 @@ id = "diagrams"
 title = "peek: settings"
 command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/peek\" diagrams"]
 
+# "Open a path on screen"'s list of paths (src/cli/pick.rs), opened as a popup, or an overlay on a herdr that knows
+# no popup.
+[[panes]]
+id = "pick"
+title = "peek: open a path on screen"
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/peek\" pick"]
+
 # Select to open: a watcher reads the clipboard herdr's copy_on_select writes. It starts detached and returns, so the
 # hook ends at once (src/cli/watch.rs).
 [[startup]]
@@ -45,6 +52,13 @@ command = ["bin/peek", "watch", "--ensure"]
 id = "open-link"
 title = "peek: open the clicked path or link"
 command = ["bin/peek", "link"]
+
+# The paths the focused pane shows, read from the pane, never the clipboard: one opens beside it, several are listed.
+# peek binds it to prefix+f in herdr's config.toml once (src/services/herdr_keys.rs).
+[[actions]]
+id = "open-path"
+title = "peek: open a path on screen"
+command = ["bin/peek", "open-path"]
 
 [[actions]]
 id = "settings"

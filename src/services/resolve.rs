@@ -7,6 +7,7 @@
 use crate::base::model::split_line;
 use crate::base::proc::output_within;
 use regex::Regex;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs;
@@ -23,6 +24,33 @@ static TRANSCRIPT_PATH: LazyLock<Regex> =
 static UP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\./|\.\./)+").unwrap());
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What `candidates` asked git and found in transcripts, kept while `shared` runs: one screen's many words ask the
+/// same questions. Nothing is kept outside it, so a file created since is always seen.
+#[derive(Default)]
+struct Shared {
+    git: HashMap<PathBuf, Vec<PathBuf>>,
+    /// Every path a session's transcript mentions, in order, by session and projects folder.
+    transcripts: HashMap<(String, PathBuf), Vec<PathBuf>>,
+}
+
+thread_local! {
+    static SHARED: RefCell<Option<Shared>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with git's file lists and the transcripts' paths read once for all its `candidates` calls (on this
+/// thread), and forgotten after.
+pub fn shared<R>(f: impl FnOnce() -> R) -> R {
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            SHARED.with(|s| *s.borrow_mut() = None);
+        }
+    }
+    SHARED.with(|s| *s.borrow_mut() = Some(Shared::default()));
+    let _forget = Forget;
+    f()
+}
 
 #[derive(Clone, Debug)]
 pub struct Context {
@@ -114,13 +142,27 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
 
 /// Absolute paths ending in `suffix` that the session's transcript mentions, oldest first.
 fn transcript_paths(session: &str, home: &Path, projects_root: &Path, suffix: &str) -> Vec<PathBuf> {
+    let key = (session.to_string(), projects_root.to_path_buf());
+    let all = SHARED.with(|s| {
+        let mut shared = s.borrow_mut();
+        let shared = shared.as_mut()?;
+        Some(shared.transcripts.entry(key).or_insert_with(|| scan_transcripts(session, home, projects_root, None)).clone())
+    });
+    match all {
+        Some(all) => all.into_iter().filter(|p| ends_with(p, suffix)).collect(),
+        None => scan_transcripts(session, home, projects_root, Some(suffix)),
+    }
+}
+
+/// The paths a session's transcripts mention, in order: those ending in `suffix`, or all of them.
+fn scan_transcripts(session: &str, home: &Path, projects_root: &Path, suffix: Option<&str>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for project in subfolders(projects_root) {
         let Ok(file) = fs::File::open(project.join(format!("{session}.jsonl"))) else { continue };
         for raw in BufReader::new(file).split(b'\n').map_while(Result::ok) {
             let line = String::from_utf8_lossy(&raw);
             // A path ending in the suffix holds it: skip the regex for the many lines that cannot match.
-            if !line.contains(suffix) {
+            if suffix.is_some_and(|suffix| !line.contains(suffix)) {
                 continue;
             }
             let line = line.replace("\\n", " ");
@@ -130,7 +172,7 @@ fn transcript_paths(session: &str, home: &Path, projects_root: &Path, suffix: &s
                     Some(rest) => home.join(rest),
                     None => PathBuf::from(p),
                 };
-                if ends_with(&path, suffix) {
+                if suffix.is_none_or(|suffix| ends_with(&path, suffix)) {
                     found.push(path);
                 }
             }
@@ -139,8 +181,22 @@ fn transcript_paths(session: &str, home: &Path, projects_root: &Path, suffix: &s
     found
 }
 
-/// Tracked and untracked files (ignored ones excluded) of the git checkout `cwd` belongs to.
+/// Tracked and untracked files (ignored ones excluded) of the git checkout `cwd` belongs to; asked once while
+/// `shared` runs.
 fn git_files(cwd: &Path) -> Vec<PathBuf> {
+    if let Some(hit) = SHARED.with(|s| s.borrow().as_ref().and_then(|c| c.git.get(cwd).cloned())) {
+        return hit;
+    }
+    let files = list_git_files(cwd);
+    SHARED.with(|s| {
+        if let Some(shared) = s.borrow_mut().as_mut() {
+            shared.git.insert(cwd.to_path_buf(), files.clone());
+        }
+    });
+    files
+}
+
+fn list_git_files(cwd: &Path) -> Vec<PathBuf> {
     let git = |dir: &Path, args: &[&str]| -> Option<Vec<u8>> {
         let mut cmd = Command::new("git");
         cmd.arg("-C").arg(dir).args(args);

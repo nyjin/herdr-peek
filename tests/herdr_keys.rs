@@ -143,3 +143,17 @@ fn written_once_per_config_file() {
     assert_eq!(peek_keys(&other), vec![DEFAULT_KEY.to_string()]);
     std::env::remove_var("XDG_CONFIG_HOME");
 }
+
+#[test]
+fn the_binding_names_the_action_as_herdr_finds_it() {
+    // herdr 0.9.5 finds a keybinding's plugin action by `<plugin id>.<action id>` or by the action id alone
+    let manifest: toml_edit::DocumentMut =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("herdr-plugin.toml")).unwrap().parse().unwrap();
+    let plugin = manifest["id"].as_str().unwrap();
+    let actions = manifest["actions"].as_array_of_tables().unwrap();
+    assert!(actions.iter().any(|a| a["id"].as_str() == Some("open-path")), "the manifest has the action");
+    assert_eq!(ACTION, format!("{plugin}.open-path"));
+    // a key the user bound to the action id alone is the same action
+    let bare = "[[keys.command]]\nkey = \"alt+o\"\ntype = \"plugin_action\"\ncommand = \"open-path\"\n";
+    assert_eq!(peek_keys(bare), vec!["alt+o".to_string()]);
+}

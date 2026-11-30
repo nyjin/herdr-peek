@@ -6,6 +6,7 @@ pub mod herdr_keys;
 pub mod overlay;
 pub mod diagrams;
 pub mod page;
+pub mod pick_screen;
 pub mod renderers;
 pub mod resolve;
 pub mod script;

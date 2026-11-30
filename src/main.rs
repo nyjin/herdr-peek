@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 const USAGE: &str =
     "Usage: peek link | action <name> | viewer [<file>] | watch [--spawn | --ensure] | select <text> | chrome\n       \
-     | settings [--open | --first-run]\n       \
+     | settings [--open | --first-run] | open-path | pick\n       \
      | diagrams [--open | --install <name>... | --remove <name>...] (names: mermaid, graphviz, d2, math)";
 
 fn main() -> ExitCode {
@@ -37,6 +37,9 @@ fn main() -> ExitCode {
         Some("watch") if args.len() == 1 => peek::compose::watch(),
         // Which Chrome the Linux viewer would use, downloading one when there is none.
         Some("chrome") if args.len() == 1 => peek::compose::chrome_command(),
+        // "Open a path on screen": the paths the focused pane shows, one opened or several listed (`pick`).
+        Some("open-path") if args.len() == 1 => peek::cli::pick::run(&pane, &peek::compose::tmp_root()),
+        Some("pick") if args.len() == 1 => peek::cli::pick::screen(),
         // The settings screen at its General section, and the herdr action that opens it in a popup; `--first-run`
         // is the pane peek opens by itself once.
         Some("settings") if args.len() == 1 => settings(Start::General, false),

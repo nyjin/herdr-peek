@@ -18,8 +18,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-/// The command a `[[keys.command]]` entry runs for "Open a path on screen".
-pub const ACTION: &str = "nyjin.peek:open-path";
+/// The command a `[[keys.command]]` entry runs for "Open a path on screen": herdr 0.9.5 finds a keybinding's plugin
+/// action by `<plugin id>.<action id>` (or by the action id alone, `ACTION_ID`, when no other plugin has one so named).
+pub const ACTION: &str = "nyjin.peek.open-path";
+/// The action's id in the manifest.
+pub const ACTION_ID: &str = "open-path";
 /// The key peek binds by default: free in herdr 0.9.5's keymap (`prefix+p`, the first idea, is `previous_tab`).
 pub const DEFAULT_KEY: &str = "prefix+f";
 
@@ -148,13 +151,14 @@ pub fn key_taken(config: &str, key: &str) -> bool {
     used.iter().any(|bound| covers(bound, key))
 }
 
-/// The keys `config` binds to peek's action (`[[keys.command]]` entries whose `command` is `ACTION`), as written.
+/// The keys `config` binds to peek's action (`[[keys.command]]` entries whose `command` is `ACTION` or `ACTION_ID`),
+/// as written.
 pub fn peek_keys(config: &str) -> Vec<String> {
     let Ok(doc) = config.parse::<DocumentMut>() else { return Vec::new() };
     let Some(keys) = doc.get("keys").and_then(Item::as_table_like) else { return Vec::new() };
     commands(keys)
         .into_iter()
-        .filter(|c| c.get("command").and_then(Item::as_str) == Some(ACTION))
+        .filter(|c| c.get("command").and_then(Item::as_str).is_some_and(|cmd| cmd == ACTION || cmd == ACTION_ID))
         .flat_map(|c| keys_of(c.get("key")))
         .collect()
 }

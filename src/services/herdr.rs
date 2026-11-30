@@ -63,6 +63,19 @@ pub fn pane_text(pane: &str) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+/// The text the pane shows with its wrapped lines joined, for "Open a path on screen": `herdr pane read --source
+/// recent-unwrapped` for as many lines as the pane has rows (`pane get`'s `scroll.viewport_rows`, 50 when it does not
+/// say). Checked against herdr 0.9.5: `--source visible` gives the rows as drawn, so a path longer than the pane is
+/// wide comes back in pieces, while `recent-unwrapped` gives it whole; its `--lines` counts unwrapped lines, so the
+/// text may reach a little above the screen. A herdr without that source gets the visible rows.
+pub fn pane_screen_text(pane: &str) -> io::Result<String> {
+    let rows = call(&["pane", "get", pane]).ok().and_then(|r| r["pane"]["scroll"]["viewport_rows"].as_u64()).unwrap_or(50);
+    match run(&["pane", "read", pane, "--source", "recent-unwrapped", "--lines", &rows.to_string()]) {
+        Ok(out) => Ok(String::from_utf8_lossy(&out).into_owned()),
+        Err(_) => pane_text(pane),
+    }
+}
+
 /// The ids of the panes in `herdr pane list`.
 pub fn pane_ids() -> io::Result<Vec<String>> {
     Ok(panes()?.into_iter().map(|p| p.pane_id).collect())
@@ -96,8 +109,9 @@ pub fn open_plugin_pane(entrypoint: &str, placement: &str, width: Option<u16>, h
     run(&args).map(|_| ())
 }
 
-/// The settings screen's popup: wide enough for its General section's longest line, tall enough for both sections.
-const SETTINGS_SIZE: (u16, u16) = (76, 24);
+/// The settings screen's popup: wide enough for its General section's longest line (75 columns) with 3 free on each
+/// side, inside herdr's frame; tall enough for both sections with a blank row above and below.
+const SETTINGS_SIZE: (u16, u16) = (84, 26);
 
 /// The plugin pane `entrypoint` (a settings screen) as a popup over the current tab; an older herdr that knows no
 /// popup gets it as an overlay.
@@ -131,6 +145,14 @@ pub fn config_check() -> io::Result<()> {
 /// `herdr server reload-config`: the running server reads its config again.
 pub fn reload_config() -> io::Result<()> {
     run(&["server", "reload-config"]).map(drop)
+}
+
+/// The "Open a path on screen" pick list of `rows` paths as a popup over the current tab; an older herdr that knows
+/// no popup gets it as an overlay.
+pub fn open_pick(rows: usize) -> io::Result<()> {
+    // a blank row, the title, a blank row, the rows, a blank row, the keys line and a blank row, inside herdr's frame
+    let height = (rows + 8).clamp(10, 30) as u16;
+    open_plugin_pane("pick", "popup", Some(84), Some(height)).or_else(|_| open_plugin_pane("pick", "overlay", None, None))
 }
 
 /// A herdr notification; failures are ignored.

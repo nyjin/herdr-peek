@@ -465,8 +465,8 @@ fn diagrams_open_falls_back_to_overlay() {
     assert_eq!(value(&opens[0], "--entrypoint").as_deref(), Some("diagrams"));
     assert_eq!(value(&opens[0], "--placement").as_deref(), Some("popup"));
     // the settings screen's size: both its sections fit
-    assert_eq!(value(&opens[0], "--width").as_deref(), Some("76"));
-    assert_eq!(value(&opens[0], "--height").as_deref(), Some("24"));
+    assert_eq!(value(&opens[0], "--width").as_deref(), Some("84"));
+    assert_eq!(value(&opens[0], "--height").as_deref(), Some("26"));
     assert_eq!(value(&opens[1], "--placement").as_deref(), Some("overlay"));
     assert_eq!(value(&opens[1], "--width"), None);
     assert!(opens.iter().all(|c| c.contains(&"--focus".to_string())));

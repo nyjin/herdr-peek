@@ -16,6 +16,8 @@ use std::sync::LazyLock;
 pub const MAX_CHARS: usize = 1024;
 /// How many characters may be dropped from the end of a selection.
 pub const MAX_TRIM: usize = 4;
+/// The most paths "Open a path on screen" lists: the newest output's, lowest on screen first.
+pub const PICK_MAX: usize = 20;
 
 static EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.\w{1,10}$").unwrap());
 
@@ -75,4 +77,35 @@ pub fn resolve(text: &str, ctx: &Context) -> Option<(Vec<PathBuf>, Option<u32>)>
         }
     }
     None
+}
+
+/// Whether `c` ends a path-shaped word on screen: whitespace, brackets, quotes and the separators around paths in
+/// tool output (`(src/a.rs:12)`, `"docs/a.md",`, `a | b`).
+fn splits(c: char) -> bool {
+    c.is_whitespace() || "()[]{},;|\"'`".contains(c)
+}
+
+/// "Open a path on screen": the files the words of `screen` (a pane's text, its wrapped lines joined) resolve to for
+/// `ctx`, by the rules a selection follows (`resolve`), each with its `:line`. The lowest on screen (the newest
+/// output) first, right to left within a line; a file at the same line shown twice is listed once, where it is lowest;
+/// at most `PICK_MAX`.
+pub fn paths_on_screen(screen: &str, ctx: &Context) -> Vec<(PathBuf, Option<u32>)> {
+    // git's file list and the transcript are read once for the whole screen
+    resolve::shared(|| {
+        let mut found: Vec<(PathBuf, Option<u32>)> = Vec::new();
+        for line in screen.lines().rev() {
+            for word in line.split(splits).rev().filter(|w| !w.is_empty()) {
+                let Some((paths, at)) = resolve(word, ctx) else { continue };
+                for path in paths {
+                    if !found.iter().any(|(p, l)| *p == path && *l == at) {
+                        found.push((path, at));
+                    }
+                    if found.len() == PICK_MAX {
+                        return found;
+                    }
+                }
+            }
+        }
+        found
+    })
 }

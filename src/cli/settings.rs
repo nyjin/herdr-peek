@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 /// How long a screen that opened by itself ignores keys: keys the user was typing elsewhere tick and apply nothing.
 pub const GUARD: Duration = Duration::from_millis(500);
 
+/// The columns kept free left and right of the screen's text.
+const PAD: usize = 3;
+
 /// What the screen writes when it ends: the cursor shown, the main screen back.
 const LEAVE: &str = "\x1b[?25h\x1b[?1049l";
 
@@ -134,17 +137,23 @@ fn run_apply(tty: &UnixTty, s: &mut Screen, cache: &Path, cdn: &str, apply: Appl
     s.refresh(States::read(cache), errors(cache));
 }
 
-/// The screen, from the top of the terminal: the title, the sections (the cursor's row in reverse) and the keys line.
+/// The screen: the title, the sections (the cursor's row in reverse) and the keys line.
 fn draw(tty: &UnixTty, s: &Screen) {
+    draw_padded(tty, "peek: settings", &s.lines(), s.cursor_line());
+}
+
+/// Lines drawn from the top of the terminal with a blank row above the title and `PAD` columns free on each side,
+/// the line at `cursor` in reverse. Also the pick list's (`cli::pick`).
+pub fn draw_padded(tty: &UnixTty, title: &str, lines: &[String], cursor: usize) {
     let cols = tty.size().cols as usize;
-    let mut out = String::from("\x1b[H\x1b[2J  peek: settings\r\n\r\n");
-    let cursor = s.cursor_line();
-    for (i, line) in s.lines().iter().enumerate() {
-        let line: String = line.chars().take(cols.saturating_sub(3)).collect();
+    let pad = " ".repeat(PAD);
+    let mut out = format!("\x1b[H\x1b[2J\r\n{pad}{title}\r\n\r\n");
+    for (i, line) in lines.iter().enumerate() {
+        let line: String = line.chars().take(cols.saturating_sub(2 * PAD)).collect();
         if i == cursor {
-            out.push_str(&format!("  \x1b[7m{line}\x1b[0m\r\n"));
+            out.push_str(&format!("{pad}\x1b[7m{line}\x1b[0m\r\n"));
         } else {
-            out.push_str(&format!("  {line}\r\n"));
+            out.push_str(&format!("{pad}{line}\r\n"));
         }
     }
     tty.write(&out);
