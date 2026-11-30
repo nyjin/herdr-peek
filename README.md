@@ -230,7 +230,8 @@ that are open redraw their page where you were reading.
 - A format you have not ticked stays code. One line above its first block says how to turn it on.
 - A block with an error shows its code and the renderer's message. The rest of the page draws.
 - Diagram files (`.mmd`, `.dot`, `.d2`) open as the drawing. `toggle rendered/source` shows the text.
-- peek keeps each drawing in a cache, so a page you open again draws without running a renderer.
+- peek keeps each diagram it draws in a cache, so a page you open again shows its diagrams without running their
+  renderer. Math is drawn each time; it takes a few milliseconds.
 - The renderers come from jsDelivr, and only after you tick them. peek checks each file against the sha256 it pins.
   When a peek update pins a new version, the next viewer downloads it in the background.
 - Pages with Graphviz or D2 blocks allow WebAssembly (`'wasm-unsafe-eval'`) so that their renderers can run. Page
