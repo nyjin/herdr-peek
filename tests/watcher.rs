@@ -60,6 +60,36 @@ fn one_watcher_per_server_and_it_leaves_with_the_server() {
 }
 
 #[test]
+fn ensure_starts_a_watcher_when_none_runs() {
+    // `peek watch --ensure` runs on every pane focus (herdr-plugin.toml), since herdr runs `[[startup]]` only when its
+    // server starts: after an install or a watcher that left, it is what starts one
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    // Off: the watcher must not read the clipboard of whoever runs the tests.
+    fs::write(state.join("select"), "off").unwrap();
+    // No server answers there: the watcher, detached and out of this test's reach, leaves on its own.
+    let socket = tmp.path().join("s.sock");
+    let out = common::peek_command()
+        .args(["watch", "--ensure"])
+        .env("PEEK_STATE_DIR", &state)
+        .env("HERDR_SOCKET_PATH", &socket)
+        .env("PEEK_WATCH_CHECK_MS", "200")
+        .env("PEEK_ACCESS", "local")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let log = state.join("watch.log");
+    let started = Instant::now();
+    while !fs::read_to_string(&log).unwrap_or_default().contains("herdr server gone") {
+        assert!(started.elapsed() < Duration::from_secs(5), "no watcher ran: {:?}", fs::read_to_string(&log));
+        thread::sleep(Duration::from_millis(50));
+    }
+    let log = fs::read_to_string(&log).unwrap();
+    assert!(log.contains("started"), "{log}");
+}
+
+#[test]
 fn a_watcher_whose_binary_is_removed_leaves() {
     // An update of the plugin removes the old version's `.release/<version>/` (bin/peek): its watcher, running from
     // there, must leave so that the next peek run starts the new one

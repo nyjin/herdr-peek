@@ -77,6 +77,7 @@ herdr plugin install nyjin/herdr-peek
 
 - **Rust가 없어도 됩니다.** 첫 실행에서 플러그인 버전의 GitHub 릴리스에 있는 내 플랫폼용 바이너리(약 7 MB)를
   `curl`로 내려받고 `.sha256`으로 확인합니다.
+- **다시 시작하지 않아도 됩니다.** 설치한 뒤 처음 pane을 옮기면 선택해서 열기가 시작됩니다.
 - **모든 herdr 세션**에서 쓸 수 있습니다. herdr는 플러그인을 사용자 단위로 등록합니다.
 - **업데이트**는 `herdr plugin update nyjin.peek`입니다.
 - **제거**는 `herdr plugin uninstall nyjin.peek`입니다. peek이 다른 곳에 남기는 것은

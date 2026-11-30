@@ -74,6 +74,7 @@ herdr plugin install nyjin/herdr-peek
 
 - **No Rust needed.** The first run downloads the binary for your platform (about 7 MB) with `curl` from the GitHub
   release of the plugin's version, and checks it against its `.sha256`.
+- **No restart needed.** Select to open starts the first time you switch panes after installing.
 - **Every herdr session** gets the plugin: herdr registers plugins once per user.
 - **Update** with `herdr plugin update nyjin.peek`.
 - **Remove** with `herdr plugin uninstall nyjin.peek`. What peek leaves elsewhere is in

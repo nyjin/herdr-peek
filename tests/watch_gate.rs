@@ -36,6 +36,11 @@ fn main() {
     // a watcher that loses the race to start builds no clipboard (on WSL that is a PowerShell host)
     let socket = dir.path().join("herdr.sock");
     let _held = peek::unix::lock::try_lock(&peek::cli::watch::lock_path(&socket)).unwrap().expect("the lock");
+    // while a watcher holds the lock, the check every pane focus makes (`peek watch --ensure`) starts none
+    peek::cli::watch::ensure_running();
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "watch --spawn\n", "no second start");
+    println!("test ensure_running_starts_none_while_a_watcher_runs ... ok");
+
     let mut built = false;
     let ran = peek::cli::watch::run(
         || {
@@ -68,5 +73,5 @@ fn main() {
     assert!(after.contains("clipboard unavailable: still no display; exiting"), "{after}");
     assert_eq!(after.lines().count(), 1, "then started afresh: {after}");
     println!("test the_last_log_stays_while_the_clipboard_is_built ... ok");
-    println!("\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+    println!("\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
 }

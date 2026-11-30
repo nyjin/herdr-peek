@@ -17,6 +17,12 @@ command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/peek\" viewer"]
 [[startup]]
 command = ["bin/peek", "watch", "--spawn"]
 
+# herdr runs startup hooks only when its server starts, not after `plugin install` or `plugin update`: every pane
+# focus starts the watcher when none runs (one lock check otherwise).
+[[events]]
+on = "pane.focused"
+command = ["bin/peek", "watch", "--ensure"]
+
 [[actions]]
 id = "open-link"
 title = "peek: open the clicked path or link"

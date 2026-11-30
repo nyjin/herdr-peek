@@ -40,6 +40,20 @@ fn actions_round_trip_and_match_the_manifest() {
     assert_eq!(named, Action::COMMANDS.map(Action::as_str));
 }
 
+#[test]
+fn the_watcher_is_ensured_on_pane_focus() {
+    // herdr runs `[[startup]]` only when its server starts, not after `plugin install` or `plugin update`: a hook on
+    // every pane focus starts select to open's watcher when none runs
+    let manifest = include_str!("../herdr-plugin.toml");
+    let events: Vec<Vec<&str>> = manifest
+        .split("[[")
+        .filter_map(|block| block.strip_prefix("events]]"))
+        .map(|block| block.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect())
+        .collect();
+    let ensure = vec![r#"on = "pane.focused""#, r#"command = ["bin/peek", "watch", "--ensure"]"#];
+    assert!(events.contains(&ensure), "{events:?}");
+}
+
 /// herdr-plugin.toml's link handlers, `(id, pattern, action)` in manifest order, read line by line as above.
 fn link_handlers() -> Vec<(String, regex::Regex, String)> {
     let manifest = include_str!("../herdr-plugin.toml");

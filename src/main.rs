@@ -2,12 +2,14 @@
 //! handling only: `compose` puts the platform together.
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: peek link | action <name> | viewer [<file>] | watch [--spawn] | select <text> | chrome";
+const USAGE: &str =
+    "Usage: peek link | action <name> | viewer [<file>] | watch [--spawn | --ensure] | select <text> | chrome";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let pane = std::env::var("HERDR_PANE_ID").unwrap_or_default();
-    // Any run inside herdr makes sure select to open has its watcher, so a fresh `herdr plugin link` needs no restart.
+    // Any run inside herdr makes sure select to open has its watcher, as `watch --ensure` does on every pane focus, so
+    // it needs no herdr restart after an install or once its watcher has left.
     if matches!(args.first().map(String::as_str), Some("link" | "action" | "viewer")) {
         peek::cli::watch::ensure_running();
     }
@@ -22,6 +24,11 @@ fn main() -> ExitCode {
         Some("action") if args.len() == 2 => peek::cli::link::run_action(&args[1], &pane),
         Some("viewer") => peek::compose::viewer(args.get(1).map(std::path::Path::new)),
         Some("watch") if args.get(1).is_some_and(|a| a == "--spawn") => peek::cli::watch::spawn(),
+        // the `pane.focused` hook: one lock check, and a start only when no watcher runs
+        Some("watch") if args.len() == 2 && args[1] == "--ensure" => {
+            peek::cli::watch::ensure_running();
+            Ok(())
+        }
         Some("watch") if args.len() == 1 => peek::compose::watch(),
         // Which Chrome the Linux viewer would use, downloading one when there is none.
         Some("chrome") if args.len() == 1 => peek::compose::chrome_command(),

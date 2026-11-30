@@ -7,8 +7,10 @@
 //!
 //! herdr reads a plugin command's stdout and stderr to the end, so the watcher is started with both on
 //! `/dev/null`, in a process group of its own, by `peek watch --spawn`; that returns at once, from a `[[startup]]`
-//! hook or from any other peek run that finds no watcher (`ensure_running`). It exits when the server's socket
-//! stops answering, or when the peek binary is replaced (the next peek run starts the new one).
+//! hook or from any other peek run that finds no watcher (`ensure_running`). herdr runs startup hooks only when its
+//! server starts, not after an install or an update, so the `pane.focused` hook (`peek watch --ensure`) is that run
+//! too. It exits when the server's socket stops answering, or when the peek binary is replaced (the next pane focus
+//! or peek run starts the new one).
 use crate::base::platform::ClipboardWatcher;
 use crate::services::state;
 use crate::unix::{lock::try_lock, socket};
