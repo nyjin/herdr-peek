@@ -464,8 +464,9 @@ fn diagrams_open_falls_back_to_overlay() {
     let value = |call: &Vec<String>, flag: &str| call.iter().position(|a| a == flag).map(|i| call[i + 1].clone());
     assert_eq!(value(&opens[0], "--entrypoint").as_deref(), Some("diagrams"));
     assert_eq!(value(&opens[0], "--placement").as_deref(), Some("popup"));
-    assert_eq!(value(&opens[0], "--width").as_deref(), Some("64"));
-    assert_eq!(value(&opens[0], "--height").as_deref(), Some("14"));
+    // the settings screen's size: both its sections fit
+    assert_eq!(value(&opens[0], "--width").as_deref(), Some("76"));
+    assert_eq!(value(&opens[0], "--height").as_deref(), Some("24"));
     assert_eq!(value(&opens[1], "--placement").as_deref(), Some("overlay"));
     assert_eq!(value(&opens[1], "--width"), None);
     assert!(opens.iter().all(|c| c.contains(&"--focus".to_string())));

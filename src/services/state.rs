@@ -5,7 +5,8 @@
 //! `ViewState`), `<source>.viewer` (the viewer's pane id) and, while `peek link` checks for a viewer,
 //! `<source>.lock`. `zoom` holds the zoom preference, `select` the select-to-open switch, `watch-*.lock` and
 //! `watch.log` belong to the clipboard watcher (`cli::watch`). `diagrams.json` records the diagrams screen's offer,
-//! and `keys.json` the outcome of writing peek's default key into each herdr config file (`services::herdr_keys`).
+//! `notice.json` that the settings screen was shown, and `keys.json` the outcome of writing peek's default key into
+//! each herdr config file (`services::herdr_keys`).
 use crate::base::fsutil::{private_dir, write_atomic};
 use crate::base::model::ViewState;
 use crate::services::herdr_keys::KeyOutcome;
@@ -133,7 +134,25 @@ pub fn release_diagrams_offer(dir: &Path) {
 
 /// The screen was opened by hand: it needs no offer.
 pub fn mark_diagrams_offered(dir: &Path) {
+    let _ = fs::create_dir_all(dir);
     let _ = write_atomic(&diagrams_record(dir), OFFERED);
+}
+
+/// The record that the settings screen has been shown (`notice.json`, `{"shown": true}`): select to open reads no
+/// clipboard text until it exists, so its notice comes first (`cli::settings::first_run`).
+fn notice_record(dir: &Path) -> PathBuf {
+    dir.join("notice.json")
+}
+
+/// Whether the settings screen was shown in state folder `dir`, by itself or by hand.
+pub fn notice_shown(dir: &Path) -> bool {
+    notice_record(dir).exists()
+}
+
+/// The settings screen has been shown.
+pub fn mark_notice_shown(dir: &Path) {
+    let _ = fs::create_dir_all(dir);
+    let _ = write_atomic(&notice_record(dir), br#"{"shown": true}"#);
 }
 
 /// Whether select to open is on: on unless the `select` file says `off`.

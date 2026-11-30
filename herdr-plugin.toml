@@ -12,11 +12,22 @@ title = "peek"
 placement = "split"
 command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/peek\" viewer"]
 
-# The diagram renderers' screen (src/cli/diagrams.rs). The action opens it as a popup, or as an overlay on a herdr that
-# knows no popup; the pane itself keeps the default placement, so an older herdr still loads this manifest.
+# The settings screen (src/cli/settings.rs): at its General section, at its General section opened by peek itself
+# once (it ignores keys for a moment), and at its Diagrams section. The actions open it as a popup, or as an overlay on
+# a herdr that knows no popup; the panes keep the default placement, so an older herdr still loads this manifest.
+[[panes]]
+id = "settings"
+title = "peek: settings"
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/peek\" settings"]
+
+[[panes]]
+id = "settings-first"
+title = "peek: settings"
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/peek\" settings --first-run"]
+
 [[panes]]
 id = "diagrams"
-title = "peek: diagrams"
+title = "peek: settings"
 command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/peek\" diagrams"]
 
 # Select to open: a watcher reads the clipboard herdr's copy_on_select writes. It starts detached and returns, so the
@@ -35,6 +46,12 @@ id = "open-link"
 title = "peek: open the clicked path or link"
 command = ["bin/peek", "link"]
 
+[[actions]]
+id = "settings"
+title = "peek: settings"
+command = ["bin/peek", "settings", "--open"]
+
+# Kept for bindings users made: the settings screen at its Diagrams section.
 [[actions]]
 id = "diagrams"
 title = "peek: diagrams"

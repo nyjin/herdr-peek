@@ -96,10 +96,25 @@ pub fn open_plugin_pane(entrypoint: &str, placement: &str, width: Option<u16>, h
     run(&args).map(|_| ())
 }
 
-/// The `peek: diagrams` screen as a popup over the current tab; an older herdr that knows no popup gets it as an
-/// overlay.
+/// The settings screen's popup: wide enough for its General section's longest line, tall enough for both sections.
+const SETTINGS_SIZE: (u16, u16) = (76, 24);
+
+/// The plugin pane `entrypoint` (a settings screen) as a popup over the current tab; an older herdr that knows no
+/// popup gets it as an overlay.
+fn open_screen(entrypoint: &str) -> io::Result<()> {
+    let (w, h) = SETTINGS_SIZE;
+    open_plugin_pane(entrypoint, "popup", Some(w), Some(h)).or_else(|_| open_plugin_pane(entrypoint, "overlay", None, None))
+}
+
+/// The `peek: settings` screen at its General section; `first_run`: opened by itself (its pane drops keys for a
+/// moment, `cli::settings::GUARD`).
+pub fn open_settings(first_run: bool) -> io::Result<()> {
+    open_screen(if first_run { "settings-first" } else { "settings" })
+}
+
+/// The settings screen at its Diagrams section (`peek: diagrams`).
 pub fn open_diagrams() -> io::Result<()> {
-    open_plugin_pane("diagrams", "popup", Some(64), Some(14)).or_else(|_| open_plugin_pane("diagrams", "overlay", None, None))
+    open_screen("diagrams")
 }
 
 /// `herdr config check`: herdr's verdict on the config file it reads (the one `herdr_keys::config_path` names).

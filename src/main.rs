@@ -1,9 +1,11 @@
 //! The `peek` command: link handler action, herdr actions, the viewer pane and the select-to-open watcher. Argument
 //! handling only: `compose` puts the platform together.
+use peek::services::settings_screen::Start;
 use std::process::ExitCode;
 
 const USAGE: &str =
     "Usage: peek link | action <name> | viewer [<file>] | watch [--spawn | --ensure] | select <text> | chrome\n       \
+     | settings [--open | --first-run]\n       \
      | diagrams [--open | --install <name>... | --remove <name>...] (names: mermaid, graphviz, d2, math)";
 
 fn main() -> ExitCode {
@@ -33,8 +35,13 @@ fn main() -> ExitCode {
         Some("watch") if args.len() == 1 => peek::compose::watch(),
         // Which Chrome the Linux viewer would use, downloading one when there is none.
         Some("chrome") if args.len() == 1 => peek::compose::chrome_command(),
-        // The diagram renderers' screen, and the herdr action that opens it in a popup.
-        Some("diagrams") if args.len() == 1 => peek::cli::diagrams::screen(),
+        // The settings screen at its General section, and the herdr action that opens it in a popup; `--first-run`
+        // is the pane peek opens by itself once.
+        Some("settings") if args.len() == 1 => settings(Start::General, false),
+        Some("settings") if args.len() == 2 && args[1] == "--first-run" => settings(Start::General, true),
+        Some("settings") if args.len() == 2 && args[1] == "--open" => peek::services::herdr::open_settings(false),
+        // The settings screen at its Diagrams section, and the herdr action that opens it in a popup.
+        Some("diagrams") if args.len() == 1 => settings(Start::Diagrams, false),
         Some("diagrams") if args.len() == 2 && args[1] == "--open" => peek::cli::diagrams::open(),
         // Turn diagram renderers on or off.
         Some("diagrams") if args.len() > 2 && matches!(args[1].as_str(), "--install" | "--remove") => {
@@ -67,4 +74,9 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The settings screen at `start`, select to open shown as this session allows.
+fn settings(start: Start, first_run: bool) -> std::io::Result<()> {
+    peek::cli::settings::screen(start, first_run, peek::compose::watcher_available())
 }
