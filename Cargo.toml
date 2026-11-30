@@ -32,10 +32,16 @@ objc2-core-foundation = "0.3"
 block2 = "0.6"
 dispatch2 = "0.3"
 
-# The X11 and Wayland clipboard (`linux::clipboard`): Wayland's data-control protocol where the compositor has it,
-# else X11 (XWayland included). It speaks both protocols itself, so no `xclip` or `wl-clipboard` is needed.
+# The X11 and Wayland clipboard the viewer copies to (`linux::clipboard`): Wayland's data-control protocol where the
+# compositor has it, else X11 (XWayland included). It speaks both protocols itself, so no `xclip` or `wl-clipboard` is
+# needed. The select-to-open watcher learns of copies from events on the same protocols (`linux::x11_watch`, XFixes;
+# `linux::wayland_watch`, ext- or wlr-data-control), at the versions arboard already brings.
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", features = ["wayland-data-control"] }
+x11rb = { version = "0.13", features = ["xfixes"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [dev-dependencies]
 tempfile = "3"
