@@ -17,6 +17,8 @@ fn a_stopped_host_stops_the_watcher_and_says_why_once() {
     let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("select"), "on").unwrap();
+    // the settings screen was shown: until then the watcher asks the clipboard nothing
+    peek::services::state::mark_notice_shown(&state);
     std::env::set_var("PEEK_STATE_DIR", &state);
     std::env::set_var("HERDR_SOCKET_PATH", dir.path().join("herdr.sock"));
 

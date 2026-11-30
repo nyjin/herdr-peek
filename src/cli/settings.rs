@@ -5,11 +5,12 @@
 //! (`state::mark_notice_shown`) and the diagrams offer's (`state::mark_diagrams_offered`).
 use crate::base::input::{self, Input, Key};
 use crate::base::platform::Tty;
+use crate::services::herdr;
 use crate::services::herdr_keys::{self, KeyOutcome};
 use crate::services::renderers::{self, renderer, Kind, Progress, States};
 use crate::services::settings_screen::{Apply, General, KeyShown, Screen, ScreenKey, Start};
 use crate::services::state;
-use crate::unix::tty::UnixTty;
+use crate::unix::{lock::try_lock, tty::UnixTty};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -36,6 +37,24 @@ fn general(first_run: bool, select_available: bool) -> General {
         select_on: state::select_enabled(),
         key: if keys.is_empty() { KeyShown::NoKey } else { KeyShown::Bound(keys) },
         key_added: added,
+    }
+}
+
+/// The first pane focus after peek is installed or updated (the `pane.focused` hook, `peek watch --ensure`): peek's
+/// default key written once (`herdr_keys::ensure_default`), then the settings screen opened once, by itself, at its
+/// General section. It is recorded as shown only once herdr opened it (as a popup, or an overlay): when herdr refuses
+/// both, nothing is recorded and the next pane focus tries again, so select to open is never left silently off. One
+/// run at a time (`notice.lock`): another run finds it held and leaves the work to it.
+pub fn first_run() {
+    let dir = state::state_dir();
+    let Ok(Some(_lock)) = try_lock(&dir.join("notice.lock")) else { return };
+    herdr_keys::ensure_default(&dir);
+    if state::notice_shown(&dir) {
+        return;
+    }
+    if herdr::open_settings(true).is_ok() {
+        state::mark_notice_shown(&dir);
+        state::mark_diagrams_offered(&dir);
     }
 }
 

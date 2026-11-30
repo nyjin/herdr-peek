@@ -27,8 +27,10 @@ fn main() -> ExitCode {
         Some("action") if args.len() == 2 => peek::cli::link::run_action(&args[1], &pane),
         Some("viewer") => peek::compose::viewer(args.get(1).map(std::path::Path::new)),
         Some("watch") if args.get(1).is_some_and(|a| a == "--spawn") => peek::cli::watch::spawn(),
-        // the `pane.focused` hook: starts a watcher when none runs, or when another installation's runs
+        // the `pane.focused` hook: the first run's key and settings screen, once; then a watcher when none runs, or
+        // when another installation's runs
         Some("watch") if args.len() == 2 && args[1] == "--ensure" => {
+            peek::cli::settings::first_run();
             peek::cli::watch::ensure_running();
             Ok(())
         }

@@ -9,7 +9,8 @@
 #   pane read <id> ... the file $FAKE_SCREENS/<id with : as _>, or nothing
 #   plugin pane open   waits 0.3 s (a real open takes a moment, which widens the window concurrent clicks race in),
 #                      then answers a new pane id and remembers it next to the log
-#                      (refused, exit 1, when $FAKE_REFUSE_POPUP is set and the placement is popup)
+#                      (refused, exit 1, when $FAKE_REFUSE_POPUP is set and the placement is popup, and at any
+#                      placement when $FAKE_REFUSE_OPEN is set)
 #   notification show fails (exit 1, a message on stderr) when $FAKE_NOTIFY_FAILS is set
 #   config check       fails (exit 1, issues on stdout) when $FAKE_CONFIG_CHECK_FAILS is set
 # Anything else (notification show, or peek's PEEK_OPEN pointed here) is only logged.
@@ -57,6 +58,10 @@ case "$1 $2 $3" in
     printf '{"result":{"pane":%s}}\n' "$pane"
     ;;
   "plugin pane open")
+    if [ -n "${FAKE_REFUSE_OPEN:-}" ]; then
+      echo "no client attached" >&2
+      exit 1
+    fi
     if [ -n "${FAKE_REFUSE_POPUP:-}" ] && printf '%s' "$line" | grep -q "popup"; then
       echo "invalid value 'popup' for '--placement'" >&2
       exit 1

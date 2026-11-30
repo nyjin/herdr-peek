@@ -5,8 +5,8 @@
 //! looks at the clipboard's change id every 150 ms and, after a change, hands the text to the select handler it
 //! was given (`cli::link::run_select`). It reads a change's text only after its type names show no "do not record"
 //! marker, and drops it when the clipboard changed or gained a marker meanwhile (`selected_text`). While select to
-//! open is off it asks the clipboard nothing. The text stays in memory: only opened paths and errors reach
-//! `watch.log`.
+//! open is off, and until its notice has been shown (`select_active`), it asks the clipboard nothing. The text stays
+//! in memory: only opened paths and errors reach `watch.log`.
 //!
 //! herdr reads a plugin command's stdout and stderr to the end, so the watcher is started with both on
 //! `/dev/null`, in a process group of its own, by `peek watch --spawn`; that returns at once, from a `[[startup]]`
@@ -96,6 +96,12 @@ pub fn selected_text(poll: &mut Poll, clip: &dyn ClipboardWatcher, enabled: bool
     Ok(Some(text))
 }
 
+/// Whether the watcher may read the clipboard, by state folder `dir`: select to open is on, and its notice (the
+/// settings screen) has been shown (`cli::settings::first_run`). Until then it reads nothing.
+pub fn select_active(dir: &Path) -> bool {
+    state::select_enabled_in(dir) && state::notice_shown(dir)
+}
+
 /// Runs until the herdr server behind `$HERDR_SOCKET_PATH` goes away, handing each selection to `on_select`, which
 /// returns what it opened. The clipboard is built (`build`) only once this watcher holds the server's lock: one that
 /// loses the race to start builds nothing (on WSL, no PowerShell host). Returns at once when another watcher holds
@@ -135,8 +141,9 @@ pub fn run(
         .map_or(CHECK_EVERY, Duration::from_millis);
     // the first look takes the baseline (nothing while select to open is off), so a copy made right after the start
     // counts
+    let dir = state::state_dir();
     let mut poll = Poll::paused();
-    if let Err(why) = selected_text(&mut poll, clip, state::select_enabled()) {
+    if let Err(why) = selected_text(&mut poll, clip, select_active(&dir)) {
         log.unseen(&why);
         return Ok(());
     }
@@ -149,7 +156,7 @@ pub fn run(
             log.line("another peek takes over; exiting");
             return Ok(());
         }
-        let selected = match selected_text(&mut poll, clip, state::select_enabled()) {
+        let selected = match selected_text(&mut poll, clip, select_active(&dir)) {
             Ok(selected) => selected,
             Err(why) => {
                 log.unseen(&why);

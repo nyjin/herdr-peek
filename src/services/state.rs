@@ -157,7 +157,12 @@ pub fn mark_notice_shown(dir: &Path) {
 
 /// Whether select to open is on: on unless the `select` file says `off`.
 pub fn select_enabled() -> bool {
-    fs::read_to_string(state_dir().join("select")).map_or(true, |text| text.trim() != "off")
+    select_enabled_in(&state_dir())
+}
+
+/// Whether select to open is on in state folder `dir`.
+pub fn select_enabled_in(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("select")).map_or(true, |text| text.trim() != "off")
 }
 
 pub fn set_select_enabled(on: bool) -> io::Result<()> {
