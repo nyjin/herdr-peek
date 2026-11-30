@@ -5,7 +5,9 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const VERSION: &str = "1.2.3";
 
@@ -64,12 +66,21 @@ impl Root {
 
     /// `bin/peek` with `args`, on a `uname` of `os` and `arch`.
     fn run(&self, os: &str, arch: &str, args: &[&str]) -> Output {
+        self.command(os, arch, args).output().unwrap()
+    }
+
+    /// `bin/peek` as `run` runs it, to start.
+    fn command(&self, os: &str, arch: &str, args: &[&str]) -> Command {
         let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin_peek");
-        self.run_on(&format!("{}:/usr/bin:/bin", fakes.display()), os, arch, args)
+        self.command_on(&format!("{}:/usr/bin:/bin", fakes.display()), os, arch, args)
     }
 
     /// `run`, with `path` as the whole `PATH`.
     fn run_on(&self, path: &str, os: &str, arch: &str, args: &[&str]) -> Output {
+        self.command_on(path, os, arch, args).output().unwrap()
+    }
+
+    fn command_on(&self, path: &str, os: &str, arch: &str, args: &[&str]) -> Command {
         let mut cmd = Command::new(self.root.join("bin/peek"));
         cmd.env_clear();
         // a user's shell runs under a UTF-8 locale, where macOS's /bin/sh (bash 3.2) takes the bytes of a `…` right
@@ -82,9 +93,8 @@ impl Root {
             .env("FAKE_SERVE", &self.serve)
             .env("FAKE_CALLS", &self.calls)
             .env("FAKE_UNAME_S", os)
-            .env("FAKE_UNAME_M", arch)
-            .output()
-            .unwrap()
+            .env("FAKE_UNAME_M", arch);
+        cmd
     }
 
     fn calls(&self) -> Vec<String> {
@@ -253,3 +263,70 @@ fn a_failed_download_runs_the_kept_older_version() {
     }
 }
 
+
+/// `.release/.fetching`, the lock of the one run that downloads, naming that run's process `pid`.
+fn fetching(r: &Root, pid: u32) {
+    fs::create_dir_all(r.root.join(".release")).unwrap();
+    fs::write(r.root.join(".release/.fetching"), format!("{pid}\n")).unwrap();
+}
+
+#[test]
+fn a_run_waits_for_another_runs_download() {
+    // One run downloads at a time: another waits for that binary rather than fetch a second one, and never replaces
+    // it (a watcher may already run from it, and a replaced binary makes the watcher leave).
+    let r = root();
+    r.serve("peek-linux-x86_64", None);
+    let mut other = Command::new("sleep").arg("30").spawn().unwrap();
+    fetching(&r, other.id());
+    let mut waiting = r.command("Linux", "x86_64", &["link"]);
+    let mut waiting = waiting.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // kept open until the run ends, so that a later line to stderr does not meet a closed pipe
+    let mut err = BufReader::new(waiting.stderr.take().unwrap());
+    let mut said = String::new();
+    err.read_line(&mut said).unwrap();
+    assert!(said.contains("waiting for another run's download"), "{said}");
+    // the other run keeps its binary and lets go
+    program(&r.kept(), "kept peek");
+    fs::remove_file(r.root.join(".release/.fetching")).unwrap();
+    let out = waiting.wait_with_output().unwrap();
+    drop(err);
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), "kept peek link\n");
+    assert!(r.calls().is_empty(), "no second download: {:?}", r.calls());
+}
+
+#[test]
+fn a_pane_focus_leaves_while_another_run_downloads() {
+    // The hook on every pane focus does not wait for a download: the run downloading, or the next pane focus, starts
+    // the watcher.
+    let r = root();
+    r.serve("peek-linux-x86_64", None);
+    let mut other = Command::new("sleep").arg("30").spawn().unwrap();
+    fetching(&r, other.id());
+    let started = Instant::now();
+    let out = r.run("Linux", "x86_64", &["watch", "--ensure"]);
+    let took = started.elapsed();
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty(), "nothing ran: {}", stdout(&out));
+    assert!(r.calls().is_empty(), "nothing fetched: {:?}", r.calls());
+    // well under the 30 s the other run holds the lock (a first run of a new script can take a second on macOS)
+    assert!(took < Duration::from_secs(10), "waited {took:?}");
+}
+
+#[test]
+fn a_lock_left_by_a_killed_run_is_taken_over() {
+    let r = root();
+    r.serve("peek-linux-x86_64", None);
+    let mut gone = Command::new("true").spawn().unwrap();
+    gone.wait().unwrap();
+    fetching(&r, gone.id());
+    let out = r.run("Linux", "x86_64", &["link"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "release peek link\n");
+    let left: Vec<_> = fs::read_dir(r.root.join(".release")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, [VERSION], "the lock goes with the download");
+}

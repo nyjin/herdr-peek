@@ -25,12 +25,55 @@ esac
 command -v "${sum%% *}" >/dev/null || fail "no ${sum%% *} to check the download"
 
 url="https://github.com/nyjin/herdr-peek/releases/download/v$version/peek-$platform"
-# braces: under a UTF-8 locale macOS's /bin/sh takes the bytes of `…` after a bare `$platform` as part of the name
-echo "peek: downloading peek ${version} for ${platform}…" >&2
-# a folder of this run's own, so two runs fetching at once never mix their files; only a checked binary is kept
+# a folder of this run's own, where only a checked binary is kept
 part="$dir/.release/.part-$$"
 mkdir -p "$part" || fail "cannot make $part"
-trap 'rm -rf "$part"; exit 1' INT TERM HUP
+# One run downloads at a time: the one whose `ln` made .release/.fetching, a link to a file with its process number.
+# The others wait for its binary, never replacing it: a watcher may run from it, and leaves when it is replaced.
+lock="$dir/.release/.fetching"
+held=""
+let_go() {
+  rm -rf "$part"
+  [ -z "$held" ] || rm -f "$lock"
+}
+trap 'let_go; exit 1' INT TERM HUP
+echo "$$" >"$part/pid"
+waits=0
+while :; do
+  if ln "$part/pid" "$lock" 2>/dev/null; then
+    held=1
+    break
+  fi
+  holder=$(cat "$lock" 2>/dev/null)
+  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+    # left by a run that was killed; removed only while it still names that run
+    [ "$(cat "$lock" 2>/dev/null)" = "$holder" ] && rm -f "$lock"
+    continue
+  fi
+  # the hook on every pane focus does not wait: the run downloading, or the next pane focus, starts the watcher
+  if [ "$*" = "watch --ensure" ]; then
+    let_go
+    exit 0
+  fi
+  # braces: under a UTF-8 locale macOS's /bin/sh takes the bytes of `…` after a bare `$version` as part of the name
+  [ "$waits" -gt 0 ] || echo "peek: waiting for another run's download of peek ${version}…" >&2
+  # ten minutes, then on without the lock rather than wait for ever on a process number that came back
+  [ "$waits" -lt 600 ] || break
+  waits=$((waits + 1))
+  sleep 1
+  if [ -x "$kept" ]; then
+    let_go
+    trap - INT TERM HUP
+    exec "$kept" "$@"
+  fi
+done
+# kept by a run that held the lock before this one
+if [ -x "$kept" ]; then
+  let_go
+  trap - INT TERM HUP
+  exec "$kept" "$@"
+fi
+echo "peek: downloading peek ${version} for ${platform}…" >&2
 why=""
 # a network that drops packets fails within 10 s to connect, rather than hanging every run after an update
 if ! curl -fsSL --connect-timeout 10 -o "$part/peek" "$url" ||
@@ -42,7 +85,7 @@ else
   [ -n "$want" ] && [ "$want" = "$got" ] || why="the download's SHA-256 does not match peek-$platform.sha256"
 fi
 if [ -n "$why" ]; then
-  rm -rf "$part"
+  let_go
   # a version kept before (checked when it was fetched) runs meanwhile: a release's Linux binaries arrive minutes
   # after it; it stays until the new one is fetched
   for old in "$dir/.release"/*/peek; do
@@ -55,7 +98,7 @@ if [ -n "$why" ]; then
   fail "$why"
 fi
 chmod +x "$part/peek" && mkdir -p "$dir/.release/$version" && mv "$part/peek" "$kept"
-rm -rf "$part"
+let_go
 [ -x "$kept" ] || fail "cannot keep the download in $dir/.release/$version"
 # only the version run is kept: an older version's watcher sees its binary gone and leaves (src/cli/watch.rs), and the
 # next peek run starts this one's; another run's download in progress (.part-<pid>) is not a version and stays
