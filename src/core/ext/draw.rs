@@ -74,6 +74,11 @@ impl Viewer {
         } else {
             fx.push(Effect::After(40, Timer::Prefetch));
         }
+        // the page is on screen: a page that tells how to turn a renderer on offers the screen, once
+        if !plan.place.is_empty() && std::mem::take(&mut self.doc.offer_pending) {
+            self.doc.offered = true;
+            fx.push(Effect::OfferDiagrams);
+        }
         fx
     }
 

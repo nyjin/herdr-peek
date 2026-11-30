@@ -44,3 +44,22 @@ fn close_without_changes_applies_nothing() {
     assert_eq!(s.key(ScreenKey::Close), None);
     assert!(s.closed());
 }
+
+#[test]
+fn the_offer_is_made_once() {
+    use peek::services::state::{claim_diagrams_offer, mark_diagrams_offered, release_diagrams_offer};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    assert!(claim_diagrams_offer(&state), "the first viewer to ask gets it");
+    // kept as JSON beside peek's other state, so it lasts across viewers, restarts and updates
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(state.join("diagrams.json")).unwrap()).unwrap();
+    assert_eq!(record["offered"], true);
+    assert!(!claim_diagrams_offer(&state), "never again");
+    // a popup that could not open gives the claim back
+    release_diagrams_offer(&state);
+    assert!(claim_diagrams_offer(&state));
+    // someone who opened the screen themselves is never offered it
+    let other = dir.path().join("other");
+    mark_diagrams_offered(&other);
+    assert!(!claim_diagrams_offer(&other));
+}

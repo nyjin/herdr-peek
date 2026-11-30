@@ -215,7 +215,9 @@ command = "nyjin.peek:toggle-view"
 ## 다이어그램과 수식
 
 peek은 Mermaid, Graphviz, D2 다이어그램과 수식을 페이지 안에 그립니다. 형식마다 렌더러가 있고, peek은
-렌더러를 켤 때만 내려받습니다. herdr 액션 `peek: diagrams`를 실행하면 목록이 열립니다.
+렌더러를 켤 때만 내려받습니다. herdr 액션 `peek: diagrams`를 실행하면 목록이 열립니다. 켜지 않은 형식이 있는
+페이지를 처음 보여 줄 때는 페이지가 화면에 나온 직후 peek이 이 목록을 한 번 열어 주고, 그 뒤로는 다시 열지
+않습니다.
 
 | 형식 | 쓰는 법 | 내려받는 크기 |
 |---|---|---|
@@ -306,7 +308,8 @@ peek은 웹 주소를 `wslview`로, 없으면 `explorer.exe`로 엽니다. 그�
   screenshots/<time>-<document>.png       스크린샷
   browser/, pages/                        브라우저에 넘긴 페이지와 뷰어가 불러온 페이지
   viewer.log                              마지막 뷰어 실행의 시간 기록과 오류
-~/.local/state/peek/                      뷰어마다 보여 주는 파일, 확대 비율, 선택해서 열기 설정, watch.log
+~/.local/state/peek/                      뷰어마다 보여 주는 파일, 확대 비율, 선택해서 열기 설정, watch.log,
+                                          diagrams.json(다이어그램 목록을 한 번 열었는지)
 ~/.cache/peek/chrome/                     Linux: peek 전용 chrome-headless-shell
 ~/.cache/peek/renderers/                  선택한 다이어그램 렌더러, 그리고 그린 그림의 캐시 svg/(최대 64 MB)
 <플러그인 폴더>/.release/<버전>/peek        내려받은 바이너리

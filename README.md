@@ -215,7 +215,8 @@ command = "nyjin.peek:toggle-view"
 ## Diagrams and math
 
 peek draws Mermaid, Graphviz and D2 diagrams and math in the page. Each format has a renderer that peek downloads
-only when you turn it on. Run the herdr action `peek: diagrams` to open the list:
+only when you turn it on. Run the herdr action `peek: diagrams` to open the list. The first time a page shows a
+format you have not turned on, peek opens it for you once the page is on screen, and never again:
 
 | Format | Written as | Download |
 |---|---|---|
@@ -309,7 +310,8 @@ in a WSL shell opens a Windows folder window.
   screenshots/<time>-<document>.png       screenshots
   browser/, pages/                        the pages handed to the browser and loaded by the viewer
   viewer.log                              timings and errors of the last viewer run
-~/.local/state/peek/                      what each viewer shows, the zoom, the select-to-open switch, watch.log
+~/.local/state/peek/                      what each viewer shows, the zoom, the select-to-open switch, watch.log,
+                                          diagrams.json (whether the diagrams list was opened once)
 ~/.cache/peek/chrome/                     Linux: peek's own chrome-headless-shell
 ~/.cache/peek/renderers/                  the diagram renderers you ticked, and svg/, the drawings cache (64 MB at most)
 <plugin folder>/.release/<version>/peek   the downloaded binary

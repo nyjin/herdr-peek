@@ -55,6 +55,8 @@ pub struct Built {
     pub states: States,
     /// The drawings cache keys of the page's containers: only drawings of these are cached.
     pub keys: Vec<String>,
+    /// The page tells how to turn a renderer on (a format not ticked): the viewer may offer the screen.
+    pub offer: bool,
 }
 
 /// Every page of peek's own template carries this policy. HTML files keep their own page and do without it: it
@@ -153,6 +155,7 @@ struct Diagrams<'a> {
     uses: [bool; 4],
     hinted: [bool; 4],
     keys: Vec<String>,
+    offer: bool,
 }
 
 impl<'a> Diagrams<'a> {
@@ -171,6 +174,7 @@ impl<'a> Diagrams<'a> {
             uses: [false; 4],
             hinted: [false; 4],
             keys: Vec::new(),
+            offer: false,
         }
     }
 
@@ -180,7 +184,8 @@ impl<'a> Diagrams<'a> {
 
     fn built(self, html: String) -> Built {
         let pick = |set: [bool; 4]| Kind::ALL.into_iter().filter(|k| set[*k as usize]).collect::<Vec<_>>();
-        Built { html, draws: pick(self.draws), uses: pick(self.uses), states: self.states, keys: self.keys }
+        let (draws, uses) = (pick(self.draws), pick(self.uses));
+        Built { html, draws, uses, states: self.states, keys: self.keys, offer: self.offer }
     }
 
     /// The policy's addition: WebAssembly only where a WebAssembly renderer will run.
@@ -206,6 +211,7 @@ impl<'a> Diagrams<'a> {
         if std::mem::replace(&mut self.hinted[i], true) {
             return String::new();
         }
+        self.offer |= self.state(kind) == State::Off;
         format!("<{tag} class=\"peek-hint\">{}</{tag}>\n", esc(&text))
     }
 

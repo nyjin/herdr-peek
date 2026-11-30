@@ -144,7 +144,7 @@ impl Viewer {
             Ok(b) => {
                 let dark = self.theme.theme.dark;
                 self.doc.diagrams =
-                    PageDiagrams { draws: b.draws, uses: b.uses, states: Some(b.states), keys: b.keys, dark };
+                    PageDiagrams { draws: b.draws, uses: b.uses, states: Some(b.states), keys: b.keys, dark, offer: b.offer };
                 self.load_page(b.html, now_ms)
             }
             Err(e) => self.message(&[format!("Cannot show {}: {e}", path.display())]),
@@ -208,6 +208,7 @@ impl Viewer {
     fn page_ready(&mut self, marker: u64, doc_h: f64, top_hint: f64, now_ms: f64) -> Vec<Effect> {
         self.vp.doc_h = doc_h;
         self.doc.loaded = true;
+        self.doc.offer_pending = self.doc.diagrams.offer && !self.doc.offered;
         self.doc.loaded_at = now_ms;
         // the new page's layout: no tile captured while it loaded is its
         self.tiles.invalidate();

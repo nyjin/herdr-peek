@@ -16,6 +16,8 @@ pub struct PageDiagrams {
     pub keys: Vec<String>,
     /// The theme it was built for, dark or light: the keys' and the drawings' theme.
     pub dark: bool,
+    /// It tells how to turn a renderer on: the `peek: diagrams` screen is offered once it shows.
+    pub offer: bool,
 }
 
 /// Where the latest load's drawing is.
@@ -56,6 +58,10 @@ pub struct Document {
     pub diagrams: PageDiagrams,
     /// The latest load's drawing.
     pub drawing: Drawing,
+    /// The latest page is shown and asks for the screen's offer: the first draw that places its tiles makes it.
+    pub offer_pending: bool,
+    /// The screen was offered by this viewer: never again.
+    pub offered: bool,
 }
 
 impl Document {
@@ -74,12 +80,15 @@ impl Document {
             base,
             diagrams: PageDiagrams::default(),
             drawing: Drawing::Idle,
+            offer_pending: false,
+            offered: false,
         }
     }
 
     /// A new page load: the marker moves on, and the new one is returned for the load's reply to carry.
     pub fn begin_load(&mut self) -> u64 {
         self.drawing = Drawing::Idle;
+        self.offer_pending = false;
         self.marker += 1;
         self.marker
     }

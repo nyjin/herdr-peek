@@ -4,7 +4,7 @@
 use crate::base::input::{self, Input, Key};
 use crate::base::platform::Tty;
 use crate::services::diagram_screen::{Apply, Screen, ScreenKey};
-use crate::services::herdr;
+use crate::services::{herdr, state};
 use crate::services::renderers::{self, renderer, Kind, Progress, States};
 use crate::unix::tty::UnixTty;
 use std::io;
@@ -61,8 +61,7 @@ pub fn install_drawn(cache: &Path, kind: Kind, cdn: &str) -> io::Result<()> {
 /// `peek diagrams --open`, the herdr action: the screen in a popup over the current tab; an older herdr that knows no
 /// popup gets it as an overlay.
 pub fn open() -> io::Result<()> {
-    herdr::open_plugin_pane("diagrams", "popup", Some(64), Some(14))
-        .or_else(|_| herdr::open_plugin_pane("diagrams", "overlay", None, None))
+    herdr::open_diagrams()
 }
 
 /// What the screen writes when it ends: the cursor shown, the main screen back.
@@ -77,6 +76,8 @@ fn errors(cache: &Path) -> [Option<String>; 4] {
 pub fn screen() -> io::Result<()> {
     let cache = renderers::cache_from_env();
     let cdn = renderers::cdn();
+    // whoever has seen the screen needs no viewer to offer it
+    state::mark_diagrams_offered(&state::state_dir());
     let tty = UnixTty::new(LEAVE);
     let _raw = tty.raw();
     tty.write("\x1b[?1049h\x1b[?25l");

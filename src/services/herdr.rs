@@ -96,6 +96,12 @@ pub fn open_plugin_pane(entrypoint: &str, placement: &str, width: Option<u16>, h
     run(&args).map(|_| ())
 }
 
+/// The `peek: diagrams` screen as a popup over the current tab; an older herdr that knows no popup gets it as an
+/// overlay.
+pub fn open_diagrams() -> io::Result<()> {
+    open_plugin_pane("diagrams", "popup", Some(64), Some(14)).or_else(|_| open_plugin_pane("diagrams", "overlay", None, None))
+}
+
 /// A herdr notification; failures are ignored.
 pub fn notify(body: &str) {
     let _ = try_notify(body);

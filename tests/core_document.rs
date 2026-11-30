@@ -1320,3 +1320,47 @@ fn the_time_limit_holds_when_the_page_answers_nothing() {
     w.replied(Reply::Ready { marker: m }, Some("[true,5000,0]".into()), 11.0);
     assert_eq!(quiet(w.timer(Timer::DiagramsLimit { marker: m }, 6_000.0)), vec![]);
 }
+
+/// Whether `fx` asks for the `peek: diagrams` screen, and after the page was drawn.
+fn offers_after_the_draw(fx: &[Effect]) -> bool {
+    let offer = fx.iter().position(|x| *x == Effect::OfferDiagrams);
+    let drawn = fx.iter().position(|x| matches!(x, Effect::Write(s) if s.contains("\x1b_Ga=p")));
+    matches!((offer, drawn), (Some(o), Some(d)) if o > d)
+}
+
+#[test]
+fn an_unticked_format_offers_the_screen_once_the_page_shows() {
+    let e = env();
+    let cache = Temp::new();
+    std::fs::write(&e.doc, "# Doc\n\n```mermaid\ngraph TD; A-->B\n```\n").unwrap();
+    let mut v = viewer(&e);
+    v.renderers = Some(cache.root.clone());
+    let fx = load(&mut v, item_at(&e.doc), None);
+    // the page goes on screen first: nothing is asked while its first tile is captured
+    assert!(!fx.contains(&Effect::OfferDiagrams), "{fx:?}");
+    let fx = finish_capture(&mut v, &fx, 4.0);
+    assert!(offers_after_the_draw(&fx), "{fx:?}");
+    // once per viewer: the next page with an unticked format asks nothing
+    let fx = load(&mut v, item_at(&e.doc), None);
+    let fx = finish_capture(&mut v, &fx, 6.0);
+    assert!(!fx.contains(&Effect::OfferDiagrams), "{fx:?}");
+}
+
+#[test]
+fn ticked_formats_and_inline_math_offer_nothing() {
+    let e = env();
+    let cache = with_mermaid(&e);
+    // Mermaid ready; Graphviz ticked but not ready (updating); inline math alone shows no hint
+    std::fs::create_dir_all(cache.root.join("graphviz/0.0.1")).unwrap();
+    std::fs::write(&e.doc, "# Doc\n\n```mermaid\ngraph TD; A-->B\n```\n\n```dot\ndigraph { a -> b }\n```\n\nSo $x^2$.\n")
+        .unwrap();
+    let mut v = viewer(&e);
+    v.renderers = Some(cache.root.clone());
+    load(&mut v, item_at(&e.doc), None);
+    progress_answered(&mut v, "[0,0]", 10.0);
+    let fx = v.replied(Reply::Ready { marker: v.doc.marker }, Some("[true,4000,0]".into()), 11.0);
+    assert!(v.doc.loaded);
+    let fx = finish_capture(&mut v, &fx, 12.0);
+    assert!(fx.iter().any(|x| matches!(x, Effect::Write(s) if s.contains("\x1b_Ga=p"))), "the page was drawn: {fx:?}");
+    assert!(!fx.contains(&Effect::OfferDiagrams), "{fx:?}");
+}

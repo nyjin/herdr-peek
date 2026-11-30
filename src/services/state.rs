@@ -100,6 +100,39 @@ pub fn set_zoom(percent: u32) -> io::Result<()> {
     write_atomic(&state_dir().join("zoom"), percent.clamp(ZOOM_MIN, ZOOM_MAX).to_string().as_bytes())
 }
 
+/// The record that the `peek: diagrams` screen was offered, or opened by hand (`diagrams.json`, `{"offered": true}`):
+/// it is offered once per user, so it lives with peek's other state and outlasts viewers, restarts and updates.
+fn diagrams_record(dir: &Path) -> PathBuf {
+    dir.join("diagrams.json")
+}
+
+const OFFERED: &[u8] = br#"{"offered": true}"#;
+
+/// Claim the one offer of the `peek: diagrams` screen in state folder `dir`: true for the first caller ever, false
+/// after (another viewer's offer, or the screen opened by hand). The record is created at once, so two viewers never
+/// both offer it.
+pub fn claim_diagrams_offer(dir: &Path) -> bool {
+    use std::io::Write;
+    let _ = fs::create_dir_all(dir);
+    match fs::OpenOptions::new().write(true).create_new(true).open(diagrams_record(dir)) {
+        Ok(mut f) => {
+            let _ = f.write_all(OFFERED);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Give a claimed offer back: the screen could not be opened.
+pub fn release_diagrams_offer(dir: &Path) {
+    let _ = fs::remove_file(diagrams_record(dir));
+}
+
+/// The screen was opened by hand: it needs no offer.
+pub fn mark_diagrams_offered(dir: &Path) {
+    let _ = write_atomic(&diagrams_record(dir), OFFERED);
+}
+
 /// Whether select to open is on: on unless the `select` file says `off`.
 pub fn select_enabled() -> bool {
     fs::read_to_string(state_dir().join("select")).map_or(true, |text| text.trim() != "off")

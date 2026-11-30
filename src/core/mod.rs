@@ -177,6 +177,9 @@ pub enum Effect {
     Open(String),
     /// Say this in a herdr notification.
     Notify(String),
+    /// Offer the `peek: diagrams` screen (a herdr popup), unless it was offered or opened before; off the main
+    /// thread.
+    OfferDiagrams,
     /// Read the terminal's code fonts off the main thread, for colour query `id`; they come back as
     /// `Event::FontsRead`.
     ReadFonts(u64),

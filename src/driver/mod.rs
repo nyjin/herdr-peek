@@ -170,6 +170,15 @@ pub fn execute(p: &Platform, effects: Vec<Effect>, post: impl Fn(Event) + Clone 
                 });
             }
             Effect::Notify(body) => herdr::notify(&body),
+            Effect::OfferDiagrams => {
+                std::thread::spawn(|| {
+                    let dir = state::state_dir();
+                    if state::claim_diagrams_offer(&dir) && herdr::open_diagrams().is_err() {
+                        // no herdr to open it in (a viewer outside herdr): the offer waits for one that can
+                        state::release_diagrams_offer(&dir);
+                    }
+                });
+            }
             Effect::ReadFonts(id) => read_fonts(p, id, post.clone()),
             Effect::Measure(m) => {
                 let reading =
