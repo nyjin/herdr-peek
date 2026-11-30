@@ -67,6 +67,8 @@ pub struct Viewer {
     /// The screens' scales and the terminal's font size: what chooses `dpr` at the first real measurement
     /// (`Viewport::follow_cells_in`). The scales are set at start.
     pub density: Density,
+    /// The diagram renderers' cache (`services::renderers`), set by the driver; `None` draws no diagram.
+    pub renderers: Option<PathBuf>,
 }
 
 impl Viewer {
@@ -86,6 +88,7 @@ impl Viewer {
             choices: choices::Choices::default(),
             raster: None,
             density: Density::default(),
+            renderers: None,
         }
     }
 
@@ -310,6 +313,12 @@ pub enum Reply {
     Nudge,
     /// The ready poll's answer for load `marker`.
     Ready { marker: u64 },
+    /// A step of load `marker`'s drawing (the shim, a library, the run, the give-up): answers `'ok'` when it ran.
+    Drawing { marker: u64 },
+    /// The drawing's progress poll for load `marker`: `[left, failed]`.
+    Diagrams { marker: u64 },
+    /// The drawings made on load `marker`, for the drawings cache: `[[key, html], …]`.
+    Drawn { marker: u64 },
     /// The late-image watch's answer for load `marker`, at try `tries`; `had_pending` once an image was seen loading.
     Images { marker: u64, tries: u32, had_pending: bool },
     /// A tile capture's scroll probe, under lock hold `hold`: tile `tile` of layout `generation`, whose top is
@@ -348,6 +357,8 @@ pub enum Timer {
     Watchdog(Reply),
     /// Poll load `marker`'s page again.
     Ready { marker: u64 },
+    /// Poll load `marker`'s drawing again.
+    Diagrams { marker: u64 },
     /// Ask about load `marker`'s late images again.
     Images { marker: u64, tries: u32, had_pending: bool },
     /// An open's wait for the cell size: measure again.

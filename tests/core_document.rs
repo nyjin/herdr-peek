@@ -13,7 +13,8 @@ use peek::base::platform::{CopyError, LocalTime, Payload, Sink};
 use peek::core::ext::jobs::NUDGE_JS;
 use peek::core::lock::{Lock, RelayoutReq};
 use peek::core::{AfterTile, Effect, Event, Fallback, Measure, OpenAsk, Reading, Relayout, Reply, Timer, Viewer};
-use peek::services::{page, script};
+use peek::services::renderers::{self, renderer, Kind};
+use peek::services::{diagrams, page, script};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -1108,4 +1109,143 @@ fn a_first_2x_looking_measure_then_the_real_one_lands_on_1x() {
     assert_eq!(v.vp.dpr, 2.0);
     v.measured(Measure::Resize, reading(small), 2.0);
     assert_eq!(v.vp.dpr, 1.0);
+}
+
+// Diagrams (spec "Load"): a page whose build reports renderers to run has them drawn between `readyState` complete
+// and the height read. Each test gives the viewer a renderer cache of its own with Mermaid ready (stand-in files).
+
+/// A renderer cache with Mermaid ready, and `doc.md` holding a Mermaid block.
+fn with_mermaid(e: &Env) -> Temp {
+    let cache = Temp::new();
+    let r = renderer(Kind::Mermaid);
+    for f in r.files {
+        common::write_file(&cache.root.join("mermaid").join(r.version), f.local, "/* stand-in */");
+    }
+    std::fs::write(&e.doc, "# Doc\n\n```mermaid\ngraph TD; A-->B\n```\n").unwrap();
+    cache
+}
+
+/// The scripts among `fx`, in order.
+fn scripts(fx: &[Effect]) -> Vec<String> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Eval(js, _) => Some(js.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Answer the drawing's progress poll with `answer` at `now`, and the effects.
+fn progress_answered(v: &mut Viewer, answer: &str, now: f64) -> Vec<Effect> {
+    v.replied(Reply::Diagrams { marker: v.doc.marker }, Some(answer.into()), now)
+}
+
+#[test]
+fn a_page_without_draws_loads_as_before() {
+    let e = env();
+    let cache = with_mermaid(&e);
+    std::fs::write(&e.doc, "# Doc\n\nno diagrams\n").unwrap();
+    let mut v = viewer(&e);
+    v.renderers = Some(cache.root.clone());
+    let fx = load(&mut v, item_at(&e.doc), None);
+    assert!(v.doc.loaded);
+    assert!(!scripts(&fx).iter().any(|js| js == diagrams::shim()), "{fx:?}");
+    assert!(logged(&fx, "loaded").is_some());
+}
+
+#[test]
+fn draws_are_evaluated_before_the_height_is_read() {
+    let e = env();
+    let cache = with_mermaid(&e);
+    let mut v = viewer(&e);
+    v.renderers = Some(cache.root.clone());
+    let fx = load(&mut v, item_at(&e.doc), None);
+    assert!(!v.doc.loaded, "the height waits for the drawings");
+    assert!(logged(&fx, "loaded").is_none());
+    assert!(!fx.iter().any(|x| matches!(x, Effect::Snapshot { .. })), "{fx:?}");
+    let lib = diagrams::library(&cache.root, Kind::Mermaid).unwrap().to_string();
+    let run = diagrams::run(&[Kind::Mermaid], v.theme.theme.dark);
+    assert_eq!(scripts(&fx), [diagrams::shim().to_string(), lib, run, diagrams::progress()]);
+}
+
+#[test]
+fn the_height_waits_for_every_container() {
+    let e = env();
+    let cache = with_mermaid(&e);
+    let mut v = viewer(&e);
+    v.renderers = Some(cache.root.clone());
+    load(&mut v, item_at(&e.doc), None);
+    let marker = v.doc.marker;
+    let fx = progress_answered(&mut v, "[2,0]", 10.0);
+    assert_eq!(fx, vec![Effect::After(3, Timer::Diagrams { marker })]);
+    let fx = v.timer(Timer::Diagrams { marker }, 13.0);
+    assert_eq!(fx, vec![Effect::Eval(diagrams::progress(), Reply::Diagrams { marker })]);
+    assert!(!v.doc.loaded);
+    // every container drawn: the height is read again, and that answer shows the page
+    let fx = quiet(progress_answered(&mut v, "[0,0]", 20.0));
+    assert_eq!(fx, vec![Effect::Eval(script::ready(marker), Reply::Ready { marker })]);
+    let fx = v.replied(Reply::Ready { marker }, Some("[true,5000,0]".into()), 21.0);
+    assert!(v.doc.loaded);
+    assert_eq!(v.vp.doc_h, 5000.0);
+    // what was drawn on this load goes to the drawings cache
+    assert!(fx.contains(&Effect::Eval(diagrams::drawn(), Reply::Drawn { marker })), "{fx:?}");
+    // a progress answer about an older load is stale
+    assert_eq!(v.replied(Reply::Diagrams { marker: marker - 1 }, Some("[0,0]".into()), 22.0), vec![]);
+}
+
+#[test]
+fn the_time_limit_gives_up_and_shows_the_page() {
+    let e = env();
+    let cache = with_mermaid(&e);
+    let mut v = viewer(&e);
+    v.renderers = Some(cache.root.clone());
+    load(&mut v, item_at(&e.doc), None);
+    let marker = v.doc.marker;
+    assert_eq!(progress_answered(&mut v, "[1,0]", 4_000.0), vec![Effect::After(3, Timer::Diagrams { marker })]);
+    let fx = quiet(progress_answered(&mut v, "[1,0]", 5_010.0));
+    assert_eq!(fx, vec![
+        Effect::Eval(diagrams::give_up(), Reply::Drawing { marker }),
+        Effect::Eval(script::ready(marker), Reply::Ready { marker }),
+    ]);
+    v.replied(Reply::Ready { marker }, Some("[true,4100,0]".into()), 5_020.0);
+    assert!(v.doc.loaded);
+    assert_eq!(v.vp.doc_h, 4100.0);
+}
+
+#[test]
+fn drawn_svgs_go_to_the_cache() {
+    let e = env();
+    let cache = with_mermaid(&e);
+    let mut v = viewer(&e);
+    v.renderers = Some(cache.root.clone());
+    load(&mut v, item_at(&e.doc), None);
+    let marker = v.doc.marker;
+    let key = renderers::svg_key(Kind::Mermaid, renderer(Kind::Mermaid).version, v.theme.theme.dark, "graph TD; A-->B\n");
+    // a container the document's own HTML made up names a key the page build never issued: it is not kept
+    let forged = "0".repeat(64);
+    let answer = serde_json::json!([[key, "<svg/>"], [forged, "<svg id=\"x\"/>"]]).to_string();
+    v.replied(Reply::Drawn { marker }, Some(answer), 30.0);
+    assert_eq!(std::fs::read_to_string(cache.root.join("svg").join(format!("{key}.svg"))).unwrap(), "<svg/>");
+    assert!(!cache.root.join("svg").join(format!("{forged}.svg")).exists());
+}
+
+#[test]
+fn a_reload_keeps_the_place_with_diagrams() {
+    let e = env();
+    let cache = with_mermaid(&e);
+    let mut v = shown(&e);
+    v.renderers = Some(cache.root.clone());
+    v.vp.view_top = 7;
+    let fx = v.file_changed(&e.doc);
+    let [Effect::Measure(m)] = fx.as_slice() else { panic!("{fx:?}") };
+    let fx = v.measured(m.clone(), reading(G), 1.0);
+    let Some(Effect::Load { marker, .. }) = fx.last() else { panic!("{fx:?}") };
+    let marker = *marker;
+    v.load_started(marker, Ok(()), 2.0);
+    let fx = v.replied(Reply::Ready { marker }, Some("[true,4000,0]".into()), 3.0);
+    assert!(scripts(&fx).contains(&diagrams::shim().to_string()));
+    progress_answered(&mut v, "[0,0]", 10.0);
+    v.replied(Reply::Ready { marker }, Some("[true,6000,0]".into()), 11.0);
+    assert!(v.doc.loaded);
+    assert_eq!((v.vp.doc_h, v.vp.view_top), (6000.0, 7));
 }

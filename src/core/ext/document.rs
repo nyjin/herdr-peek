@@ -6,8 +6,10 @@ use crate::base::geom::{Density, Geometry};
 use crate::base::model::{Item, Mode};
 use crate::core::history::Place;
 use crate::core::lock::RelayoutReq;
+use crate::core::document::{Drawing, PageDiagrams};
 use crate::core::{choices, Effect, Measure, OpenAsk, Reading, Reply, Timer, Viewer};
 use crate::services::page::{self, Doc};
+use crate::services::{diagrams, renderers};
 use crate::services::script::{self, ReadyReply};
 use serde_json::json;
 use std::path::Path;
@@ -22,6 +24,9 @@ const MEASURE_TRIES: u32 = 20;
 /// Late images are asked about this often, at most `IMAGE_TRIES` times after the load.
 const IMAGES_EVERY_MS: u64 = 250;
 const IMAGE_TRIES: u32 = 40;
+/// How long a page's diagrams may take to draw, from the first library: then the undrawn ones show their code and
+/// "renderer timed out", and the page shows.
+const DIAGRAMS_MS: f64 = 5_000.0;
 
 impl Viewer {
     /// The start: the colour query, and the pane measured for the web view and the bar (`measured`).
@@ -132,9 +137,13 @@ impl Viewer {
             fx.extend(self.message(&["Nothing to show".into()]));
             return fx;
         };
-        let built = page::build(&Doc::File(path.clone()), &self.page_options(item.line));
+        let built = page::build_page(&Doc::File(path.clone()), &self.page_options(item.line));
         fx.extend(match built {
-            Ok(html) => self.load_page(html, now_ms),
+            Ok(b) => {
+                self.doc.diagrams =
+                    PageDiagrams { draws: b.draws, uses: b.uses, states: Some(b.states), keys: b.keys };
+                self.load_page(b.html, now_ms)
+            }
             Err(e) => self.message(&[format!("Cannot show {}: {e}", path.display())]),
         });
         fx
@@ -180,6 +189,9 @@ impl Viewer {
             return Vec::new();
         }
         match script::decode::<ReadyReply>(answer) {
+            Some(ReadyReply(true, ..)) if self.doc.drawing == Drawing::Idle && self.has_draws() => {
+                self.begin_drawing(marker, now_ms)
+            }
             Some(ReadyReply(true, doc_h, top_hint)) => self.page_ready(marker, doc_h, top_hint, now_ms),
             _ if now_ms - self.doc.load_t0 > LOAD_MS => {
                 self.message(&["the page did not finish loading in 30 s".into()])
@@ -206,7 +218,88 @@ impl Viewer {
         fx.extend(self.settle_raster());
         fx.extend(self.draw(now_ms, now_ms));
         fx.extend(self.watch_images(marker, 0, false));
+        if self.doc.drawing != Drawing::Idle {
+            fx.push(Effect::Eval(diagrams::drawn(), Reply::Drawn { marker }));
+        }
         fx
+    }
+
+    /// Whether the latest page has renderers to run, and a cache to run them from.
+    fn has_draws(&self) -> bool {
+        self.renderers.is_some() && !self.doc.diagrams.draws.is_empty()
+    }
+
+    /// Load `marker`'s page is complete and has diagrams to draw: the shim, each library and the run, then the
+    /// progress poll. A library that cannot be read is logged; its blocks fail in the page.
+    fn begin_drawing(&mut self, marker: u64, now_ms: f64) -> Vec<Effect> {
+        self.doc.drawing = Drawing::Running { since: now_ms };
+        let Some(cache) = self.renderers.clone() else { return Vec::new() };
+        let draws = self.doc.diagrams.draws.clone();
+        let mut fx = vec![Effect::Eval(diagrams::shim().to_string(), Reply::Drawing { marker })];
+        for &kind in &draws {
+            match diagrams::library(&cache, kind) {
+                Ok(lib) => fx.push(Effect::Eval(lib.to_string(), Reply::Drawing { marker })),
+                Err(e) => fx.push(log(json!({"ev": "diagrams", "renderer": kind.id(), "error": e.to_string()}))),
+            }
+        }
+        fx.push(Effect::Eval(diagrams::run(&draws, self.theme.theme.dark), Reply::Drawing { marker }));
+        fx.extend(self.poll_diagrams(marker));
+        fx
+    }
+
+    /// Ask load `marker`'s page how its drawing goes (running the timers that are due); nothing once another page
+    /// has begun loading.
+    pub(super) fn poll_diagrams(&mut self, marker: u64) -> Vec<Effect> {
+        if marker != self.doc.marker {
+            return Vec::new();
+        }
+        vec![Effect::Eval(diagrams::progress(), Reply::Diagrams { marker })]
+    }
+
+    /// A step of the drawing answered: logged when it did not run through.
+    pub(super) fn drawing_step(&mut self, marker: u64, answer: Option<String>) -> Vec<Effect> {
+        if marker != self.doc.marker || answer.as_deref() == Some("ok") {
+            return Vec::new();
+        }
+        vec![log(json!({"ev": "diagrams", "step": "failed", "answer": answer}))]
+    }
+
+    /// The progress poll's answer: once nothing is left, or the time limit has passed (the rest given up), the page's
+    /// height is read again and the page shows; else it is asked again `READY_EVERY_MS` later.
+    pub(super) fn diagrams_answered(&mut self, marker: u64, answer: Option<String>, now_ms: f64) -> Vec<Effect> {
+        let Drawing::Running { since } = self.doc.drawing else { return Vec::new() };
+        if marker != self.doc.marker {
+            return Vec::new();
+        }
+        let left = script::decode::<(u64, u64)>(answer);
+        let mut fx = Vec::new();
+        match left {
+            Some((0, failed)) => fx.push(log(json!({"ev": "diagrams", "failed": failed}))),
+            _ if now_ms - since > DIAGRAMS_MS => {
+                fx.push(log(json!({"ev": "diagrams", "timed_out": left.map(|l| l.0)})));
+                fx.push(Effect::Eval(diagrams::give_up(), Reply::Drawing { marker }));
+            }
+            _ => return vec![Effect::After(READY_EVERY_MS, Timer::Diagrams { marker })],
+        }
+        self.doc.drawing = Drawing::Done;
+        fx.extend(self.poll_ready(marker));
+        fx
+    }
+
+    /// The drawings made on load `marker`, kept in the drawings cache: only those under a key the page's build
+    /// issued (a container the document's own HTML made up is not kept).
+    pub(super) fn drawn_answered(&mut self, marker: u64, answer: Option<String>) -> Vec<Effect> {
+        let Some(cache) = self.renderers.as_ref().filter(|_| marker == self.doc.marker) else { return Vec::new() };
+        let drawn: Vec<(String, String)> = script::decode(answer).unwrap_or_default();
+        let keys = &self.doc.diagrams.keys;
+        let kept: Vec<(String, String)> = drawn.into_iter().filter(|(k, _)| keys.contains(k)).collect();
+        if kept.is_empty() {
+            return Vec::new();
+        }
+        match renderers::cache_svgs(cache, &kept) {
+            Ok(()) => vec![log(json!({"ev": "diagrams", "cached": kept.len()}))],
+            Err(e) => vec![log(json!({"ev": "diagrams", "cache_error": e.to_string()}))],
+        }
     }
 
     /// Images that finish after the first capture: asked about while the page of load `marker` stays, at most

@@ -1,6 +1,31 @@
 //! The shown document and its loads.
 use crate::base::model::{Item, Mode};
+use crate::services::renderers::{Kind, States};
 use std::path::PathBuf;
+
+/// What the latest page's diagrams need, from its build (`page::Built`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageDiagrams {
+    /// The renderers to run before the height is read.
+    pub draws: Vec<Kind>,
+    /// The formats the page has: a change of their renderer reopens it.
+    pub uses: Vec<Kind>,
+    /// The renderers' states it was built with.
+    pub states: Option<States>,
+    /// The drawings cache keys its build issued.
+    pub keys: Vec<String>,
+}
+
+/// Where the latest load's drawing is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drawing {
+    /// Not begun: the next complete ready answer begins it, when the page has renderers to run.
+    Idle,
+    /// Begun at this time (ms since the viewer started): the time limit counts from it.
+    Running { since: f64 },
+    /// Every container drawn or failed, or the time limit passed: the next ready answer shows the page.
+    Done,
+}
 
 pub struct Document {
     pub item: Option<Item>,
@@ -24,6 +49,10 @@ pub struct Document {
     pub loaded_at: f64,
     /// `/tmp/peek-<uid>/<project>/<session>`: pages, browser copies and screenshots live under it.
     pub base: PathBuf,
+    /// The latest page's diagrams.
+    pub diagrams: PageDiagrams,
+    /// The latest load's drawing.
+    pub drawing: Drawing,
 }
 
 impl Document {
@@ -40,11 +69,14 @@ impl Document {
             load_t0: 0.0,
             loaded_at: 0.0,
             base,
+            diagrams: PageDiagrams::default(),
+            drawing: Drawing::Idle,
         }
     }
 
     /// A new page load: the marker moves on, and the new one is returned for the load's reply to carry.
     pub fn begin_load(&mut self) -> u64 {
+        self.drawing = Drawing::Idle;
         self.marker += 1;
         self.marker
     }

@@ -63,7 +63,7 @@ impl Viewer {
             font_px: self.vp.font_px(),
             mode: self.doc.mode,
             line,
-            renderers: None,
+            renderers: self.renderers.clone(),
         }
     }
 
@@ -146,6 +146,9 @@ impl Viewer {
             Reply::Anchor { marker } => self.anchored(marker, answer, now_ms),
             Reply::Nudge => Vec::new(),
             Reply::Ready { marker } => self.ready_answered(marker, answer, now_ms),
+            Reply::Drawing { marker } => self.drawing_step(marker, answer),
+            Reply::Diagrams { marker } => self.diagrams_answered(marker, answer, now_ms),
+            Reply::Drawn { marker } => self.drawn_answered(marker, answer),
             Reply::Images { marker, tries, had_pending } => {
                 self.images_answered(marker, tries, had_pending, answer, now_ms)
             }
@@ -207,6 +210,7 @@ impl Viewer {
             // only steps that hold the lock set a watchdog
             Timer::Watchdog(_) => Vec::new(),
             Timer::Ready { marker } => self.poll_ready(marker),
+            Timer::Diagrams { marker } => self.poll_diagrams(marker),
             Timer::Images { marker, tries, had_pending } => self.watch_images(marker, tries, had_pending),
             Timer::Open(ask) => vec![Effect::Measure(super::Measure::Open(ask))],
             Timer::Draw(t_key) => self.draw(t_key, now_ms),
