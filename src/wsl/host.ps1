@@ -2,7 +2,8 @@
 # Windows clipboard and settings. It reads one request per line on stdin and writes exactly one reply line on stdout:
 #
 #   SEQ              -> OK <the clipboard's sequence number>
-#   LOOK             -> OK <sequence number> <text>       (both at one moment; just "OK <number>" with no text)
+#   LOOK             -> OK <sequence number> <text>       (both at one moment; just "OK <number>" with no text;
+#                       "OK <number> !<format>" when the copy is marked "do not record", its text left unread)
 #   GET              -> OK <text>                         (just "OK" when the clipboard holds no text; for use by hand)
 #   SET <text>       -> OK                                (puts the text on the clipboard)
 #   SETPNG <path>    -> OK                                (puts the PNG at that Windows path on it as an image)
@@ -51,8 +52,13 @@ function Invoke-Request([string] $verb, [string] $arg) {
         }
         'LOOK' {
             # The number before and after the read must agree, or another program copied in between: read again.
+            # A copy marked for clipboard watchers to leave alone (password managers mark theirs so) is answered by
+            # its format, checked by name before the text is read, and its text is not read at all.
             for ($try = 0; $try -lt 3; $try++) {
                 $before = [Peek.User32]::GetClipboardSequenceNumber()
+                if ([System.Windows.Forms.Clipboard]::ContainsData('ExcludeClipboardContentFromMonitorProcessing')) {
+                    return "$before !ExcludeClipboardContentFromMonitorProcessing"
+                }
                 $text = Get-Clipboard -Raw
                 $after = [Peek.User32]::GetClipboardSequenceNumber()
                 if ($before -eq $after) { break }

@@ -178,6 +178,32 @@ fn a_look_reads_the_text_once() {
 }
 
 #[test]
+fn a_marked_copy_gives_its_format_and_no_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = WinClipboard::new(host(dir.path(), &[]), dir.path().join("copy-mark"));
+    std::fs::write(dir.path().join("seq"), "7\n").unwrap();
+    std::fs::write(dir.path().join("text"), b64("not-a-real-secret")).unwrap();
+    std::fs::write(dir.path().join("marker"), "ExcludeClipboardContentFromMonitorProcessing").unwrap();
+    assert_eq!(clip.change_id(), Ok(7));
+    assert_eq!(clip.marker().as_deref(), Some("ExcludeClipboardContentFromMonitorProcessing"));
+    assert_eq!(clip.text(), None);
+    assert!(!clip.is_peek_copy());
+    assert_eq!(lines(dir.path(), "asked").iter().filter(|l| *l == "LOOK").count(), 1, "one LOOK for the change");
+}
+
+#[test]
+fn an_unmarked_copy_gives_no_format_and_its_text_from_one_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = WinClipboard::new(host(dir.path(), &[]), dir.path().join("copy-mark"));
+    std::fs::write(dir.path().join("seq"), "7\n").unwrap();
+    std::fs::write(dir.path().join("text"), b64("docs/a.md")).unwrap();
+    assert_eq!(clip.change_id(), Ok(7));
+    assert_eq!(clip.marker(), None);
+    assert_eq!(clip.text().as_deref(), Some("docs/a.md"));
+    assert_eq!(lines(dir.path(), "asked").iter().filter(|l| *l == "LOOK").count(), 1, "one LOOK for the change");
+}
+
+#[test]
 fn a_copy_between_the_change_and_the_read_is_seen_once() {
     let dir = tempfile::tempdir().unwrap();
     let host = host(dir.path(), &[]);
@@ -333,4 +359,7 @@ fn the_powershell_command_carries_the_script() {
     for verb in ["'SEQ'", "'LOOK'", "'GET'", "'SET'", "'SETPNG'", "'DARK'", "'DBLCLICK'"] {
         assert!(SCRIPT.contains(verb), "the script answers {verb}");
     }
+    let look = &SCRIPT[SCRIPT.find("'LOOK'").unwrap()..SCRIPT.find("'GET'").unwrap()];
+    let marker = look.find("ContainsData('ExcludeClipboardContentFromMonitorProcessing')").expect("LOOK checks the marker");
+    assert!(marker < look.find("Get-Clipboard").unwrap(), "before it reads the text");
 }

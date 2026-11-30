@@ -4,7 +4,8 @@
 #
 # - $FAKE_DIR/starts: one line per start. $FAKE_DIR/asked: every request line.
 # - $FAKE_DIR/seq: the sequence number, raised by SET and SETPNG. $FAKE_DIR/text: the text, as base64.
-#   $FAKE_DIR/png: the last SETPNG path, as base64.
+#   $FAKE_DIR/png: the last SETPNG path, as base64. $FAKE_DIR/marker: a "do not record" format the copy carries;
+#   LOOK then answers it instead of the text, as the host does.
 # - $FAKE_EXIT_AFTER=n: an instance exits after its n-th reply. $FAKE_SILENT=1: after its first reply, it reads one
 #   more request and never answers it (a hung clipboard call).
 #   $FAKE_DIE=1: it exits at every request without answering. $FAKE_STRAY=1: a line that is no reply (a warning)
@@ -45,7 +46,13 @@ while IFS= read -r line; do
     case $verb in
         SEQ) printf 'OK %s\r\n' "$(cat "$dir/seq")" ;;
         GET) printf 'OK %s\r\n' "$(cat "$dir/text" 2>/dev/null)" ;;
-        LOOK) printf 'OK %s %s\r\n' "$(cat "$dir/seq")" "$(cat "$dir/text" 2>/dev/null)" ;;
+        LOOK)
+            if [ -f "$dir/marker" ]; then
+                printf 'OK %s !%s\r\n' "$(cat "$dir/seq")" "$(cat "$dir/marker")"
+            else
+                printf 'OK %s %s\r\n' "$(cat "$dir/seq")" "$(cat "$dir/text" 2>/dev/null)"
+            fi
+            ;;
         SET) printf '%s' "$arg" >"$dir/text" && bump && printf 'OK\r\n' ;;
         SETPNG) printf '%s' "$arg" >"$dir/png" && rm -f "$dir/text" && bump && printf 'OK\r\n' ;;
         DARK) if [ -n "$FAKE_DARK" ]; then printf 'OK %s\r\n' "$FAKE_DARK"; else err "no theme value"; fi ;;
