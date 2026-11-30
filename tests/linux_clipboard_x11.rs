@@ -125,26 +125,25 @@ fn x11_round_trip_text_and_png() {
     let dir = tempfile::tempdir().unwrap();
     let backend = SystemBackend::new().expect("the X11 clipboard");
     let clip = DesktopClipboard::new(Box::new(backend), dir.path().join("copy-mark"));
+    let watcher = x11_watcher(dir.path().join("copy-mark")).unwrap();
 
-    // peek's text, read by another program; non-ASCII so the UTF-8 target is the one served.
+    // peek's text, read by another program; non-ASCII so the UTF-8 target is the one served; the watcher knows it
+    // for peek's own copy
     let text = "peek: x11 round trip \u{2713}";
-    // Each look starts with `change_id`, as the watcher's tick does: `text` and `is_peek_copy` answer from its read.
+    let before = watcher.change_id().unwrap();
     CopyHandler::<str>::copy(&clip, text).unwrap();
     assert_eq!(String::from_utf8(xclip_out("UTF8_STRING")).unwrap(), text);
-    let after_copy = clip.change_id().unwrap();
-    assert!(clip.is_peek_copy());
+    counted(&watcher, before);
+    assert!(watcher.is_peek_copy());
 
-    // Another program's text, read by peek.
+    // Another program's text, read by peek's watcher.
     let theirs = dir.path().join("theirs.txt");
     std::fs::write(&theirs, "src/main.rs").unwrap();
+    let before = watcher.change_id().unwrap();
     xclip_in(&theirs);
-    let read = || {
-        clip.change_id().unwrap();
-        clip.text().as_deref() == Some("src/main.rs")
-    };
-    assert!(until(read), "xclip's text: {:?}", clip.text());
-    assert!(clip.change_id().unwrap() > after_copy);
-    assert!(!clip.is_peek_copy());
+    counted(&watcher, before);
+    assert_eq!(watcher.text().as_deref(), Some("src/main.rs"));
+    assert!(!watcher.is_peek_copy());
 
     // peek's image, read back as a PNG with the same pixels.
     let png = sample_png();

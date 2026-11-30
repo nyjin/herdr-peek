@@ -74,10 +74,19 @@ fn pasteboard_watcher() -> Result<Box<dyn ClipboardWatcher>, String> {
     Err("the pasteboard is macOS's".into())
 }
 
+/// Wayland's data-control when `WAYLAND_DISPLAY` is set and the compositor has it, else X11 (XWayland too), both
+/// learning of copies from events; or both reasons.
 #[cfg(target_os = "linux")]
 fn desktop_watcher() -> Result<Box<dyn ClipboardWatcher>, String> {
-    use crate::linux::clipboard::{DesktopClipboard, SystemBackend};
-    Ok(Box::new(DesktopClipboard::new(Box::new(SystemBackend::new()?), mark_file())))
+    use crate::linux::{wayland_watch::wayland_watcher, x11_watch::x11_watcher};
+    let wayland = match wayland_watcher(mark_file()) {
+        Ok(watcher) => return Ok(Box::new(watcher)),
+        Err(why) => why,
+    };
+    match x11_watcher(mark_file()) {
+        Ok(watcher) => Ok(Box::new(watcher)),
+        Err(x11) => Err(format!("{wayland}; {x11}")),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
