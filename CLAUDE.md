@@ -9,7 +9,8 @@ is the plugin (`herdr-plugin.toml`).
 - `src/`: layers, each importing only its own layer or lower ones (`tests/layers.rs` fails otherwise):
   - `base/`: data types, pure helpers, platform traits;
   - `services/`: pages, themes, page scripts, path resolution, select to open, state files, herdr calls,
-    row-1 widgets, the selection's strips;
+    row-1 widgets, the selection's strips, the diagram renderers (their pinned table and store, the scripts that
+    draw them, the `peek: diagrams` screen's model);
   - `core/`: the viewer's platform-neutral state and rules: `Viewer::handle(Event, now) -> Vec<Effect>`, the
     handlers by concern in `core/ext/`;
   - entry points:
@@ -17,7 +18,7 @@ is the plugin (`herdr-plugin.toml`).
     - `compose/`: the composition table, which picks the adapter that serves each platform trait (or none) for the
       OS and the access (`Local`, `Wsl`, `Ssh` or `Console`); the viewer and the watcher put together from it; the
       Linux viewer's Chrome;
-    - `cli/`: link, actions, select to open, the watcher;
+    - `cli/`: link, actions, select to open, the watcher, `peek diagrams`;
     - `driver/`: runs the viewer (its loop, its threads and the core's effects) through the platform traits; it
       imports no adapter.
   - Adapters implement `base::platform`'s traits and import only `base`. What they need from elsewhere, `compose/`

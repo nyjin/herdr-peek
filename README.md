@@ -29,6 +29,8 @@ peek never edits your files, never runs a page's scripts, and never stores what 
   zoom goes from 50 to 200 %.
 - **Links inside the page.** A link to a local file opens in the same viewer, and `← Back` returns.
 - **Copy and screenshots.** Select text on the page to copy it; `s` saves a screenshot and copies it.
+- **Diagrams and math.** Mermaid, Graphviz, D2 and math blocks draw in the page once you turn their renderer on
+  (see [Diagrams and math](#diagrams-and-math)).
 - **Your terminal's colours.** Pages take the terminal's background, text and link colours.
 - **macOS, Linux and WSL2**, and over SSH with fewer features (see [Supported platforms](#supported-platforms)).
 
@@ -141,10 +143,12 @@ A path printed as plain text is not clickable: select it instead.
 | a `.md` or `.markdown` file | rendered Markdown: tables, task lists, footnotes, images; `v` shows the source |
 | a source file (`.py` `.ts` `.rs` `.java` `.kt` `.go` …); a trailing `:line` marks that line | highlighted source with line numbers |
 | an image (`.png` `.jpg` `.gif` `.webp` `.svg`) or an `.html` file | the image, or the page with its own styles |
+| a diagram file (`.mmd` `.dot` `.d2`) | the drawing, once its renderer is on; `v` shows the text |
 
 - There is one viewer per pane you select or click in.
 - Page scripts never run. HTML inside Markdown is shown but inert; HTML files keep their stylesheets with scripts
-  off. Remote images load. Mermaid and math show as code.
+  off. Remote images load. Diagrams and math draw once their renderer is on (see
+  [Diagrams and math](#diagrams-and-math)).
 
 ## Reading in the viewer
 
@@ -208,6 +212,30 @@ type = "plugin_action"
 command = "nyjin.peek:toggle-view"
 ```
 
+## Diagrams and math
+
+peek draws Mermaid, Graphviz and D2 diagrams and math in the page. Each format has a renderer that peek downloads
+only when you turn it on. Run the herdr action `peek: diagrams` to open the list:
+
+| Format | Written as | Download |
+|---|---|---|
+| Mermaid | a `mermaid` fence | 5.5 MB |
+| Graphviz | a `dot` or `graphviz` fence | 1.3 MB |
+| D2 | a `d2` fence | 4.9 MB |
+| Math | `$…$`, `$$…$$` or a `math` fence | 0.5 MB |
+
+Space ticks a format and Enter downloads its renderer. Unticking a format and pressing Enter removes it. Viewers
+that are open redraw their page where you were reading.
+
+- A format you have not ticked stays code. One line above its first block says how to turn it on.
+- A block with an error shows its code and the renderer's message. The rest of the page draws.
+- Diagram files (`.mmd`, `.dot`, `.d2`) open as the drawing. `toggle rendered/source` shows the text.
+- peek keeps each drawing in a cache, so a page you open again draws without running a renderer.
+- The renderers come from jsDelivr, and only after you tick them. peek checks each file against the sha256 it pins.
+  When a peek update pins a new version, the next viewer downloads it in the background.
+- Pages with Graphviz or D2 blocks allow WebAssembly (`'wasm-unsafe-eval'`) so that their renderers can run. Page
+  scripts stay off. The renderers run as peek's own scripts, as find and selection do.
+
 ## Colours and fonts
 
 Pages take the terminal's colours: background, text, links, find marks, and source highlighting in its 16 colours.
@@ -232,7 +260,7 @@ Under Ghostty, code uses Ghostty's `font-family`. After changing the terminal's 
 ## Limitations
 
 - Folders open nothing yet.
-- Mermaid diagrams and math show as code.
+- Other diagram languages, such as PlantUML, show as code.
 - Select to open has the limits in [Why selecting works through the clipboard](#why-selecting-works-through-the-clipboard).
 - `/tmp` may be emptied on restart: copy the screenshots you want to keep.
 - WezTerm shows the pages only in a nightly build (20261129 checked) with `enable_kitty_graphics = true` in
@@ -282,6 +310,7 @@ in a WSL shell opens a Windows folder window.
   viewer.log                              timings and errors of the last viewer run
 ~/.local/state/peek/                      what each viewer shows, the zoom, the select-to-open switch, watch.log
 ~/.cache/peek/chrome/                     Linux: peek's own chrome-headless-shell
+~/.cache/peek/renderers/                  the diagram renderers you ticked, and svg/, the drawings cache (64 MB at most)
 <plugin folder>/.release/<version>/peek   the downloaded binary
 ```
 
