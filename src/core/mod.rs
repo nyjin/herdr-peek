@@ -362,6 +362,8 @@ pub enum Timer {
     Ready { marker: u64 },
     /// Poll load `marker`'s drawing again.
     Diagrams { marker: u64 },
+    /// Load `marker`'s drawing has had its time: the page shows, whether or not the page answers.
+    DiagramsLimit { marker: u64 },
     /// Ask about load `marker`'s late images again.
     Images { marker: u64, tries: u32, had_pending: bool },
     /// An open's wait for the cell size: measure again.

@@ -1221,12 +1221,17 @@ fn drawn_svgs_go_to_the_cache() {
     load(&mut v, item_at(&e.doc), None);
     let marker = v.doc.marker;
     let key = renderers::svg_key(Kind::Mermaid, renderer(Kind::Mermaid).version, v.theme.theme.dark, "graph TD; A-->B\n");
-    // a container the document's own HTML made up names a key the page build never issued: it is not kept
+    // a container the document's own HTML made up, with an issued key but other text, drew that text: it is not kept
+    // under the key, nor is one under a key the page build never issued
     let forged = "0".repeat(64);
-    let answer = serde_json::json!([[key, "<svg/>"], [forged, "<svg id=\"x\"/>"]]).to_string();
-    v.replied(Reply::Drawn { marker }, Some(answer), 30.0);
-    assert_eq!(std::fs::read_to_string(cache.root.join("svg").join(format!("{key}.svg"))).unwrap(), "<svg/>");
+    let answer = serde_json::json!([[key, "graph TD; X-->Y\n", "<svg id=\"f\"/>"], [forged, "x", "<svg id=\"x\"/>"]]);
+    v.replied(Reply::Drawn { marker }, Some(answer.to_string()), 30.0);
+    assert!(!cache.root.join("svg").join(format!("{key}.svg")).exists());
     assert!(!cache.root.join("svg").join(format!("{forged}.svg")).exists());
+    // the block's own drawing is
+    let answer = serde_json::json!([[key, "graph TD; A-->B\n", "<svg/>"]]);
+    v.replied(Reply::Drawn { marker }, Some(answer.to_string()), 31.0);
+    assert_eq!(std::fs::read_to_string(cache.root.join("svg").join(format!("{key}.svg"))).unwrap(), "<svg/>");
 }
 
 #[test]
@@ -1280,4 +1285,38 @@ fn a_change_elsewhere_leaves_the_page_alone() {
     load(&mut v, item_at(&e.doc), None);
     std::fs::create_dir_all(cache.root.join("graphviz/0.0.1")).unwrap();
     assert_eq!(v.handle(Event::RenderersChanged, 50.0), vec![]);
+}
+
+#[test]
+fn the_time_limit_holds_when_the_page_answers_nothing() {
+    // a renderer drawing on the page's thread (a huge Graphviz file) holds back every answer: the page shows at the
+    // limit with the height it had before the drawings (Review Focus 1)
+    let e = env();
+    let cache = with_mermaid(&e);
+    let mut v = viewer(&e);
+    v.renderers = Some(cache.root.clone());
+    let fx = load(&mut v, item_at(&e.doc), None);
+    let marker = v.doc.marker;
+    let limit = fx
+        .iter()
+        .find_map(|x| match x {
+            Effect::After(ms, Timer::DiagramsLimit { marker: m }) if *m == marker => Some(*ms),
+            _ => None,
+        })
+        .expect("the drawing's limit is set when it begins");
+    assert!(limit >= 5_000, "{limit}");
+    let fx = v.timer(Timer::DiagramsLimit { marker }, 3.0 + limit as f64);
+    assert!(v.doc.loaded);
+    assert_eq!(v.vp.doc_h, 4000.0);
+    assert!(fx.contains(&Effect::Eval(diagrams::give_up(), Reply::Drawing { marker })), "{fx:?}");
+    // the answers that come after it change nothing
+    assert_eq!(quiet(progress_answered(&mut v, "[0,0]", 6_000.0)), vec![]);
+    // a limit of a drawing that ended in time does nothing
+    let mut w = viewer(&e);
+    w.renderers = Some(cache.root.clone());
+    load(&mut w, item_at(&e.doc), None);
+    let m = w.doc.marker;
+    progress_answered(&mut w, "[0,0]", 10.0);
+    w.replied(Reply::Ready { marker: m }, Some("[true,5000,0]".into()), 11.0);
+    assert_eq!(quiet(w.timer(Timer::DiagramsLimit { marker: m }, 6_000.0)), vec![]);
 }

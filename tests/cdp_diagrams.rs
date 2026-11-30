@@ -44,6 +44,10 @@ impl Engine for View {
         answer
     }
 
+    fn set_frame(&self, w: f64, h: f64) {
+        self.web.set_frame(w, h);
+    }
+
     fn wait(&self, ms: u64) {
         let done = Rc::new(RefCell::new(false));
         let d = done.clone();
@@ -91,7 +95,7 @@ fn main() {
     }
     let Some(root) = diagram_engine::renderers("cdp_diagrams") else { return };
     SHARED.with(|s| *s.borrow_mut() = Some((Rc::new(launch_view()), root)));
-    let cases = cases!(0, 1, 2, 3, 4, 5, 6, 7);
+    let cases = cases!(0, 1, 2, 3, 4, 5, 6, 7, 8);
     assert_eq!(cases.len(), diagram_engine::CASES.len());
     common::main_thread_tests(&cases, Duration::from_secs(90));
     SHARED.with(|s| s.borrow_mut().take());

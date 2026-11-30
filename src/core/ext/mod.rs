@@ -211,6 +211,7 @@ impl Viewer {
             Timer::Watchdog(_) => Vec::new(),
             Timer::Ready { marker } => self.poll_ready(marker),
             Timer::Diagrams { marker } => self.poll_diagrams(marker),
+            Timer::DiagramsLimit { marker } => self.diagrams_limit(marker, now_ms),
             Timer::Images { marker, tries, had_pending } => self.watch_images(marker, tries, had_pending),
             Timer::Open(ask) => vec![Effect::Measure(super::Measure::Open(ask))],
             Timer::Draw(t_key) => self.draw(t_key, now_ms),

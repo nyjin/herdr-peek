@@ -531,3 +531,27 @@ fn math_is_drawn_every_time() {
     assert!(!b.html.contains("data-key"), "{}", b.html);
     assert_eq!(b.draws, [Kind::Math]);
 }
+
+#[test]
+fn markdown_reads_as_before_while_math_is_off() {
+    // with math not ready the page is parsed as before math existed: dollar signs pair with nothing
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    let md = "**$HOME** and **$PATH**\n\n[$a](x), [$b](y)\n";
+    let b = built(&t.root, "doc.md", md, &cache.root, rendered());
+    assert!(b.html.contains("<strong>$HOME</strong> and <strong>$PATH</strong>"), "{}", b.html);
+    assert!(b.html.contains(r#"<a href="x">$a</a>, <a href="y">$b</a>"#), "{}", b.html);
+    assert!(b.uses.is_empty());
+}
+
+#[test]
+fn shell_and_price_dollars_stay_text_with_math_on() {
+    let (t, cache) = (common::Temp::new(), common::Temp::new());
+    ready(&cache.root, Kind::Math);
+    for md in ["export PATH=$HOME/bin:$PATH\n", "Set \"$A:$B\" here.\n", "Use ${A}/${B} here.\n", "It is (US$5/CA$7).\n"] {
+        let b = built(&t.root, "doc.md", md, &cache.root, rendered());
+        assert!(!b.html.contains(r#"class="peek-math""#), "{md}: {}", b.html);
+        assert!(b.draws.is_empty(), "{md}");
+    }
+    let b = built(&t.root, "doc.md", "Area $x^2$, sum $a+b$.\n", &cache.root, rendered());
+    assert_eq!(b.html.matches(r#"class="peek-math""#).count(), 2, "{}", b.html);
+}

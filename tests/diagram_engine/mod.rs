@@ -27,6 +27,8 @@ pub trait Engine {
     fn eval(&self, js: &str) -> Option<String>;
     /// Let the loop run for `ms`.
     fn wait(&self, ms: u64);
+    /// Size the view in points.
+    fn set_frame(&self, w: f64, h: f64);
 }
 
 /// The renderer cache the cases use, or `None` (skipped, saying so) when there is none with every renderer ready.
@@ -99,6 +101,11 @@ fn height(e: &dyn Engine, marker: u64) -> Option<f64> {
 /// Write `md` as `name`, build its page (dark or light), load it, draw its diagrams as the core does, and keep the
 /// drawings made in the case's drawings cache.
 pub fn show(e: &dyn Engine, f: &Fixture, name: &str, md: &str, dark: bool) -> Shown {
+    show_within(e, f, name, md, dark, diagrams::LIMIT_MS)
+}
+
+/// `show` with the drawings' time limit `limit_ms`.
+pub fn show_within(e: &dyn Engine, f: &Fixture, name: &str, md: &str, dark: bool, limit_ms: f64) -> Shown {
     let doc = f.dir.join(name);
     std::fs::write(&doc, md).unwrap();
     let opts = PageOptions {
@@ -130,7 +137,8 @@ pub fn show(e: &dyn Engine, f: &Fixture, name: &str, md: &str, dark: bool) -> Sh
             assert_eq!(e.eval(&lib).as_deref(), Some("ok"), "{name}: the {} library", kind.label());
             libraries += 1;
         }
-        assert_eq!(e.eval(&diagrams::run(&built.draws, dark)).as_deref(), Some("ok"), "{name}: the run");
+        let run = diagrams::run_within(&built.draws, dark, limit_ms);
+        assert_eq!(e.eval(&run).as_deref(), Some("ok"), "{name}: the run");
         let start = Instant::now();
         loop {
             let p = ask(e, &diagrams::progress());
@@ -141,8 +149,9 @@ pub fn show(e: &dyn Engine, f: &Fixture, name: &str, md: &str, dark: bool) -> Sh
             assert!(start.elapsed() < Duration::from_secs(25), "{name}: still drawing after 25 s: {p}");
             e.wait(5);
         }
-        let drawn: Vec<(String, String)> = serde_json::from_value(ask(e, &diagrams::drawn())).unwrap();
-        let kept: Vec<_> = drawn.into_iter().filter(|(k, _)| built.keys.contains(k)).collect();
+        let drawn: Vec<(String, String, String)> = serde_json::from_value(ask(e, &diagrams::drawn())).unwrap();
+        let kept: Vec<_> =
+            drawn.into_iter().filter(|(k, _, _)| built.keys.contains(k)).map(|(k, _, html)| (k, html)).collect();
         renderers::cache_svgs(&f.cache, &kept).unwrap();
     }
     let after = height(e, marker).expect("the page stays loaded");
@@ -200,6 +209,26 @@ pub fn d2_draws_without_a_worker(e: &dyn Engine, r: &Path) {
     let n = |i: usize| fit[i].as_f64().unwrap();
     assert!(n(0) <= n(1) + 1.0, "no wider than its container: {fit}");
     assert!(n(2) <= 0.8 * n(3) + 1.0, "no taller than 80% of the view: {fit}");
+    // the cached drawing, in a pane half as wide, fits it too (on a dark page's card as well)
+    for dark in [false, true] {
+        let wide = "```d2\ndirection: right\nagent -> file -> watcher -> viewer -> webview -> page -> tiles -> pane\n```\n";
+        show(e, &f, "wide.md", wide, dark);
+        e.set_frame(300.0, 600.0);
+        let again = show(e, &f, "wide.md", wide, dark);
+        assert!(again.built.draws.is_empty(), "from the cache");
+        let fit = ask(
+            e,
+            "(() => { const c = document.querySelector('.peek-diagram'); const s = c.querySelector('svg'); \
+             const r = s.getBoundingClientRect(), b = c.getBoundingClientRect(); \
+             const v = s.viewBox.baseVal; \
+             return JSON.stringify([r.left - b.left, r.right - b.left, c.clientWidth, r.width / r.height, v.width / v.height]); })()",
+        );
+        let n = |i: usize| fit[i].as_f64().unwrap();
+        assert!(n(0) >= -1.0 && n(1) <= n(2) + 1.0, "dark {dark}: {fit}");
+        // scaled, not letterboxed: the box keeps the drawing's shape
+        assert!((n(3) / n(4) - 1.0).abs() < 0.03, "dark {dark}: {fit}");
+        e.set_frame(800.0, 600.0);
+    }
 }
 
 pub fn math_draws_with_katex_fonts(e: &dyn Engine, r: &Path) {
@@ -210,13 +239,27 @@ pub fn math_draws_with_katex_fonts(e: &dyn Engine, r: &Path) {
     assert_eq!(s.failed, 0, "{}", containers(e));
     assert!(ask(e, "JSON.stringify(document.querySelectorAll('.katex').length)").as_u64().unwrap() >= 2);
     assert!(e.eval("document.body.textContent").unwrap().contains("prices $5 and $10."));
-    let start = Instant::now();
+    // the drawing is done only once its fonts have loaded: the height is read, and the tiles captured, after them
     let loaded = "JSON.stringify([...document.fonts].some(f => f.family.replace(/\"/g, '') === 'KaTeX_Main' && \
                   f.status === 'loaded'))";
-    while ask(e, loaded) != Value::Bool(true) {
-        assert!(start.elapsed() < Duration::from_secs(10), "KaTeX_Main did not load from file:");
-        e.wait(20);
-    }
+    assert_eq!(ask(e, loaded), Value::Bool(true), "KaTeX_Main loaded from file: when the drawing is done");
+}
+
+pub fn many_diagrams_meet_the_time_limit(e: &dyn Engine, r: &Path) {
+    // twenty blocks and a limit too short for them: the page is done within it, every block drawn or timed out
+    let f = Fixture::new(r);
+    let md: String = (0..20).map(|i| format!("```mermaid\nflowchart LR\n  A{i} --> B{i} --> C{i}\n```\n\n")).collect();
+    let start = Instant::now();
+    let s = show_within(e, &f, "many.md", &md, true, 400.0);
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    let c = containers(e);
+    let c = c.as_array().unwrap();
+    assert_eq!(c.len(), 20);
+    let drawn = c.iter().filter(|x| x[1] == true).count();
+    let timed_out = c.iter().filter(|x| x[3] == "renderer timed out").count();
+    assert_eq!(drawn + timed_out, 20, "{c:?}");
+    assert!(timed_out >= 1, "the limit was too long to test: {c:?}");
+    assert_eq!(s.failed as usize, timed_out);
 }
 
 pub fn a_broken_block_does_not_stop_others(e: &dyn Engine, r: &Path) {
@@ -230,6 +273,9 @@ pub fn a_broken_block_does_not_stop_others(e: &dyn Engine, r: &Path) {
     assert_eq!(c[1][1], false, "{c}");
     assert!(c[1][3].as_str().is_some_and(|t| !t.is_empty()), "the error under the code: {c}");
     assert!(e.eval("document.querySelectorAll('.peek-diagram')[1].querySelector('pre').textContent").unwrap().contains("no diagram"));
+    // nothing of Mermaid's own error drawing is left outside the containers
+    let stray = "JSON.stringify([...document.querySelectorAll('svg')].filter(s => !s.closest('[data-renderer]')).length)";
+    assert_eq!(ask(e, stray), 0, "{}", e.eval("document.body.innerHTML.slice(-600)").unwrap_or_default());
 }
 
 pub fn page_scripts_stay_off(e: &dyn Engine, r: &Path) {
@@ -280,4 +326,5 @@ pub const CASES: &[(&str, fn(&dyn Engine, &Path))] = &[
     ("page_scripts_stay_off", page_scripts_stay_off),
     ("a_second_load_draws_from_the_cache", a_second_load_draws_from_the_cache),
     ("a_cached_block_beside_a_new_one", a_cached_block_beside_a_new_one),
+    ("many_diagrams_meet_the_time_limit", many_diagrams_meet_the_time_limit),
 ];

@@ -24,9 +24,11 @@ const MEASURE_TRIES: u32 = 20;
 /// Late images are asked about this often, at most `IMAGE_TRIES` times after the load.
 const IMAGES_EVERY_MS: u64 = 250;
 const IMAGE_TRIES: u32 = 40;
-/// How long a page's diagrams may take to draw, from the first library: then the undrawn ones show their code and
-/// "renderer timed out", and the page shows.
-const DIAGRAMS_MS: f64 = 5_000.0;
+/// How long a page's diagrams may take to draw, from the first library (`diagrams::LIMIT_MS`): then the undrawn ones
+/// show their code and "renderer timed out", and the page shows.
+const DIAGRAMS_MS: f64 = diagrams::LIMIT_MS;
+/// When the page has answered nothing by the limit (a renderer holds its thread), it shows this much later anyway.
+const SILENT_GRACE_MS: u64 = 500;
 
 impl Viewer {
     /// The start: the colour query, and the pane measured for the web view and the bar (`measured`).
@@ -140,8 +142,9 @@ impl Viewer {
         let built = page::build_page(&Doc::File(path.clone()), &self.page_options(item.line));
         fx.extend(match built {
             Ok(b) => {
+                let dark = self.theme.theme.dark;
                 self.doc.diagrams =
-                    PageDiagrams { draws: b.draws, uses: b.uses, states: Some(b.states), keys: b.keys };
+                    PageDiagrams { draws: b.draws, uses: b.uses, states: Some(b.states), keys: b.keys, dark };
                 self.load_page(b.html, now_ms)
             }
             Err(e) => self.message(&[format!("Cannot show {}: {e}", path.display())]),
@@ -189,8 +192,8 @@ impl Viewer {
             return Vec::new();
         }
         match script::decode::<ReadyReply>(answer) {
-            Some(ReadyReply(true, ..)) if self.doc.drawing == Drawing::Idle && self.has_draws() => {
-                self.begin_drawing(marker, now_ms)
+            Some(ReadyReply(true, doc_h, top_hint)) if self.doc.drawing == Drawing::Idle && self.has_draws() => {
+                self.begin_drawing(marker, doc_h, top_hint, now_ms)
             }
             Some(ReadyReply(true, doc_h, top_hint)) => self.page_ready(marker, doc_h, top_hint, now_ms),
             _ if now_ms - self.doc.load_t0 > LOAD_MS => {
@@ -231,8 +234,8 @@ impl Viewer {
 
     /// Load `marker`'s page is complete and has diagrams to draw: the shim, each library and the run, then the
     /// progress poll. A library that cannot be read is logged; its blocks fail in the page.
-    fn begin_drawing(&mut self, marker: u64, now_ms: f64) -> Vec<Effect> {
-        self.doc.drawing = Drawing::Running { since: now_ms };
+    fn begin_drawing(&mut self, marker: u64, doc_h: f64, top_hint: f64, now_ms: f64) -> Vec<Effect> {
+        self.doc.drawing = Drawing::Running { since: now_ms, doc_h, top_hint };
         let Some(cache) = self.renderers.clone() else { return Vec::new() };
         let draws = self.doc.diagrams.draws.clone();
         let mut fx = vec![Effect::Eval(diagrams::shim().to_string(), Reply::Drawing { marker })];
@@ -242,8 +245,25 @@ impl Viewer {
                 Err(e) => fx.push(log(json!({"ev": "diagrams", "renderer": kind.id(), "error": e.to_string()}))),
             }
         }
-        fx.push(Effect::Eval(diagrams::run(&draws, self.theme.theme.dark), Reply::Drawing { marker }));
+        fx.push(Effect::Eval(diagrams::run(&draws, self.doc.diagrams.dark), Reply::Drawing { marker }));
         fx.extend(self.poll_diagrams(marker));
+        fx.push(Effect::After(DIAGRAMS_MS as u64 + SILENT_GRACE_MS, Timer::DiagramsLimit { marker }));
+        fx
+    }
+
+    /// Load `marker`'s drawing has had its time and the grace after it, and the page has not said it is done (its
+    /// thread is held): the rest is given up, and the page shows with the height it had before the drawings.
+    pub(super) fn diagrams_limit(&mut self, marker: u64, now_ms: f64) -> Vec<Effect> {
+        let Drawing::Running { doc_h, top_hint, .. } = self.doc.drawing else { return Vec::new() };
+        if marker != self.doc.marker {
+            return Vec::new();
+        }
+        self.doc.drawing = Drawing::Done;
+        let mut fx = vec![
+            log(json!({"ev": "diagrams", "silent": true})),
+            Effect::Eval(diagrams::give_up(), Reply::Drawing { marker }),
+        ];
+        fx.extend(self.page_ready(marker, doc_h, top_hint, now_ms));
         fx
     }
 
@@ -267,7 +287,7 @@ impl Viewer {
     /// The progress poll's answer: once nothing is left, or the time limit has passed (the rest given up), the page's
     /// height is read again and the page shows; else it is asked again `READY_EVERY_MS` later.
     pub(super) fn diagrams_answered(&mut self, marker: u64, answer: Option<String>, now_ms: f64) -> Vec<Effect> {
-        let Drawing::Running { since } = self.doc.drawing else { return Vec::new() };
+        let Drawing::Running { since, .. } = self.doc.drawing else { return Vec::new() };
         if marker != self.doc.marker {
             return Vec::new();
         }
@@ -290,9 +310,16 @@ impl Viewer {
     /// issued (a container the document's own HTML made up is not kept).
     pub(super) fn drawn_answered(&mut self, marker: u64, answer: Option<String>) -> Vec<Effect> {
         let Some(cache) = self.renderers.as_ref().filter(|_| marker == self.doc.marker) else { return Vec::new() };
-        let drawn: Vec<(String, String)> = script::decode(answer).unwrap_or_default();
-        let keys = &self.doc.diagrams.keys;
-        let kept: Vec<(String, String)> = drawn.into_iter().filter(|(k, _)| keys.contains(k)).collect();
+        let drawn: Vec<(String, String, String)> = script::decode(answer).unwrap_or_default();
+        let d = &self.doc.diagrams;
+        // the key is derived again from the text drawn: a container the document's HTML made up under a real key,
+        // holding other text, does not put its drawing there
+        let drew = |key: &str, text: &str| {
+            d.keys.iter().any(|k| k == key)
+                && d.draws.iter().any(|&kind| renderers::svg_key(kind, renderers::renderer(kind).version, d.dark, text) == key)
+        };
+        let kept: Vec<(String, String)> =
+            drawn.into_iter().filter(|(k, text, _)| drew(k, text)).map(|(k, _, html)| (k, html)).collect();
         if kept.is_empty() {
             return Vec::new();
         }

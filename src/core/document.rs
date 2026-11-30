@@ -14,6 +14,8 @@ pub struct PageDiagrams {
     pub states: Option<States>,
     /// The drawings cache keys its build issued.
     pub keys: Vec<String>,
+    /// The theme it was built for, dark or light: the keys' and the drawings' theme.
+    pub dark: bool,
 }
 
 /// Where the latest load's drawing is.
@@ -21,8 +23,9 @@ pub struct PageDiagrams {
 pub enum Drawing {
     /// Not begun: the next complete ready answer begins it, when the page has renderers to run.
     Idle,
-    /// Begun at this time (ms since the viewer started): the time limit counts from it.
-    Running { since: f64 },
+    /// Begun at this time (ms since the viewer started): the time limit counts from it. With the page's height and
+    /// top hint before the drawings, for a page that stays silent past the limit.
+    Running { since: f64, doc_h: f64, top_hint: f64 },
     /// Every container drawn or failed, or the time limit passed: the next ready answer shows the page.
     Done,
 }

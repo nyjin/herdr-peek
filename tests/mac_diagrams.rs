@@ -67,6 +67,10 @@ mod mac {
             answer
         }
 
+        fn set_frame(&self, w: f64, h: f64) {
+            self.0.set_frame(w, h);
+        }
+
         fn wait(&self, ms: u64) {
             let until = Instant::now() + Duration::from_millis(ms);
             spin("a wait", || Instant::now() >= until);

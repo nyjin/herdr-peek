@@ -23,7 +23,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 /// Raised whenever an adapter changes what it draws, so drawings cached by the old adapter are not reused (it is
 /// part of the drawings cache's key).
-pub const ADAPTER_REVISION: u32 = 1;
+pub const ADAPTER_REVISION: u32 = 2;
 
 /// D2's `index.js` as a classic script: the module's `export{<name> as D2}` dropped, its body wrapped in a function
 /// of its own (its top-level `var`s stay inside), and the class put on `globalThis`. An error when the file does not
@@ -105,10 +105,16 @@ pub fn library(cache: &Path, kind: Kind) -> io::Result<Arc<str>> {
 /// HTML that goes in the container. Registered on `window.__peekAdapters`.
 const MERMAID: &str = r#"(window.__peekAdapters = window.__peekAdapters || {}).mermaid = {
   setup: async (dark) => {
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default' });
+    // a block with an error shows its code and the message; Mermaid's own error drawing would land in the body
+    mermaid.initialize({
+      startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default', suppressErrorRendering: true,
+    });
   },
-  // Mermaid scopes the drawing's styles and markers to `id`
-  draw: async (text, id) => (await mermaid.render(id, text)).svg,
+  // Mermaid scopes the drawing's styles and markers to `id`; what a failed render leaves in the body goes
+  draw: async (text, id) => {
+    try { return (await mermaid.render(id, text)).svg; }
+    finally { for (const p of ['d', 'i']) { const n = document.getElementById(p + id); if (n) n.remove(); } }
+  },
 };"#;
 
 /// Graphviz assumes a white background: on a dark page its drawing sits on a light card.
@@ -126,24 +132,25 @@ const GRAPHVIZ: &str = r#"(window.__peekAdapters = window.__peekAdapters || {}).
 
 /// D2 with no worker of its own (its worker never answers in Chrome): the worker's code runs on the main thread
 /// through the shim's stand-in `Worker`, restored once the instance has it. Its drawing has no size of its own: it is
-/// given one, no wider than the container and no taller than 80% of the viewport.
+/// given one in CSS, its natural width at most, no taller than 80% of the viewport and no wider than its container, so
+/// a cached drawing fits a pane of another size too.
 const D2: &str = r#"(window.__peekAdapters = window.__peekAdapters || {}).d2 = {
   setup: async () => {
     const restore = __peekFakeWorker();
     try { window.__peekD2 = new D2(); } finally { restore(); }
     await window.__peekD2.ready;
   },
-  draw: async (text, id, dark, display, el) => {
+  draw: async (text, id, dark) => {
     const svg = await window.__peekD2.renderSVG(text);
     const box = document.createElement('div');
     box.innerHTML = svg;
     const s = box.querySelector('svg');
     const vb = s && s.viewBox && s.viewBox.baseVal;
     if (vb && vb.width > 0 && vb.height > 0) {
-      const room = Math.max(100, el.clientWidth - (dark ? 24 : 0));
-      const k = Math.min(1, room / vb.width, (0.8 * window.innerHeight) / vb.height);
-      s.setAttribute('width', String(Math.round(vb.width * k)));
-      s.setAttribute('height', String(Math.round(vb.height * k)));
+      s.removeAttribute('width');
+      s.removeAttribute('height');
+      const vh = (80 * vb.width / vb.height).toFixed(3);
+      s.setAttribute('style', 'width: min(' + Math.round(vb.width) + 'px, ' + vh + 'vh); max-width: 100%; height: auto;');
     }
     return __peekCard(box.innerHTML, dark);
   },
@@ -220,12 +227,23 @@ pub fn shim() -> &'static str {
 /// of the id it draws. Each block draws in its own `try`: a drawn one gets `data-drawn` and its drawing, a failed one
 /// keeps its code with the error under it. `window.__peekDiagrams` counts what is left and what failed.
 pub fn run(kinds: &[Kind], dark: bool) -> String {
+    run_within(kinds, dark, LIMIT_MS)
+}
+
+/// How long a page's diagrams may take to draw: then the blocks not drawn yet show their code and "renderer timed
+/// out", and the page shows.
+pub const LIMIT_MS: f64 = 5_000.0;
+
+/// `run` with the time limit `limit_ms` (tests).
+pub fn run_within(kinds: &[Kind], dark: bool, limit_ms: f64) -> String {
     let ids: Vec<&str> = kinds.iter().map(|k| k.id()).collect();
-    format!("({RUN})({})", json!({ "kinds": ids, "dark": dark }))
+    format!("({RUN})({})", json!({ "kinds": ids, "dark": dark, "limit": limit_ms }))
 }
 
 const RUN: &str = r#"function (a) {
   const st = window.__peekDiagrams = { left: 0, failed: 0, over: false, fresh: [] };
+  // past this time the blocks not drawn yet are given up, so a page of many blocks shows within the limit
+  const end = performance.now() + a.limit;
   const fail = (els, msg) => {
     for (const el of els) {
       if (el.hasAttribute('data-drawn') || el.hasAttribute('data-failed')) continue;
@@ -255,6 +273,12 @@ const RUN: &str = r#"function (a) {
       if (ad) { try { await ad.setup(a.dark); } catch (e) { setupErr = String((e && e.message) || e); } }
       for (const [key, els] of groups) {
         if (st.over) return;
+        if (performance.now() > end) {
+          st.failed += 1;
+          fail(els, 'renderer timed out');
+          st.left -= 1;
+          continue;
+        }
         try {
           if (setupErr) throw new Error(setupErr);
           const first = els[0];
@@ -263,7 +287,7 @@ const RUN: &str = r#"function (a) {
           const html = await ad.draw(text, 'peek-' + key, a.dark, display, first);
           if (st.over) return;
           for (const el of els) { el.innerHTML = html; el.setAttribute('data-drawn', ''); }
-          if (first.hasAttribute('data-key')) st.fresh.push([key, html]);
+          if (first.hasAttribute('data-key')) st.fresh.push([key, text, html]);
         } catch (e) {
           if (st.over) return;
           st.failed += 1;
@@ -300,7 +324,7 @@ pub fn give_up() -> String {
         .to_string()
 }
 
-/// `[[key, html], …]` (JSON): the drawings made on this load, for the drawings cache.
+/// `[[key, text, html], …]` (JSON): the drawings made on this load and the text each drew, for the drawings cache.
 pub fn drawn() -> String {
     "(() => { const s = window.__peekDiagrams; return JSON.stringify(s ? s.fresh : []); })()".to_string()
 }

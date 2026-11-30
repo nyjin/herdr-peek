@@ -74,8 +74,7 @@ const SOURCE_LINES: usize = 50_000;
 const MARKDOWN_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS)
-    .union(Options::ENABLE_FOOTNOTES)
-    .union(Options::ENABLE_MATH);
+    .union(Options::ENABLE_FOOTNOTES);
 
 static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
@@ -210,6 +209,42 @@ impl<'a> Diagrams<'a> {
         format!("<{tag} class=\"peek-hint\">{}</{tag}>\n", esc(&text))
     }
 
+    /// `text`'s events. Math is parsed only when it is ready: otherwise the page reads exactly as it did before math
+    /// existed (`**$HOME** and **$PATH**` stays two bold words), and only the hint above the first display math is
+    /// placed, from a second parse that has math. With math ready, inline math whose dollar signs touch a word
+    /// (`$HOME/bin:$PATH`, `US$5`) or a brace (`${A}`) is text: shell and prices, not TeX.
+    fn parse<'e>(&mut self, text: &'e str) -> Vec<Event<'e>> {
+        let math = !self.plain && self.state(Kind::Math) == State::Ready;
+        let options = if math { MARKDOWN_OPTIONS.union(Options::ENABLE_MATH) } else { MARKDOWN_OPTIONS };
+        let (mut events, ranges): (Vec<Event<'e>>, Vec<std::ops::Range<usize>>) =
+            Parser::new_ext(text, options).into_offset_iter().unzip();
+        if math {
+            for (ev, range) in events.iter_mut().zip(&ranges) {
+                if matches!(ev, Event::InlineMath(_)) && !tight_math(text, range) {
+                    *ev = dollars_back(std::mem::replace(ev, Event::SoftBreak));
+                }
+            }
+            return events;
+        }
+        if self.plain {
+            return events;
+        }
+        let Some(at) = first_display_math(text) else { return events };
+        // the innermost block holding it gets the hint as its first line
+        let block = (0..events.len()).rev().find(|&i| {
+            let holds = matches!(
+                events[i],
+                Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item | Tag::TableCell)
+            );
+            holds && ranges[i].start <= at && at < ranges[i].end
+        });
+        let hint = self.hint(Kind::Math, "span");
+        if let (Some(i), false) = (block, hint.is_empty()) {
+            events.insert(i + 1, Event::InlineHtml(hint.into()));
+        }
+        events
+    }
+
     /// The events of a Markdown document with its diagram blocks and math made into containers (or hints).
     fn events<'e>(&mut self, events: Vec<Event<'e>>) -> Vec<Event<'e>> {
         if self.plain {
@@ -304,6 +339,31 @@ impl<'a> Diagrams<'a> {
         html::push_html(&mut out, self.block(kind, text, code).into_iter());
         out
     }
+}
+
+/// Where the first display math (`$$…$$`) starts in `text`, when it comes before any `math` fence (a fence gets the
+/// math hint itself).
+fn first_display_math(text: &str) -> Option<usize> {
+    let options = MARKDOWN_OPTIONS.union(Options::ENABLE_MATH);
+    for (ev, range) in Parser::new_ext(text, options).into_offset_iter() {
+        match ev {
+            Event::DisplayMath(_) => return Some(range.start),
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) if Kind::for_fence(&info) == Some(Kind::Math) => {
+                return None
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether inline math at `range` of `text` stands apart from the words around it: no letter or digit just before
+/// its opening dollar sign, and no letter, digit, `_` or `{` just after its closing one.
+fn tight_math(text: &str, range: &std::ops::Range<usize>) -> bool {
+    let before = text[..range.start].chars().next_back();
+    let after = text[range.end..].chars().next();
+    !before.is_some_and(|c| c.is_alphanumeric())
+        && !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '{' || c == '$')
 }
 
 /// `code` inside the container `open`.
@@ -426,6 +486,7 @@ const DIAGRAM_CSS: &str = "\
 font-family: -apple-system, sans-serif; }
 .peek-diagram { margin: .8em 0; overflow-x: auto; }
 .peek-diagram > svg { max-width: 100%; }
+.peek-diagram[data-renderer=graphviz] svg, .peek-diagram[data-renderer=d2] svg { max-width: 100%; height: auto; }
 .peek-diagram-error { display: block; color: var(--subtext0); font-size: .85em; white-space: pre-wrap; margin: .3em 0; }
 ";
 
@@ -436,7 +497,8 @@ body.image img { max-width: 100%; height: auto; }
 ";
 
 fn markdown(text: &str, absolute_base: Option<&str>, d: &mut Diagrams) -> String {
-    let events = d.events(with_heading_ids(Parser::new_ext(text, MARKDOWN_OPTIONS).collect()));
+    let parsed = with_heading_ids(d.parse(text));
+    let events = d.events(parsed);
     let mut out = String::with_capacity(text.len() * 3 / 2);
     match absolute_base {
         None => html::push_html(&mut out, events.into_iter()),
