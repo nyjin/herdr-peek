@@ -214,9 +214,9 @@ command = "nyjin.peek:toggle-view"
 
 ## Diagrams and math
 
-peek draws Mermaid, Graphviz and D2 diagrams and math in the page. Each format has a renderer that peek downloads
-only when you turn it on. Run the herdr action `peek: diagrams` to open the list. The first time a page shows a
-format you have not turned on, peek opens it for you once the page is on screen, and never again:
+Each diagram format has a renderer of its own, which peek downloads only when you turn it on. Run the herdr action
+`peek: diagrams` to open the list. The first time a page shows a format you have not turned on, peek opens it for
+you once the page is on screen, and never again:
 
 | Format | Written as | Download |
 |---|---|---|
@@ -262,7 +262,12 @@ Under Ghostty, code uses Ghostty's `font-family`. After changing the terminal's 
 ## Limitations
 
 - Folders open nothing yet.
-- Other diagram languages, such as PlantUML, show as code.
+- Formats not listed in [Diagrams and math](#diagrams-and-math), such as PlantUML or Vega-Lite, show as code.
+- Mermaid architecture diagrams draw only Mermaid's built-in icons. Icon packs such as `logos:aws-s3` load from the
+  network, and peek's pages load nothing from it.
+- A page's diagrams have 5 seconds to draw. A block still drawing after that shows its code and "renderer timed out".
+- With math turned on, a line such as `**$HOME** and **$PATH**` reads the text between the two dollar signs as math
+  and loses its bold.
 - Select to open has the limits in [Why selecting works through the clipboard](#why-selecting-works-through-the-clipboard).
 - `/tmp` may be emptied on restart: copy the screenshots you want to keep.
 - WezTerm shows the pages only in a nightly build (20261129 checked) with `enable_kitty_graphics = true` in
