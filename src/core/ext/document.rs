@@ -354,6 +354,21 @@ impl Viewer {
         }
     }
 
+    /// A renderer was installed, updated or removed: the page is shown again where the reader was when a format it
+    /// has changed state; otherwise nothing.
+    pub fn renderers_changed(&mut self, _now_ms: f64) -> Vec<Effect> {
+        let Some(cache) = self.renderers.as_ref() else { return Vec::new() };
+        let now = renderers::States::read(cache);
+        let Some(was) = self.doc.diagrams.states.replace(now) else { return Vec::new() };
+        if !self.doc.diagrams.uses.iter().any(|&k| now.get(k) != was.get(k)) {
+            return Vec::new();
+        }
+        match Place::current(&self.doc, &self.vp) {
+            Some(place) => self.open(place.item, place.mode, Some(place.top)),
+            None => Vec::new(),
+        }
+    }
+
     /// The pane changed size: with a page shown, keep the element at the top of the screen at the top (a relayout);
     /// with none, measure it and draw the bar again.
     pub fn resized(&mut self, now_ms: f64) -> Vec<Effect> {

@@ -1249,3 +1249,35 @@ fn a_reload_keeps_the_place_with_diagrams() {
     assert!(v.doc.loaded);
     assert_eq!((v.vp.doc_h, v.vp.view_top), (6000.0, 7));
 }
+
+#[test]
+fn a_renderer_change_reopens_a_page_that_uses_it() {
+    let e = env();
+    let cache = Temp::new();
+    std::fs::write(&e.doc, "# Doc\n\n```mermaid\ngraph TD; A-->B\n```\n").unwrap();
+    let mut v = viewer(&e);
+    v.renderers = Some(cache.root.clone());
+    load(&mut v, item_at(&e.doc), None);
+    assert!(v.doc.loaded, "Mermaid is off: the page shows its code at once");
+    v.vp.view_top = 9;
+    // Mermaid is installed meanwhile
+    let r = renderer(Kind::Mermaid);
+    for f in r.files {
+        common::write_file(&cache.root.join("mermaid").join(r.version), f.local, "/* stand-in */");
+    }
+    let fx = v.handle(Event::RenderersChanged, 50.0);
+    let [Effect::Measure(Measure::Open(ask))] = fx.as_slice() else { panic!("{fx:?}") };
+    assert_eq!((ask.item.path.as_deref(), ask.mode, ask.keep_top), (Some(e.doc.as_path()), Mode::Rendered, Some(9)));
+}
+
+#[test]
+fn a_change_elsewhere_leaves_the_page_alone() {
+    let e = env();
+    let cache = Temp::new();
+    std::fs::write(&e.doc, "# Doc\n\n```mermaid\ngraph TD; A-->B\n```\n").unwrap();
+    let mut v = viewer(&e);
+    v.renderers = Some(cache.root.clone());
+    load(&mut v, item_at(&e.doc), None);
+    std::fs::create_dir_all(cache.root.join("graphviz/0.0.1")).unwrap();
+    assert_eq!(v.handle(Event::RenderersChanged, 50.0), vec![]);
+}

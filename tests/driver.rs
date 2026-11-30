@@ -1,5 +1,7 @@
 //! The driver over fake adapters: `driver::execute` runs effects in order, and what comes back is posted as events;
 //! failures reach the core with their cause (Task 8 ruling B).
+mod common;
+
 use peek::base::ansi;
 use peek::base::geom::{self, Geometry};
 use peek::base::platform::{
@@ -360,4 +362,19 @@ fn the_web_view_follows_the_cores_dpr() {
     core.vp.dpr = 2.0;
     driver::step(&mut core, &p, Event::PointerDone, 2.0);
     assert_eq!(*web.dprs.borrow(), [1.0, 2.0], "a changed dpr is given");
+}
+
+#[test]
+fn the_stamp_reaches_the_viewer() {
+    let tmp = common::Temp::new();
+    let stamp = tmp.root.join("renderers/changed");
+    std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    driver::follow_renderers(stamp.clone(), move |ev| tx.lock().unwrap().send(ev).unwrap());
+    // the follower has read the stamp's time (none yet) before it changes
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    std::fs::write(&stamp, "").unwrap();
+    let ev = rx.recv_timeout(std::time::Duration::from_secs(2)).expect("the change is posted within 2 s");
+    assert_eq!(ev, Event::RenderersChanged);
 }

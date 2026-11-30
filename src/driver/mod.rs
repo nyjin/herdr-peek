@@ -7,7 +7,7 @@ use crate::base::geom::{Viewport, TERMINAL_BUDGET};
 use crate::base::input::{self, Input, Key};
 use crate::base::platform::{CopyError, CopyHandler, Payload, Platform, Png, Poster, Tty};
 use crate::core::{Effect, Event, Reading, Viewer};
-use crate::services::{herdr, state, theme};
+use crate::services::{herdr, renderers, state, theme};
 use std::any::Any;
 use std::cell::RefCell;
 use std::fs::File;
@@ -87,6 +87,8 @@ pub fn run(p: Platform, source: &str, path: Option<&Path>) -> io::Result<()> {
     let mut core = Viewer::new(vp, base, sys.double_click_ms, sys.dark);
     core.density.scales = sys.scales.clone();
     core.density.default_font_pt = sys.default_font_pt;
+    let cache = renderers::cache_from_env();
+    core.renderers = Some(cache.clone());
     let (main, tty) = (p.main.clone(), p.tty.clone());
     follow_dpr(&p, vp.dpr);
     VIEWER.with(|v| *v.borrow_mut() = Some((core, p)));
@@ -95,6 +97,9 @@ pub fn run(p: Platform, source: &str, path: Option<&Path>) -> io::Result<()> {
     if path.is_none() {
         follow_state(source.to_string(), main.poster());
     }
+    let post = main.poster();
+    follow_renderers(renderers::stamp(&cache), move |ev| post(Box::new(move || dispatch(ev))));
+    update_renderers(cache, main.poster());
     read_input(tty, main.poster());
     main.run();
     Ok(())
@@ -341,6 +346,43 @@ fn read_input(tty: Arc<dyn Tty + Send + Sync>, post: Poster) {
                 }
             }));
         }
+    });
+}
+
+/// Follow the renderers' change stamp (`renderers::stamp`): each change of its modification time, checked every
+/// 500 ms, posts `Event::RenderersChanged`. A popup's install has no pane to tell, so the stamp is the signal.
+pub fn follow_renderers(stamp: PathBuf, post: impl Fn(Event) + Send + 'static) {
+    std::thread::spawn(move || {
+        let read = || std::fs::metadata(&stamp).and_then(|m| m.modified()).ok();
+        let mut last = read();
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let now = read();
+            if now != last {
+                last = now;
+                post(Event::RenderersChanged);
+            }
+        }
+    });
+}
+
+/// The automatic update at the start (spec "Updates"): a ticked renderer whose pinned version is not there yet is
+/// downloaded in the background, and the result logged in one line; nothing when every ticked one is ready.
+fn update_renderers(cache: PathBuf, post: Poster) {
+    std::thread::spawn(move || {
+        let results = renderers::update_ticked(&cache, &renderers::cdn());
+        if results.is_empty() {
+            return;
+        }
+        let parts: Vec<String> = results
+            .iter()
+            .map(|(kind, r)| match r {
+                Ok(()) => format!("{} updated", kind.label()),
+                Err(e) => format!("{} not updated: {e}", kind.label()),
+            })
+            .collect();
+        let line = format!("renderers: {}", parts.join("; "));
+        post(Box::new(move || note(&line)));
     });
 }
 

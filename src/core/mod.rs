@@ -122,6 +122,7 @@ impl Viewer {
             Event::Resized => self.resized(now_ms),
             Event::StateChanged { state, first } => self.on_state(state, first, now_ms),
             Event::FileChanged(path) => self.file_changed(&path),
+            Event::RenderersChanged => self.renderers_changed(now_ms),
             Event::PointerDone => self.pointer_done(now_ms),
             Event::Evaluated(reply, answer) => self.replied(reply, answer, now_ms),
             Event::Timer(timer) => self.timer(timer, now_ms),
@@ -208,6 +209,8 @@ pub enum Event {
     StateChanged { state: ViewState, first: bool },
     /// The shown file changed.
     FileChanged(PathBuf),
+    /// A diagram renderer was installed, updated or removed (the renderers' change stamp moved).
+    RenderersChanged,
     /// An `Effect::PointerDone`, handed back.
     PointerDone,
     /// A script's answer (`None` when it failed), with the reply its `Effect::Eval` named.
