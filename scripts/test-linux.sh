@@ -31,6 +31,15 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
     docker build -q -t "$image" -f "$dockerfile" "$top/scripts" >/dev/null
 fi
 
+# The diagram tests' renderer cache and whether a missing one fails, passed on when set: the cache must lie in a
+# mounted checkout (under its `target/`, say).
+envs=()
+for var in PEEK_TEST_RENDERERS PEEK_TESTS_REQUIRE_RENDERERS; do
+    if [ -n "${!var:-}" ]; then
+        envs+=(-e "$var=${!var}")
+    fi
+done
+
 volume="peek-target-$(printf '%s' "${top##*/}" | tr -c 'A-Za-z0-9_.-' '-')"
 
 log=$(mktemp "${TMPDIR:-/tmp}/peek-test-linux.XXXXXX")
@@ -41,6 +50,7 @@ status=0
 # merged here they can split a `test result:` line, which the total below would then miss.
 docker run --rm \
     "${mounts[@]}" \
+    ${envs[@]+"${envs[@]}"} \
     -v "$volume:/target" \
     -v peek-cargo:/usr/local/cargo/registry \
     -e CARGO_TARGET_DIR=/target \

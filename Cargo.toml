@@ -53,6 +53,10 @@ harness = false
 name = "mac_page_height"
 harness = false
 
+[[test]]
+name = "mac_diagrams"
+harness = false
+
 # On Linux Chrome may only be started from the main thread (`cdp::launch`), which the test harness does not give a
 # test either
 [[test]]
@@ -65,6 +69,10 @@ harness = false
 
 [[test]]
 name = "cdp_webview"
+harness = false
+
+[[test]]
+name = "cdp_diagrams"
 harness = false
 
 # `cli::watch::ensure_running` starts `<current exe> watch --spawn`: the test binary answers that call itself

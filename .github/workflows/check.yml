@@ -20,5 +20,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # the diagram renderers the cdp and mac diagram tests draw with, fetched once per pin (src/services/renderers.rs)
+      - uses: actions/cache@v4
+        id: renderers
+        with:
+          path: ${{ runner.temp }}/peek-renderers
+          key: peek-renderers-${{ hashFiles('src/services/renderers.rs') }}
+
+      - name: Diagram renderers
+        if: steps.renderers.outputs.cache-hit != 'true'
+        run: XDG_CACHE_HOME="$RUNNER_TEMP/peek-renderers" cargo run --quiet -- diagrams --install mermaid graphviz d2 math
+
       - name: Tests
+        env:
+          PEEK_TEST_RENDERERS: ${{ runner.temp }}/peek-renderers/peek/renderers
+          # a diagram test that found no renderer would hide a broken one
+          PEEK_TESTS_REQUIRE_RENDERERS: "1"
         run: cargo test
