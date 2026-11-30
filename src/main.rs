@@ -9,7 +9,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let pane = std::env::var("HERDR_PANE_ID").unwrap_or_default();
     // Any run inside herdr makes sure select to open has its watcher, as `watch --ensure` does on every pane focus, so
-    // it needs no herdr restart after an install or once its watcher has left.
+    // it needs no herdr restart after an install, an update or once its watcher has left.
     if matches!(args.first().map(String::as_str), Some("link" | "action" | "viewer")) {
         peek::cli::watch::ensure_running();
     }
@@ -24,7 +24,7 @@ fn main() -> ExitCode {
         Some("action") if args.len() == 2 => peek::cli::link::run_action(&args[1], &pane),
         Some("viewer") => peek::compose::viewer(args.get(1).map(std::path::Path::new)),
         Some("watch") if args.get(1).is_some_and(|a| a == "--spawn") => peek::cli::watch::spawn(),
-        // the `pane.focused` hook: one lock check, and a start only when no watcher runs
+        // the `pane.focused` hook: starts a watcher when none runs, or when another installation's runs
         Some("watch") if args.len() == 2 && args[1] == "--ensure" => {
             peek::cli::watch::ensure_running();
             Ok(())

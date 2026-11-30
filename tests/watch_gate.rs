@@ -36,9 +36,13 @@ fn main() {
     // a watcher that loses the race to start builds no clipboard (on WSL that is a PowerShell host)
     let socket = dir.path().join("herdr.sock");
     let _held = peek::unix::lock::try_lock(&peek::cli::watch::lock_path(&socket)).unwrap().expect("the lock");
-    // while a watcher holds the lock, the check every pane focus makes (`peek watch --ensure`) starts none
+    // while a watcher holds the lock, the check every pane focus makes (`peek watch --ensure`) starts none; and one
+    // that names no peek (from a version before takeovers) is not waited for, or every pane focus would wait
+    let asked = std::time::Instant::now();
     peek::cli::watch::ensure_running();
     assert_eq!(std::fs::read_to_string(&record).unwrap(), "watch --spawn\n", "no second start");
+    // under the 2 s a takeover waits, with room for a slow test machine
+    assert!(asked.elapsed() < std::time::Duration::from_millis(1500), "waited {:?}", asked.elapsed());
     println!("test ensure_running_starts_none_while_a_watcher_runs ... ok");
 
     let mut built = false;
@@ -73,5 +77,52 @@ fn main() {
     assert!(after.contains("clipboard unavailable: still no display; exiting"), "{after}");
     assert_eq!(after.lines().count(), 1, "then started afresh: {after}");
     println!("test the_last_log_stays_while_the_clipboard_is_built ... ok");
-    println!("\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+
+    // an update leaves the old installation's watcher running: it names the peek it runs, stays when that peek asks,
+    // and leaves once another peek has put its own name there (`ensure_running` from the new installation)
+    let server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let owner = peek::cli::watch::owner_path(&socket);
+    // the run above named this peek too: gone, so that the name below is the new watcher's, written once it holds the
+    // lock
+    std::fs::remove_file(&owner).unwrap();
+    let watcher = std::thread::spawn(|| peek::cli::watch::run(|| Ok(Box::new(Still)), |_| Ok(None)));
+    let me = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+    let named = std::time::Instant::now();
+    while std::fs::read(&owner).ok().as_deref() != Some(me.as_os_str().as_encoded_bytes()) {
+        assert!(named.elapsed() < std::time::Duration::from_secs(5), "the watcher names no peek: {owner:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    peek::cli::watch::ensure_running();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!watcher.is_finished(), "its own peek leaves the watcher running");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "watch --spawn\n", "and starts none");
+    println!("test ensure_running_leaves_its_own_peeks_watcher ... ok");
+
+    std::fs::write(&owner, "/another/installation/peek").unwrap();
+    let asked = std::time::Instant::now();
+    while !watcher.is_finished() {
+        assert!(asked.elapsed() < std::time::Duration::from_secs(3), "the watcher did not leave");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(watcher.join().unwrap().is_ok());
+    let left = std::fs::read_to_string(&log).unwrap();
+    assert!(left.contains("another peek takes over"), "{left}");
+    drop(server);
+    println!("test a_watcher_leaves_when_another_peek_takes_it_over ... ok");
+    println!("\ntest result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+}
+
+/// A clipboard nobody writes to.
+struct Still;
+
+impl peek::base::platform::ClipboardWatcher for Still {
+    fn change_id(&self) -> Result<u64, String> {
+        Ok(0)
+    }
+    fn text(&self) -> Option<String> {
+        None
+    }
+    fn is_peek_copy(&self) -> bool {
+        false
+    }
 }

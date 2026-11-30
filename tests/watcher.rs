@@ -90,6 +90,67 @@ fn ensure_starts_a_watcher_when_none_runs() {
 }
 
 #[test]
+fn a_peek_from_another_installation_takes_the_watcher_over() {
+    // `herdr plugin update` installs peek in a new folder and leaves the old installation, and its watcher, running:
+    // the new peek's first run asks that watcher to leave and starts its own, so an update needs no herdr restart.
+    // The same peek asking again changes nothing.
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    // Off: the watcher must not read the clipboard of whoever runs the tests.
+    fs::write(state.join("select"), "off").unwrap();
+    let socket = tmp.path().join("s.sock");
+    let server = UnixListener::bind(&socket).unwrap();
+    // two installations, reached through the temp folder's /var -> /private/var link
+    let install = |name: &str| {
+        let peek = tmp.path().join(name).join("peek");
+        fs::create_dir_all(peek.parent().unwrap()).unwrap();
+        fs::copy(common::PEEK, &peek).unwrap();
+        peek
+    };
+    let (old, new) = (install("old"), install("new"));
+    let peek = |exe: &Path| {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.env("PEEK_STATE_DIR", &state)
+            .env("HERDR_SOCKET_PATH", &socket)
+            .env("PEEK_WATCH_CHECK_MS", "200")
+            .env("PEEK_ACCESS", "local");
+        cmd
+    };
+    let ensure = |exe: &Path| {
+        let out = peek(exe).args(["watch", "--ensure"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    let log = || fs::read_to_string(state.join("watch.log")).unwrap_or_default();
+    let wait_for = |what: &str, done: &dyn Fn(&str) -> bool| {
+        let started = Instant::now();
+        while !done(&log()) {
+            assert!(started.elapsed() < Duration::from_secs(5), "{what}: {}", log());
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    let mut watcher = peek(&old).arg("watch").spawn().unwrap();
+    wait_for("the old watcher starts", &|log| log.contains("started"));
+    ensure(&old);
+    thread::sleep(Duration::from_millis(600));
+    assert!(watcher.try_wait().unwrap().is_none(), "its own peek leaves the watcher running: {}", log());
+
+    ensure(&new);
+    let left = exits_within(&mut watcher, Duration::from_secs(3));
+    if !left {
+        let _ = watcher.kill();
+    }
+    assert!(left, "the old watcher should leave: {}", log());
+    // the new watcher starts its log afresh, without the old one's last line
+    wait_for("the new watcher starts", &|log| log.contains("started") && !log.contains("takes over"));
+
+    drop(server);
+    fs::remove_file(&socket).unwrap();
+    wait_for("the new watcher leaves with the server", &|log| log.contains("herdr server gone"));
+}
+
+#[test]
 fn a_watcher_whose_binary_is_removed_leaves() {
     // An update of the plugin removes the old version's `.release/<version>/` (bin/peek): its watcher, running from
     // there, must leave so that the next peek run starts the new one

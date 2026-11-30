@@ -10,7 +10,9 @@
 //! hook or from any other peek run that finds no watcher (`ensure_running`). herdr runs startup hooks only when its
 //! server starts, not after an install or an update, so the `pane.focused` hook (`peek watch --ensure`) is that run
 //! too. It exits when the server's socket stops answering, or when the peek binary is replaced (the next pane focus
-//! or peek run starts the new one).
+//! or peek run starts the new one). An update installs peek in a new folder and leaves the old installation, and its
+//! watcher, running: the watcher names its peek in `watch-<hash>.owner` and exits when another peek has put its own
+//! name there, and that peek starts its watcher (`ensure_running`).
 use crate::base::platform::ClipboardWatcher;
 use crate::services::state;
 use crate::unix::{lock::try_lock, socket};
@@ -28,6 +30,8 @@ const TICK: Duration = Duration::from_millis(150);
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// Failed socket checks in a row before the watcher decides the server is gone.
 const MISSES: u32 = 2;
+/// How long a peek that asked another peek's watcher to leave waits for it before starting its own.
+const TAKEOVER: Duration = Duration::from_secs(2);
 
 /// Tells a clipboard change from the previous look; what was there when it started does not count. `Err`: the
 /// clipboard can no longer be seen (`ClipboardWatcher::change_id`).
@@ -72,6 +76,12 @@ pub fn run(
     let Some(_lock) = try_lock(&lock_path(&socket))? else { return Ok(()) };
     let exe = std::env::current_exe()?;
     let built = modified(&exe);
+    // named before anything else, so that a name an earlier watcher left does not send this one away
+    let owner = owner_path(&socket);
+    let me = this_peek();
+    if let Some(me) = &me {
+        let _ = name(&owner, me);
+    }
     // the log is started afresh only once the clipboard is built (or could not be): until then it still ends in the
     // last watcher's line, which turning select to open on reads (`unavailable_reason`)
     let clip = match build() {
@@ -100,6 +110,11 @@ pub fn run(
     let mut next_check = Instant::now() + every;
     loop {
         thread::sleep(TICK);
+        // a peek from another installation (an update's) asked for the watcher (`ensure_running`)
+        if me.as_deref().is_some_and(|me| names_another(&owner, me)) {
+            log.line("another peek takes over; exiting");
+            return Ok(());
+        }
         let selected = match selected_text(&mut poll, clip, state::select_enabled()) {
             Ok(selected) => selected,
             Err(why) => {
@@ -169,17 +184,30 @@ pub fn spawn() -> io::Result<()> {
         .map(|_| ())
 }
 
-/// Starts a watcher for this herdr server when none runs. Through `peek watch --spawn`, which returns at once, so
-/// the watcher is no child of a long-lived caller. Does nothing outside herdr, or where the session has no clipboard
-/// to watch (`compose::watcher_available`); failures are ignored.
+/// Starts a watcher for this herdr server when none runs, or when the one running is another peek's: an update
+/// installs peek in a new folder and leaves the old installation's watcher running, so this peek asks it to leave
+/// (its own name in `owner_path`) and starts its own once it has, waiting up to `TAKEOVER`. A watcher that names no
+/// peek, from a version before takeovers, would never answer and is left alone. Through `peek watch --spawn`, which
+/// returns at once, so the watcher is no child of a long-lived caller. Does nothing outside herdr, or where the
+/// session has no clipboard to watch (`compose::watcher_available`); failures are ignored.
 pub fn ensure_running() {
     if !crate::compose::watcher_available() {
         return;
     }
     let Some(socket) = socket_path() else { return };
-    // Free lock: no watcher. Let go of it at once; the new watcher takes it (and of two racing, one exits).
-    if !matches!(try_lock(&lock_path(&socket)), Ok(Some(_))) {
-        return;
+    let lock = lock_path(&socket);
+    if !free(&lock) {
+        let (Some(me), owner) = (this_peek(), owner_path(&socket)) else { return };
+        if !names_another(&owner, &me) || name(&owner, &me).is_err() {
+            return;
+        }
+        let asked = Instant::now();
+        while !free(&lock) {
+            if asked.elapsed() > TAKEOVER {
+                return;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
     }
     let Ok(exe) = std::env::current_exe() else { return };
     let _ = Command::new(exe)
@@ -190,15 +218,47 @@ pub fn ensure_running() {
         .status();
 }
 
+/// Whether no watcher holds `lock`. Lets go of it at once: the new watcher takes it (and of two racing, one exits).
+fn free(lock: &Path) -> bool {
+    matches!(try_lock(lock), Ok(Some(_)))
+}
+
+/// This peek binary's path with its links resolved, as it names itself in `owner_path`.
+fn this_peek() -> Option<PathBuf> {
+    std::env::current_exe().and_then(fs::canonicalize).ok()
+}
+
+/// Whether `owner` names a peek other than `me`; not when it names none.
+fn names_another(owner: &Path, me: &Path) -> bool {
+    fs::read(owner).is_ok_and(|name| !name.is_empty() && name != me.as_os_str().as_encoded_bytes())
+}
+
+/// Writes `me` into `owner` whole (a file of its own renamed over it), so that a reader never sees half a name.
+fn name(owner: &Path, me: &Path) -> io::Result<()> {
+    let part = owner.with_extension(format!("owner.{}", std::process::id()));
+    fs::write(&part, me.as_os_str().as_encoded_bytes())?;
+    fs::rename(&part, owner)
+}
+
 fn socket_path() -> Option<PathBuf> {
     std::env::var_os("HERDR_SOCKET_PATH").filter(|s| !s.is_empty()).map(PathBuf::from)
 }
 
 /// `<state dir>/watch-<hash of the socket path>.lock`: one watcher per herdr server.
 pub fn lock_path(socket: &Path) -> PathBuf {
+    server_file(socket, "lock")
+}
+
+/// `<state dir>/watch-<hash>.owner`: the path of the peek binary that runs the server's watcher, or of the one that
+/// asked to take it over.
+pub fn owner_path(socket: &Path) -> PathBuf {
+    server_file(socket, "owner")
+}
+
+fn server_file(socket: &Path, ext: &str) -> PathBuf {
     let hash = Sha256::digest(socket.as_os_str().as_encoded_bytes());
     let hex: String = hash.iter().take(6).map(|b| format!("{b:02x}")).collect();
-    state::state_dir().join(format!("watch-{hex}.lock"))
+    state::state_dir().join(format!("watch-{hex}.{ext}"))
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
