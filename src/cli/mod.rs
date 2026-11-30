@@ -1,4 +1,5 @@
 //! The entry points behind `main.rs`: `peek link`, `peek action` and select to open (`link`) and the select-to-open
-//! watcher process (`watch`). Entry points may use adapters.
+//! watcher process (`watch`), and the diagram renderers (`diagrams`). Entry points may use adapters.
+pub mod diagrams;
 pub mod link;
 pub mod watch;

@@ -1,5 +1,5 @@
-//! Files and folders: atomic writes, and private (0700) folders.
-use std::fs;
+//! Files and folders: atomic writes, private (0700) folders, and a folder's lock.
+use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,4 +50,23 @@ pub fn private_dir(dir: &Path, uid: u32) -> io::Result<()> {
 pub fn private_dir_all(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+/// `dir` (created) locked through its `.lock` file until the returned file is dropped: one process at a time
+/// downloads into or prunes a cache folder.
+pub fn lock_folder(dir: &Path) -> io::Result<File> {
+    lock_folder_saying(dir, &mut || {})
+}
+
+/// `lock_folder`, calling `waiting` first when another process holds the lock (it is downloading).
+pub fn lock_folder_saying(dir: &Path, waiting: &mut dyn FnMut()) -> io::Result<File> {
+    fs::create_dir_all(dir)?;
+    let file = File::create(dir.join(".lock"))?;
+    match file.try_lock() {
+        Ok(()) => return Ok(file),
+        Err(fs::TryLockError::WouldBlock) => waiting(),
+        Err(fs::TryLockError::Error(e)) => return Err(e),
+    }
+    file.lock()?;
+    Ok(file)
 }

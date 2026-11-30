@@ -6,6 +6,8 @@
 //! and the second uses the first one's copy. A download is unpacked into a temporary folder in the cache, checked to
 //! run (`--version`), and renamed into place, so no half-unpacked version is ever seen. A version a running viewer
 //! holds (`hold`) is never pruned. The progress is reported as `Progress` events; drawing it is the caller's.
+use crate::base::fetch;
+use crate::base::fsutil::{lock_folder, lock_folder_saying};
 use crate::base::proc::output_within;
 use serde_json::Value;
 use std::fs::{self, File};
@@ -269,28 +271,17 @@ fn prune(cache: &Path) {
 
 /// The cache's lock, as `lock`; when another holds it, `Progress::Waiting` first.
 fn lock_saying(cache: &Path, on_progress: &mut dyn FnMut(Progress)) -> io::Result<File> {
-    fs::create_dir_all(cache)?;
-    let file = File::create(cache.join(".lock"))?;
-    match file.try_lock() {
-        Ok(()) => return Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => on_progress(Progress::Waiting),
-        Err(std::fs::TryLockError::Error(e)) => return Err(e),
-    }
-    file.lock()?;
-    Ok(file)
+    lock_folder_saying(cache, &mut || on_progress(Progress::Waiting))
 }
 
 /// The cache's lock, held until the file is dropped.
 fn lock(cache: &Path) -> io::Result<File> {
-    fs::create_dir_all(cache)?;
-    let file = File::create(cache.join(".lock"))?;
-    file.lock()?;
-    Ok(file)
+    lock_folder(cache)
 }
 
 /// The feed's Stable version and its download for this platform.
 fn stable(feed_url: &str) -> io::Result<(String, String)> {
-    let json = agent(feed_url).get(feed_url).call().map_err(http)?.into_string()?;
+    let json = fetch::agent(feed_url).get(feed_url).call().map_err(fetch::io)?.into_string()?;
     let (version, url) = latest_stable(&json, platform()).ok_or_else(|| {
         let msg = format!("no Stable chrome-headless-shell for {} in the feed", platform());
         io::Error::new(io::ErrorKind::InvalidData, msg)
@@ -300,31 +291,10 @@ fn stable(feed_url: &str) -> io::Result<(String, String)> {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the feed's version {version:?} is no version")));
     }
     // a Chrome to run comes over https (a test's local server aside)
-    if !url.starts_with("https://") && !loopback(&url) {
+    if !url.starts_with("https://") && !fetch::loopback(&url) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the download {url} is not https")));
     }
     Ok((version, url))
-}
-
-/// HTTP for `url` with bounded waits, through `$HTTPS_PROXY` and the like when they are set; never for this machine
-/// itself (`127.0.0.1`, `localhost`, `[::1]`: a local server is reached directly).
-fn agent(url: &str) -> ureq::Agent {
-    let local = loopback(url);
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(60))
-        .try_proxy_from_env(!local)
-        .build()
-}
-
-/// Whether `url` names this machine itself.
-fn loopback(url: &str) -> bool {
-    let host = url.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("");
-    matches!(host, "127.0.0.1" | "localhost" | "[")
-}
-
-fn http(e: ureq::Error) -> io::Error {
-    io::Error::other(e.to_string())
 }
 
 /// Download `url` as `version`, unpack it, check it runs, and move it into place; the temporary folder goes whatever
@@ -361,7 +331,7 @@ fn install_in(
     on_progress: &mut dyn FnMut(Progress),
     keep_missing: bool,
 ) -> io::Result<PathBuf> {
-    let response = agent(url).get(url).call().map_err(http)?;
+    let response = fetch::agent(url).get(url).call().map_err(fetch::io)?;
     let bytes = response.header("Content-Length").and_then(|n| n.parse::<u64>().ok());
     on_progress(Progress::Found { version: version.into(), platform: platform().into(), bytes });
     let zip_path = tmp.join("download.zip");

@@ -4,6 +4,7 @@ pub mod access;
 pub mod ansi;
 pub mod color;
 pub mod copy_mark;
+pub mod fetch;
 pub mod fsutil;
 pub mod geom;
 pub mod image;

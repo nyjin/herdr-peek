@@ -4,6 +4,7 @@ pub mod filekind;
 pub mod herdr;
 pub mod overlay;
 pub mod page;
+pub mod renderers;
 pub mod resolve;
 pub mod script;
 pub mod select;
