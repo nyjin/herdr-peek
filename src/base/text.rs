@@ -162,3 +162,14 @@ pub fn now() -> String {
 pub fn is_web_address(s: &str) -> bool {
     s.starts_with("http://") || s.starts_with("https://")
 }
+
+/// Which of `len` rows to draw in `height` rows so that row `cursor` shows: all of them when they fit, else from the
+/// top until the cursor would fall below, then just enough further down to keep it on the last row.
+pub fn rows_shown(len: usize, height: usize, cursor: usize) -> std::ops::Range<usize> {
+    let height = height.max(1);
+    if len <= height {
+        return 0..len;
+    }
+    let start = (cursor + 1).saturating_sub(height).min(len - height);
+    start..start + height
+}

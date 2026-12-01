@@ -5,6 +5,7 @@
 //! (`state::mark_notice_shown`) and the diagrams offer's (`state::mark_diagrams_offered`).
 use crate::base::input::{self, Input, Key};
 use crate::base::platform::Tty;
+use crate::base::text::{rows_shown, take_width};
 use crate::services::herdr;
 use crate::services::herdr_keys::{self, KeyOutcome};
 use crate::services::renderers::{self, renderer, Kind, Progress, States};
@@ -143,18 +144,21 @@ fn draw(tty: &UnixTty, s: &Screen) {
 }
 
 /// Lines drawn from the top of the terminal with a blank row above the title and `PAD` columns free on each side,
-/// the line at `cursor` in reverse. Also the pick list's (`cli::pick`).
+/// the line at `cursor` in reverse. Lines too wide are cut; when they do not all fit below the title, the ones around
+/// the cursor are drawn (`base::text::rows_shown`). Also the pick list's (`cli::pick`).
 pub fn draw_padded(tty: &UnixTty, title: &str, lines: &[String], cursor: usize) {
-    let cols = tty.size().cols as usize;
+    let size = tty.size();
+    let (cols, rows) = (size.cols as usize, size.rows as usize);
     let pad = " ".repeat(PAD);
     let mut out = format!("\x1b[H\x1b[2J\r\n{pad}{title}\r\n\r\n");
-    for (i, line) in lines.iter().enumerate() {
-        let line: String = line.chars().take(cols.saturating_sub(2 * PAD)).collect();
+    for i in rows_shown(lines.len(), rows.saturating_sub(3), cursor) {
+        let line = take_width(&lines[i], cols.saturating_sub(2 * PAD), false);
         if i == cursor {
             out.push_str(&format!("{pad}\x1b[7m{line}\x1b[0m\r\n"));
         } else {
             out.push_str(&format!("{pad}{line}\r\n"));
         }
     }
-    tty.write(&out);
+    // no line break after the last row drawn: one would scroll the title off a screen the rows fill
+    tty.write(out.strip_suffix("\r\n").unwrap_or(&out));
 }

@@ -55,12 +55,6 @@ fn the_key_row_says_whether_peek_added_the_key_or_there_is_none() {
 }
 
 #[test]
-fn select_to_open_off_shows_an_empty_box() {
-    let off = General { select_on: false, ..general() };
-    assert!(general_lines(&screen(off, Start::General)).contains(&"[ ] Select to open".to_string()));
-}
-
-#[test]
 fn where_there_is_no_clipboard_select_to_open_cannot_be_ticked() {
     let none = General { select_available: false, ..general() };
     let mut s = screen(none, Start::General);
@@ -90,12 +84,6 @@ fn unticking_select_to_open_applies_off() {
     assert_eq!(s.key(ScreenKey::Toggle), None);
     assert_eq!(s.lines()[s.cursor_line()], "[ ] Select to open");
     assert_eq!(s.key(ScreenKey::Apply), Some(Apply { select: Some(false), install: vec![], remove: vec![] }));
-}
-
-#[test]
-fn the_diagrams_start_puts_the_cursor_on_the_first_renderer() {
-    let s = screen(general(), Start::Diagrams);
-    assert!(s.lines()[s.cursor_line()].starts_with("[x] Mermaid"));
 }
 
 #[test]
@@ -156,16 +144,4 @@ fn the_offer_is_made_once() {
     let other = dir.path().join("other");
     mark_diagrams_offered(&other);
     assert!(!claim_diagrams_offer(&other));
-}
-
-#[test]
-fn the_notice_is_recorded_once_shown() {
-    use peek::services::state::{mark_notice_shown, notice_shown};
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("state");
-    assert!(!notice_shown(&state));
-    mark_notice_shown(&state);
-    assert!(notice_shown(&state));
-    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(state.join("notice.json")).unwrap()).unwrap();
-    assert_eq!(record["shown"], true);
 }

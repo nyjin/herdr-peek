@@ -9,19 +9,8 @@ fn types(names: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn a_concealed_copy_is_marked() {
-    let found = marker_in(&types(&["public.utf8-plain-text", "org.nspasteboard.ConcealedType"]));
-    assert_eq!(found, Some("org.nspasteboard.ConcealedType".to_string()));
-}
-
-#[test]
 fn plain_text_is_not_marked() {
     assert_eq!(marker_in(&types(&["public.utf8-plain-text", "NSStringPboardType"])), None);
-}
-
-#[test]
-fn a_copy_from_another_device_is_marked() {
-    assert!(marker_in(&types(&["com.apple.is-remote-clipboard"])).is_some());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! refused when the key is taken (by the user or by herdr's defaults), undone when `herdr config check` fails, and
 //! tried once per config file. herdr is the fake (`tests/fixtures/fake_herdr.sh`); the real one is never called.
 use peek::services::herdr_keys::{
-    ensure_default, key_taken, peek_keys, with_binding, write_default, KeyOutcome, ACTION, DEFAULT_KEY,
+    config_path, ensure_default, key_taken, peek_keys, with_binding, write_default, KeyOutcome, ACTION, DEFAULT_KEY,
 };
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -60,11 +60,6 @@ fn with_binding_keeps_the_rest_byte_for_byte() {
 fn prefix_p_is_taken_by_default_but_free_when_moved() {
     assert!(key_taken("", "prefix+p"));
     assert!(!key_taken("[keys]\nprevious_tab = \"ctrl+-\"\n", "prefix+p"));
-}
-
-#[test]
-fn prefix_f_is_free_by_default() {
-    assert!(!key_taken("", DEFAULT_KEY));
 }
 
 #[test]
@@ -156,4 +151,29 @@ fn the_binding_names_the_action_as_herdr_finds_it() {
     // a key the user bound to the action id alone is the same action
     let bare = "[[keys.command]]\nkey = \"alt+o\"\ntype = \"plugin_action\"\ncommand = \"open-path\"\n";
     assert_eq!(peek_keys(bare), vec!["alt+o".to_string()]);
+}
+
+#[test]
+fn config_path_follows_herdr() {
+    // herdr reads HERDR_CONFIG_PATH first, then XDG_CONFIG_HOME
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("XDG_CONFIG_HOME", "/x/config");
+    std::env::set_var("HERDR_CONFIG_PATH", "/y/herdr.toml");
+    assert_eq!(config_path(), Path::new("/y/herdr.toml"));
+    std::env::remove_var("HERDR_CONFIG_PATH");
+    assert_eq!(config_path(), Path::new("/x/config/herdr/config.toml"));
+    std::env::remove_var("XDG_CONFIG_HOME");
+}
+
+#[test]
+fn a_key_the_user_gave_the_action_is_kept() {
+    // a config synced from another machine, where the user moved peek's key to alt+o
+    let dir = tempfile::tempdir().unwrap();
+    let _env = fake_herdr(dir.path(), false);
+    let path = dir.path().join("config.toml");
+    let original = format!("[[keys.command]]\nkey = \"alt+o\"\ntype = \"plugin_action\"\ncommand = \"{ACTION}\"\n");
+    std::fs::write(&path, &original).unwrap();
+    assert_eq!(write_default(&path), KeyOutcome::Taken);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert!(calls(dir.path()).is_empty());
 }

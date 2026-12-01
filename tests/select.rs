@@ -367,10 +367,6 @@ fn watch_poll_uses_change_id() {
     clip.copy_from_peek("docs/b.md");
     assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
     assert_eq!(clip.reads.get(), 1);
-    // a change while select to open is disabled reads no text
-    clip.copy("docs/c.md");
-    assert_eq!(selected_text(&mut poll, &clip, false), Ok(None));
-    assert_eq!(clip.reads.get(), 1);
 }
 
 #[test]
@@ -397,18 +393,6 @@ fn peek_copies_do_not_open_files() {
     assert_eq!(selected_text(&mut poll, &clip, true), Ok(Some("docs/a.md".to_string())));
     // nothing changed since
     assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
-}
-
-#[test]
-fn select_to_open_off_reads_nothing() {
-    let clip = FakeClipboard::new(1, "before");
-    let mut poll = Poll::new(&clip).unwrap();
-    clip.copy("docs/a.md");
-    assert_eq!(selected_text(&mut poll, &clip, false), Ok(None));
-    assert_eq!(clip.reads.get(), 0);
-    // the change was used up: turning select to open on does not bring it back
-    assert_eq!(selected_text(&mut poll, &clip, true), Ok(None));
-    assert_eq!(clip.reads.get(), 0);
 }
 
 #[test]

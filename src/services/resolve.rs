@@ -29,9 +29,29 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// same questions. Nothing is kept outside it, so a file created since is always seen.
 #[derive(Default)]
 struct Shared {
-    git: HashMap<PathBuf, Vec<PathBuf>>,
-    /// Every path a session's transcript mentions, in order, by session and projects folder.
-    transcripts: HashMap<(String, PathBuf), Vec<PathBuf>>,
+    /// Each checkout's files, by the folder git was asked in.
+    git: HashMap<PathBuf, ByName>,
+    /// Every path a session's transcript mentions, by session and projects folder.
+    transcripts: HashMap<(String, PathBuf), ByName>,
+}
+
+/// Paths grouped by file name, each group in the order the paths came: a word is looked up by its file name instead
+/// of every path being compared with it.
+type ByName = HashMap<Vec<u8>, Vec<PathBuf>>;
+
+fn by_name(paths: Vec<PathBuf>) -> ByName {
+    let mut out = ByName::new();
+    for path in paths {
+        let name = path.file_name().map(|n| n.as_bytes().to_vec()).unwrap_or_default();
+        out.entry(name).or_default().push(path);
+    }
+    out
+}
+
+/// The paths of `index` that end in `suffix` (`/dir/name`), in their order.
+fn ending_in(index: &ByName, suffix: &str) -> Vec<PathBuf> {
+    let name = suffix.rsplit('/').next().unwrap_or_default();
+    index.get(name.as_bytes()).map_or_else(Vec::new, |paths| paths.iter().filter(|p| ends_with(p, suffix)).cloned().collect())
 }
 
 thread_local! {
@@ -93,7 +113,7 @@ pub fn candidates(text: &str, ctx: &Context) -> Vec<PathBuf> {
         if !cut {
             found.extend(real_file(&ctx.cwd.join(rel)));
         }
-        found.extend(git_files(&ctx.cwd).iter().filter(|p| ends_with(p, &suffix)).filter_map(|p| real_file(p)));
+        found.extend(git_files_ending(&ctx.cwd, &suffix).iter().filter_map(|p| real_file(p)));
     }
 
     let mut order = Vec::new();
@@ -143,15 +163,16 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
 /// Absolute paths ending in `suffix` that the session's transcript mentions, oldest first.
 fn transcript_paths(session: &str, home: &Path, projects_root: &Path, suffix: &str) -> Vec<PathBuf> {
     let key = (session.to_string(), projects_root.to_path_buf());
-    let all = SHARED.with(|s| {
+    let shared = SHARED.with(|s| {
         let mut shared = s.borrow_mut();
         let shared = shared.as_mut()?;
-        Some(shared.transcripts.entry(key).or_insert_with(|| scan_transcripts(session, home, projects_root, None)).clone())
+        let index = shared
+            .transcripts
+            .entry(key)
+            .or_insert_with(|| by_name(scan_transcripts(session, home, projects_root, None)));
+        Some(ending_in(index, suffix))
     });
-    match all {
-        Some(all) => all.into_iter().filter(|p| ends_with(p, suffix)).collect(),
-        None => scan_transcripts(session, home, projects_root, Some(suffix)),
-    }
+    shared.unwrap_or_else(|| scan_transcripts(session, home, projects_root, Some(suffix)))
 }
 
 /// The paths a session's transcripts mention, in order: those ending in `suffix`, or all of them.
@@ -181,20 +202,19 @@ fn scan_transcripts(session: &str, home: &Path, projects_root: &Path, suffix: Op
     found
 }
 
-/// Tracked and untracked files (ignored ones excluded) of the git checkout `cwd` belongs to; asked once while
+/// The files of the git checkout `cwd` belongs to that end in `suffix`; the checkout's list is asked once while
 /// `shared` runs.
-fn git_files(cwd: &Path) -> Vec<PathBuf> {
-    if let Some(hit) = SHARED.with(|s| s.borrow().as_ref().and_then(|c| c.git.get(cwd).cloned())) {
-        return hit;
-    }
-    let files = list_git_files(cwd);
-    SHARED.with(|s| {
-        if let Some(shared) = s.borrow_mut().as_mut() {
-            shared.git.insert(cwd.to_path_buf(), files.clone());
-        }
+fn git_files_ending(cwd: &Path, suffix: &str) -> Vec<PathBuf> {
+    let shared = SHARED.with(|s| {
+        let mut shared = s.borrow_mut();
+        let shared = shared.as_mut()?;
+        let index = shared.git.entry(cwd.to_path_buf()).or_insert_with(|| by_name(list_git_files(cwd)));
+        Some(ending_in(index, suffix))
     });
-    files
+    shared.unwrap_or_else(|| list_git_files(cwd).into_iter().filter(|p| ends_with(p, suffix)).collect())
 }
+
+/// Tracked and untracked files (ignored ones excluded) of the git checkout `cwd` belongs to.
 
 fn list_git_files(cwd: &Path) -> Vec<PathBuf> {
     let git = |dir: &Path, args: &[&str]| -> Option<Vec<u8>> {

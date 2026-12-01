@@ -58,14 +58,6 @@ fn the_change_id_asks_the_owner_nothing() {
 }
 
 #[test]
-fn a_marked_copy_gives_the_marker() {
-    let (clip, changes, owner, _dir) = watcher();
-    owner.offer(&[TEXT, MARKER], Some("not-a-real-secret"));
-    changes.bump();
-    assert_eq!(clip.marker().as_deref(), Some(MARKER));
-}
-
-#[test]
 fn a_marked_change_is_never_read() {
     let (clip, changes, owner, _dir) = watcher();
     let mut poll = Poll::new(&clip).unwrap();

@@ -1,5 +1,6 @@
 //! The "Open a path on screen" pick list's model: the paths found on screen, numbered, the newest first; a digit or
 //! Enter opens one, `q` or Escape closes. Pure: `cli::pick` draws it and reads the keys.
+use crate::base::text::shorten_path;
 
 /// A key the list knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,9 +55,17 @@ impl Pick {
 
     /// The rows (the first nine numbered for their digit), an empty line and the keys line.
     pub fn lines(&self) -> Vec<String> {
+        self.lines_within(usize::MAX)
+    }
+
+    /// `lines`, each row's path shortened to `width` columns with its start and its file name kept
+    /// (`base::text::shorten_path`): the end of a path, and its `:line`, are what tells the rows apart.
+    pub fn lines_within(&self, width: usize) -> Vec<String> {
+        let room = width.saturating_sub(3);
         let mut out: Vec<String> = self
             .labels
             .iter()
+            .map(|label| shorten_path(label, room))
             .enumerate()
             .map(|(i, label)| if i < 9 { format!("{}  {label}", i + 1) } else { format!("   {label}") })
             .collect();

@@ -2,9 +2,8 @@
 //! declare keys (a manifest action has no key field, herdr 0.9.5), so the binding is one `[[keys.command]]` entry in
 //! the user's config, appended with every other byte kept.
 //!
-//! The config file is the one herdr reads: `$XDG_CONFIG_HOME/herdr/config.toml` when `XDG_CONFIG_HOME` is set, else
-//! `~/.config/herdr/config.toml` (checked against herdr 0.9.5 on macOS and Linux: it honors `XDG_CONFIG_HOME` on
-//! both). `herdr config check` validates that same file and exits 1 with its diagnostics on stdout when it finds
+//! The config file is the one herdr reads: `$HERDR_CONFIG_PATH` when set, else `$XDG_CONFIG_HOME/herdr/config.toml`,
+//! else `~/.config/herdr/config.toml` (herdr 0.9.5's `config::io::config_path`, checked by hand on macOS). `herdr config check` validates that same file and exits 1 with its diagnostics on stdout when it finds
 //! issues.
 //!
 //! The key is written only where nothing uses it: the user's `[keys]` values and `[[keys.command]]` keys, and herdr's
@@ -81,7 +80,8 @@ pub const HERDR_DEFAULTS: &[(&str, &str)] = &[
 pub enum KeyOutcome {
     /// The binding was added, and herdr's check passed.
     Written,
-    /// A binding (the user's or herdr's default) already uses the key: nothing was written.
+    /// A binding (the user's or herdr's default) already uses the key, or the action already has a key: nothing was
+    /// written.
     Taken,
     /// herdr's check failed (or the file could not be read, parsed or written): the file is as it was.
     CheckFailed,
@@ -89,6 +89,9 @@ pub enum KeyOutcome {
 
 /// The config file herdr reads.
 pub fn config_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("HERDR_CONFIG_PATH").filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
     match std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
         Some(dir) => PathBuf::from(dir).join("herdr/config.toml"),
         None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/herdr/config.toml"),
@@ -207,7 +210,8 @@ pub fn write_default(path: &Path) -> KeyOutcome {
         Err(_) => return KeyOutcome::CheckFailed,
     };
     let Ok(text) = String::from_utf8(old.clone().unwrap_or_default()) else { return KeyOutcome::CheckFailed };
-    if key_taken(&text, DEFAULT_KEY) {
+    // a key the user already gave the action (a config synced from another machine) is their choice
+    if key_taken(&text, DEFAULT_KEY) || !peek_keys(&text).is_empty() {
         return KeyOutcome::Taken;
     }
     let Ok(new) = with_binding(&text, DEFAULT_KEY) else { return KeyOutcome::CheckFailed };

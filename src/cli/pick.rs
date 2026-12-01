@@ -105,5 +105,7 @@ fn label_with_line(item: &Item) -> String {
 
 /// The list, from the top of the terminal: the title, the rows (the cursor's in reverse) and the keys line.
 fn draw(tty: &UnixTty, pick: &Pick) {
-    crate::cli::settings::draw_padded(tty, "peek: open a path on screen", &pick.lines(), pick.cursor());
+    // the margins `draw_padded` keeps on both sides
+    let width = (tty.size().cols as usize).saturating_sub(6);
+    crate::cli::settings::draw_padded(tty, "peek: open a path on screen", &pick.lines_within(width), pick.cursor());
 }

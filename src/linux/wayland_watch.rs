@@ -1,5 +1,5 @@
-//! The select-to-open watcher on Wayland, through the data-control protocol (`ext-data-control-v1` where the
-//! compositor offers it, else `zwlr_data_control_manager_v1`): each copy arrives as a new offer with its MIME types and
+//! The select-to-open watcher on Wayland, through the data-control protocol (`zwlr_data_control_manager_v1` where the
+//! compositor offers it, else `ext-data-control-v1`): each copy arrives as a new offer with its MIME types and
 //! no content, so the types cost no request; the text is received through the offer's pipe only when the watcher asks
 //! for it (`clip_watch`), and never for an offer carrying the marker. Primary-selection offers are ignored.
 //!
@@ -44,10 +44,12 @@ pub fn wayland_watcher(mark_file: PathBuf) -> Result<EventClipboard, String> {
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| format!("Wayland: {e}"))?;
     let qh = queue.handle();
     let seat: WlSeat = globals.bind(&qh, 1..=1, ()).map_err(|_| "the Wayland compositor has no seat".to_string())?;
-    // the device lives in the compositor as long as the connection: a dropped handle sends no destroy
-    match globals.bind::<ExtDataControlManagerV1, _, _>(&qh, 1..=1, ()) {
+    // wlr-data-control first where the compositor offers both: it is the protocol peek's tests run against (the
+    // test image's sway has no other). The device lives in the compositor as long as the connection: a dropped handle
+    // sends no destroy.
+    match globals.bind::<ZwlrDataControlManagerV1, _, _>(&qh, 1..=2, ()) {
         Ok(manager) => drop(manager.get_data_device(&seat, &qh, ())),
-        Err(_) => match globals.bind::<ZwlrDataControlManagerV1, _, _>(&qh, 1..=2, ()) {
+        Err(_) => match globals.bind::<ExtDataControlManagerV1, _, _>(&qh, 1..=1, ()) {
             Ok(manager) => drop(manager.get_data_device(&seat, &qh, ())),
             Err(_) => return Err("the Wayland compositor has no data-control protocol".into()),
         },

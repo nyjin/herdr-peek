@@ -63,6 +63,8 @@ function Invoke-Request([string] $verb, [string] $arg) {
                 $after = [Peek.User32]::GetClipboardSequenceNumber()
                 if ($before -eq $after) { break }
             }
+            # a copy landed during every read: the text read is one whose marker was not checked
+            if ($before -ne $after) { return "$after" }
             if ($null -eq $text) { return "$after" }
             return "$after " + (ConvertTo-Base64 $text)
         }

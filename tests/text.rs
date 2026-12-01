@@ -149,3 +149,12 @@ fn web_addresses_are_http_and_https() {
         assert!(!is_web_address(s), "{s}");
     }
 }
+
+#[test]
+fn a_window_of_rows_keeps_the_cursor_in_view() {
+    assert_eq!(rows_shown(5, 10, 3), 0..5, "all rows fit");
+    assert_eq!(rows_shown(30, 10, 0), 0..10, "from the top while the cursor is there");
+    assert_eq!(rows_shown(30, 10, 9), 0..10);
+    assert_eq!(rows_shown(30, 10, 25), 16..26, "scrolled just enough");
+    assert_eq!(rows_shown(30, 0, 25), 25..26, "the cursor's row at least");
+}
