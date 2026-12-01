@@ -74,9 +74,17 @@ pub fn rgb(hex: u32) -> Rgb {
 }
 
 /// The variables of the herdr session running the tests that never reach a `peek` child. With `HERDR_SOCKET_PATH`
-/// a peek run would start a clipboard watcher for that herdr.
-const HERDR_VARS: [&str; 6] =
-    ["HERDR_PANE_ID", "HERDR_BIN_PATH", "HERDR_SOCKET_PATH", "HERDR_PLUGIN_CLICKED_URL", "PEEK_HERDR", "PEEK_OPEN"];
+/// a peek run would start a clipboard watcher for that herdr, and with `HERDR_CONFIG_PATH` write its key binding into
+/// that herdr's config.
+const HERDR_VARS: [&str; 7] = [
+    "HERDR_PANE_ID",
+    "HERDR_BIN_PATH",
+    "HERDR_SOCKET_PATH",
+    "HERDR_PLUGIN_CLICKED_URL",
+    "HERDR_CONFIG_PATH",
+    "PEEK_HERDR",
+    "PEEK_OPEN",
+];
 
 /// The `peek` binary without `HERDR_VARS` or `PEEK_CHROME`. Each child gets its own environment: the test process's
 /// is shared by every test thread. `PEEK_CHROME` picks the Chrome the cdp tests start (`find_for_tests`); a `peek`

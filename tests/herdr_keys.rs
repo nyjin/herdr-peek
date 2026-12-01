@@ -17,6 +17,8 @@ fn fake_herdr(dir: &Path, check_fails: bool) -> MutexGuard<'static, ()> {
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_herdr.sh"), &fake).unwrap();
     std::env::set_var("PEEK_HERDR", format!("sh {}", fake.display()));
     std::env::set_var("FAKE_LOG", dir.join("calls.log"));
+    // the config file is the test's, never the herdr config of the session running the tests
+    std::env::remove_var("HERDR_CONFIG_PATH");
     if check_fails {
         std::env::set_var("FAKE_CONFIG_CHECK_FAILS", "1");
     } else {
