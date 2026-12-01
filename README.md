@@ -15,11 +15,16 @@ agent's edits. macOS's own WebKit renders it (a headless Chrome on Linux), so pe
 
 ![Selecting a path an agent printed opens the rendered file in a pane beside it](assets/readme/select-to-open.gif)
 
-peek never edits your files, never runs a page's scripts, and never stores what it reads from the clipboard.
+peek never edits your files, never runs a page's scripts, and never stores what it reads from the clipboard. A copy a
+password manager marks as secret is skipped without being read: on macOS, peek follows the
+[nspasteboard.org](https://nspasteboard.org/) conventions for programs that read the clipboard.
 
 ## Features
 
 - **Select to open.** Drag over a path or double-click it in any pane: Claude Code, a shell, a log. No key to press.
+- **Open a path on screen.** `prefix+f` lists the paths in the focused pane; pick one to open it. It reads the pane,
+  never the clipboard.
+- **Settings in one place.** `peek: settings` turns select to open off and on and lists the diagram renderers.
 - **Ctrl+click a link.** A hyperlink a program printed opens in peek; a web address opens in your browser.
 - **Rendered pages.** Markdown with tables, task lists, footnotes and images; source code with highlighting and
   line numbers; images and HTML files.
@@ -44,7 +49,8 @@ What peek can do depends on the machine the herdr server runs on, and on whether
 |---|---|---|---|---|
 | Machines | Apple silicon | x86_64, aarch64; glibc 2.35 or later (Ubuntu 22.04, Debian 12 and later) | x86_64, aarch64 | any of the left |
 | Pages drawn by | the system's WebKit | headless Chrome | headless Chrome | WebKit on a Mac, headless Chrome on Linux |
-| Select to open | yes | yes (X11; Wayland with data-control, else XWayland) | yes (the Windows clipboard) | no |
+| Select to open | yes | yes (X11; Wayland with data-control, else XWayland if the compositor announces copies) | yes (the Windows clipboard) | no |
+| Open a path on screen | yes | yes | yes | yes |
 | Copying text | yes | yes | yes, to the Windows clipboard | yes, through OSC 52 to your own terminal (up to about 75 KB) |
 | Copying a screenshot | yes | yes | yes, to the Windows clipboard | no: it is saved to a file |
 | Web addresses open in | your browser | your browser (`xdg-open`) | the Windows browser (`wslview`, else `explorer.exe`) | a herdr notification, to open on your machine |
@@ -76,8 +82,10 @@ herdr plugin install nyjin/herdr-peek
 
 - **No Rust needed.** The first run downloads the binary for your platform (about 7 MB) with `curl` from the GitHub
   release of the plugin's version, and checks it against its `.sha256`.
-- **No restart needed.** The first time you switch panes after installing, select to open starts; after an update,
-  the new version takes it over. A select-to-open process of 0.8.2 or earlier keeps running until herdr restarts.
+- **No restart needed.** The first time you switch panes after installing, peek opens [`peek: settings`](#settings)
+  once, which says what select to open reads, and adds `prefix+f` for [Open a path on screen](#open-a-path-on-screen).
+  Select to open starts then, and reads nothing before. After an update, the new version takes it over. A
+  select-to-open process of 0.8.2 or earlier keeps running until herdr restarts.
 - **Every herdr session** gets the plugin: herdr registers plugins once per user.
 - **Update** with `herdr plugin update nyjin.peek`.
 - **Remove** with `herdr plugin uninstall nyjin.peek`. What peek leaves elsewhere is in
@@ -86,7 +94,8 @@ herdr plugin install nyjin/herdr-peek
 ## Quick start
 
 1. Get a path on screen: ask your agent to write a document, or run `ls docs/*.md` in a shell pane.
-2. Drag over the path, or double-click it. peek opens the file in a pane to the right, without taking focus.
+2. Drag over the path, or double-click it. peek opens the file in a pane to the right, without taking focus. Or press
+   `prefix+f` and pick it from the list.
 3. Scroll with the wheel or `j` and `k`, find with `/`, switch to the source with `v`.
 4. Press `q` to close the viewer.
 
@@ -103,7 +112,8 @@ Drag over a path or double-click it, in any pane of the current tab. It opens be
   herdr notification.
 - A Korean particle written right after a path is ignored, so `kitty.rs:58` followed by one opens line 58. Korean
   folder and file names open as selected.
-- Turn it off or on with the herdr action `peek: select to open on/off`.
+- Turn it off or on in [`peek: settings`](#settings), or with the herdr action `peek: select to open on/off`. While it
+  is off, peek does not look at the clipboard at all.
 
 ### Why selecting works through the clipboard
 
@@ -122,7 +132,49 @@ It also has these consequences:
 - It needs `copy_on_select` on. A herdr client attached over SSH copies to its own machine's clipboard, which peek
   cannot see.
 
-The copied text is checked in memory and never stored. `~/.local/state/peek/watch.log` lists only what was opened.
+What peek reads, and what it skips:
+
+- peek reads the text of each new copy, whichever program made it, to check it against the panes' screens. The text
+  stays in memory and is never stored; `~/.local/state/peek/watch.log` lists only what was opened.
+- A copy its program marked as not to be recorded is skipped by its type names, without its text being read.
+  Password managers mark their copies so, for programs that watch the clipboard:
+  - macOS: the [nspasteboard.org](https://nspasteboard.org/) types `org.nspasteboard.ConcealedType`,
+    `org.nspasteboard.TransientType` and `org.nspasteboard.AutoGeneratedType`; the app types clipboard history apps
+    such as Maccy skip (1Password, TypeIt4Me, KeeWeb and others); and copies from your other devices (Universal
+    Clipboard);
+  - Windows, under WSL: `ExcludeClipboardContentFromMonitorProcessing`;
+  - Linux: `x-kde-passwordManagerHint` (KeePassXC sets it).
+- This works only when the program that copies marks its copies, as password managers do. Other copies are read.
+- While select to open is off, peek does not look at the clipboard at all, and turning it on does not open what was
+  copied meanwhile.
+- After installing, select to open reads nothing until [`peek: settings`](#settings) has been shown once. It opens by
+  itself the first time you switch panes.
+- On Linux, peek learns of each copy from X11 or Wayland events, and does not read the clipboard every 150 ms.
+
+### Open a path on screen
+
+Press `prefix+f`, or run the herdr action `peek: open a path on screen`. peek reads the focused pane and lists the
+paths on it that name a file, by the rules selecting follows: the newest output first, up to 20.
+
+- One path opens beside the pane at once. Several show a numbered list: a digit or Enter opens one, `q` closes. None
+  gives a herdr notification.
+- It reads the pane, never the clipboard, so it also works over SSH and at a console.
+- peek adds the key to herdr's `config.toml` once, the first time it runs after installing, and has herdr reload it:
+
+  ```toml
+  # added by peek
+  [[keys.command]]
+  key = "prefix+f"
+  type = "plugin_action"
+  command = "nyjin.peek.open-path"
+  description = "peek: open a path on screen"
+  ```
+
+  To change the key, edit that entry; to drop it, delete it. peek never adds it again. When `prefix+f` is already
+  bound, by you or by herdr, peek adds nothing: [`peek: settings`](#settings) shows "no key", and you can bind one the
+  same way.
+- A client attached with `herdr --remote` uses its own machine's key bindings, so add the same entry to the
+  `config.toml` on that machine.
 
 ### Ctrl+click a link
 
@@ -203,20 +255,39 @@ screenshot, close). Hovering an item shows its name and key. In a narrow pane th
 | `q` | close the viewer |
 
 Every command is also a herdr action (`peek: reload`, `peek: zoom in` …). To bind one to a key, add this to
-`~/.config/herdr/config.toml`:
+`~/.config/herdr/config.toml`; herdr names a plugin's action by the plugin's id, a dot and the action's id:
 
 ```toml
 [[keys.command]]
 key = "prefix+v"
 type = "plugin_action"
-command = "nyjin.peek:toggle-view"
+command = "nyjin.peek.toggle-view"
 ```
+
+peek's other actions: `peek: open a path on screen`, `peek: settings`, `peek: select to open on/off`,
+`peek: diagrams` and `peek: open the clicked path or link`.
+
+## Settings
+
+![peek: settings: the open-a-path key, select to open, and the diagram renderers](assets/readme/settings.png)
+
+Run the herdr action `peek: settings`. Space ticks the row under the cursor, Enter applies every change, `q` closes.
+
+- **Open a path on screen** shows the key herdr's config binds to it (see
+  [Open a path on screen](#open-a-path-on-screen)).
+- **Select to open** turns it on or off. Over SSH and at a console it says it is not available.
+- **Diagrams** lists the renderers (see [Diagrams and math](#diagrams-and-math)).
+
+peek opens this screen by itself once, the first time you switch panes after installing, before select to open reads
+anything. For its first half second it ignores keys, so what you were typing changes nothing. Seeing it, by hand or by
+itself, also counts as the diagrams offer below.
 
 ## Diagrams and math
 
-Each diagram format has a renderer of its own, which peek downloads only when you turn it on. Run the herdr action
-`peek: diagrams` to open the list. The first time a page shows a format you have not turned on, peek opens it for
-you once the page is on screen, and never again:
+Each diagram format has a renderer of its own, which peek downloads only when you turn it on. The renderers are in
+[`peek: settings`](#settings), under Diagrams; the action `peek: diagrams` opens the screen there. The first time a
+page shows a format you have not turned on, peek opens it for you once the page is on screen, unless you have seen the
+settings screen already, and never again:
 
 | Format | Written as | Download |
 |---|---|---|
@@ -257,7 +328,8 @@ Under Ghostty, code uses Ghostty's `font-family`. After changing the terminal's 
   clipboard and the browser are Windows'. Windows' dark mode applies when the terminal does not report its
   background colour.
 - **X11 and Wayland:** a copy made in the viewer lives while the viewer runs, unless a clipboard manager keeps it.
-  Wayland needs a compositor with the data-control protocol; without it, peek uses XWayland.
+  Select to open learns of copies from Wayland's data-control protocol, or from X11 (XWayland too) where the
+  compositor has none; see [Limitations](#limitations).
 
 ## Limitations
 
@@ -269,6 +341,10 @@ Under Ghostty, code uses Ghostty's `font-family`. After changing the terminal's 
 - With math turned on, a line such as `**$HOME** and **$PATH**` reads the text between the two dollar signs as math
   and loses its bold.
 - Select to open has the limits in [Why selecting works through the clipboard](#why-selecting-works-through-the-clipboard).
+- On a Wayland desktop without data-control, select to open works only if the compositor announces copies to
+  XWayland. peek no longer reads the clipboard every 150 ms to find them, by design.
+- On Linux, a clipboard manager that takes over a password manager's copy without its marker hands that text to peek
+  unmarked.
 - `/tmp` may be emptied on restart: copy the screenshots you want to keep.
 - WezTerm shows the pages only in a nightly build (20261129 checked) with `enable_kitty_graphics = true` in
   `~/.wezterm.lua`, which is off by default. The 20240203 release shows an empty pane.
@@ -284,7 +360,17 @@ Start with the logs: `viewer.log` in `/tmp/peek-<uid>/<project>/<session>/` for 
 - The path must be on the screen of a pane in the current tab, and hold a `/`, an extension or a `:line`.
 - `copy_on_select` must be on in herdr's config, and select to open on (the action `peek: select to open on/off`
   says which).
+- After installing, select to open waits until `peek: settings` has been shown once; it opens the first time you
+  switch panes. A copy a password manager marked is skipped on purpose.
 - `watch.log` shows whether the watcher runs and what it opened. Over SSH select to open is not available.
+</details>
+
+<details>
+<summary><b><code>prefix+f</code> does nothing</b></summary>
+
+`peek: settings` shows the key herdr's config binds to Open a path on screen, or "no key" when `prefix+f` was taken
+before peek could add it. Bind one with a `[[keys.command]]` entry (see
+[Open a path on screen](#open-a-path-on-screen)). The action `peek: open a path on screen` works without a key.
 </details>
 
 <details>
@@ -316,7 +402,10 @@ in a WSL shell opens a Windows folder window.
   browser/, pages/                        the pages handed to the browser and loaded by the viewer
   viewer.log                              timings and errors of the last viewer run
 ~/.local/state/peek/                      what each viewer shows, the zoom, the select-to-open switch, watch.log,
-                                          diagrams.json (whether the diagrams list was opened once)
+                                          diagrams.json (whether the diagrams list was opened once), notice.json
+                                          (whether peek: settings was shown), keys.json (whether peek added its key
+                                          to each herdr config), pick.json (the last list of paths on screen)
+~/.config/herdr/config.toml               one [[keys.command]] entry for prefix+f, added once
 ~/.cache/peek/chrome/                     Linux: peek's own chrome-headless-shell
 ~/.cache/peek/renderers/                  the diagram renderers you ticked, and svg/, the drawings cache (64 MB at most)
 <plugin folder>/.release/<version>/peek   the downloaded binary
