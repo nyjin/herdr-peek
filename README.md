@@ -404,7 +404,8 @@ in a WSL shell opens a Windows folder window.
 ~/.local/state/peek/                      what each viewer shows, the zoom, the select-to-open switch, watch.log,
                                           diagrams.json (whether the diagrams list was opened once), notice.json
                                           (whether peek: settings was shown), keys.json (whether peek added its key
-                                          to each herdr config), pick.json (the last list of paths on screen)
+                                          to each herdr config), pick.json (a list of paths on screen handed to its
+                                          popup, removed once read)
 ~/.config/herdr/config.toml               one [[keys.command]] entry for prefix+f, added once
 ~/.cache/peek/chrome/                     Linux: peek's own chrome-headless-shell
 ~/.cache/peek/renderers/                  the diagram renderers you ticked, and svg/, the drawings cache (64 MB at most)

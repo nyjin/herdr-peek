@@ -1,7 +1,8 @@
 //! `peek open-path` ("Open a path on screen", bound to `prefix+f` by default) and `peek pick`, its list: the paths
 //! the focused pane shows, read from the pane (`herdr pane read`), never from the clipboard, so it works over SSH and
 //! at a console too. One path opens beside the pane at once; several are listed in a popup (`services::pick_screen`),
-//! handed over in `pick.json` in the state folder; none says so in a herdr notification.
+//! handed over in `pick.json` in the state folder, which the popup removes once it has read it; none says so in a
+//! herdr notification.
 use crate::base::input::{self, Input, Key};
 use crate::base::model::Item;
 use crate::base::platform::Tty;
@@ -57,7 +58,10 @@ const LEAVE: &str = "\x1b[?25h\x1b[?1049l";
 /// `peek pick`: the list `run` handed over, on this terminal, until a path is chosen (then shown beside its pane),
 /// `q`, Escape or the pane's end.
 pub fn screen() -> io::Result<()> {
-    let found: Found = serde_json::from_slice(&std::fs::read(pick_file())?)?;
+    // a hand-over for this one showing: gone once read, even when it does not parse
+    let bytes = std::fs::read(pick_file())?;
+    let _ = std::fs::remove_file(pick_file());
+    let found: Found = serde_json::from_slice(&bytes)?;
     let labels = found.items.iter().map(|i| label_with_line(i)).collect();
     let mut pick = Pick::new(labels);
     let tty = UnixTty::new(LEAVE);

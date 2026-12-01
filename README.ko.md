@@ -401,7 +401,8 @@ peek은 웹 주소를 `wslview`로, 없으면 `explorer.exe`로 엽니다. 그�
 ~/.local/state/peek/                      뷰어마다 보여 주는 파일, 확대 비율, 선택해서 열기 설정, watch.log,
                                           diagrams.json(다이어그램 목록을 한 번 열었는지), notice.json(peek:
                                           settings를 보여 줬는지), keys.json(herdr 설정마다 키를 추가했는지),
-                                          pick.json(마지막으로 찾은 화면의 경로 목록)
+                                          pick.json(화면에서 찾은 경로 목록을 팝업에 넘기는 임시 파일, 읽으면
+                                          지움)
 ~/.config/herdr/config.toml               prefix+f용 [[keys.command]] 항목 하나, 한 번만 추가
 ~/.cache/peek/chrome/                     Linux: peek 전용 chrome-headless-shell
 ~/.cache/peek/renderers/                  선택한 다이어그램 렌더러, 그리고 그린 그림의 캐시 svg/(최대 64 MB)
